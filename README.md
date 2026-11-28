@@ -23,7 +23,7 @@ credits do not require a payment method.
 [OpenAI API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 
 Choose the remaining settings to suit your workflow. For research and other
-tasks that benefit from current information, I strongly recommend enabling
+tasks that benefit from current information, I recommend enabling
 internet access in the OpenAI sandbox when available. Access to relevant
 sources can materially improve the result. Use a domain allowlist where the
 chosen tool supports one.
