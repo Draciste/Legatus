@@ -10,7 +10,7 @@ Legatus brings together.
 
 **Unexpected bonus** — Other AI agents may also be able to work directly
 with OpenAI models if they can load the skill, run its dependencies, and use
-an OpenAI project API key. We haven't tested this yet. 😂
+an OpenAI project API key. This has been verified with Anthropic’s Claude. 😂
 
 **First Public Release** — The software works and the documentation is
 still in progress.
