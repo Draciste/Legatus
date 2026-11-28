@@ -31,8 +31,10 @@ chosen tool supports one.
 [Hosted Shell network access](https://developers.openai.com/api/docs/guides/tools-shell#network-access)
 
 Legatus submits work to the OpenAI API, records its outcome, and helps local
-agents recover results. It supports Linux, macOS and Windows. The [skill](SKILL.md)
-describes how an agent should select and use these routes.
+agents recover results. You can adapt it to your workflow, even using it as an
+independent AI lab without applying your usual personalization. It supports
+Linux, macOS and Windows. The [skill](SKILL.md) describes how an agent should
+select and use these routes.
 
 **Legatus Capabilites:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
 
