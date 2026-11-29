@@ -287,6 +287,55 @@ suggest the matching retrieval route from a checkpoint. Both actions
 select the documented beta automatically.
 [Responses Multi-agent](https://developers.openai.com/api/docs/guides/responses-multi-agent)
 
+## Prepare review inputs
+
+A local path or directory name in a prompt remains text. For a one-off code
+review, read the selected diff as UTF-8 and place the text in `request.input`.
+This example uses the launcher path `$api` from [Choose a route](#choose-a-route)
+and an eligible model ID you select in `$model`.
+
+```powershell
+$diff = Get-Content -LiteralPath './review.diff' -Raw -Encoding utf8
+$request = @{
+    model = $model
+    input = @(@{
+        role = 'user'
+        content = @(
+            @{ type = 'input_text'; text = 'Review the supplied diff and cite the changed lines.' }
+            @{ type = 'input_text'; text = $diff }
+        )
+    })
+}
+& $api responses.create -Request $request
+```
+
+For a supported document type, upload your selected file and add the returned
+ID to the next Responses request. Use the same effective API project for both
+calls. Supply the path to `-InputFile` on `files.create`.
+
+```powershell
+$uploaded = & $api files.create -InputFile './review.txt' -Request @{ purpose = 'user_data' } |
+    ConvertFrom-Json -AsHashtable
+$request = @{
+    model = $model
+    input = @(@{
+        role = 'user'
+        content = @(
+            @{ type = 'input_text'; text = 'Review the supplied document and cite relevant passages.' }
+            @{ type = 'input_file'; file_id = $uploaded.data.id }
+        )
+    })
+}
+& $api responses.create -Request $request
+```
+
+The Node CLI takes the same fields inside its JSON `request`. For an inline
+attachment, see the Responses API's `input_file` with `file_data` and
+`filename`. Respect the model's format and context limits. Before submitting
+a review, compare the serialized input with the intended files and scope.
+Use returned references or quotes to check which material the review used.
+[OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
+
 ## Files, tools and media
 
 - Use inline file/image input for one-off analysis. Use `files.create` plus a file

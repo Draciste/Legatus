@@ -12,8 +12,9 @@ Legatus brings together.
 with OpenAI models if they can load the skill, run its dependencies, and use
 an OpenAI project API key. This has been verified with Anthropic’s Claude. 😂
 
-**First Public Release** — The software works and the documentation is
-still in progress.
+**Current release** — See the [latest tagged version](https://github.com/Draciste/Legatus/releases/latest)
+and [version history](https://github.com/Draciste/Legatus/releases).
+The documentation is still in progress.
 
 **OpenAI setup** — In the OpenAI dashboard, select the API organization that
 holds your credits. For standard API work, you can use its Default project.
@@ -131,6 +132,8 @@ the process environment before a live call. Use the appropriate project
 for model, feature, quota and billing access. Workspace Agents use a separate
 credential. See [API operations](references/api-workflows.md) for the local
 launcher and [recovery guidance](references/agents-api.md) for receipts.
+For a diff or other review material, include the content or an explicit file
+input in the request. See [Prepare review inputs](references/api-workflows.md#prepare-review-inputs).
 
 ```sh
 printf '%s\n' '{"action":"models.list"}' | node scripts/openai-agents.mjs
