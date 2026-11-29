@@ -50,6 +50,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $unrecognized = 0
         $attempts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $operations = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $storeClaims = [Collections.Generic.HashSet[bool]]::new()
         $identityClaims = @{}
         foreach ($field in 'responseId','batchId','sessionId','fileId','observedFileId','scanId','inputFileId','containerId',
             'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId',
@@ -120,7 +121,10 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             if ($effect -cin 'confirmed','pending','unconfirmed','ended-without-confirmed-effect') {
                 $snapshot.actionEffect = @{ state = $effect }
             }
-            if ($row['storeRequested'] -is [bool]) { $snapshot.storeRequested = $row['storeRequested'] }
+            if ($row['storeRequested'] -is [bool]) {
+                [void]$storeClaims.Add($row['storeRequested'])
+                $snapshot.storeRequested = $row['storeRequested']
+            }
             $pendingCount = $row['pendingInputCount']
             if (($pendingCount -is [int] -or $pendingCount -is [long]) -and $pendingCount -ge 0) {
                 $snapshot.pendingInputCount = $pendingCount
@@ -248,10 +252,12 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             !$identityClaims.fileId.SetEquals($identityClaims.observedFileId)) {
             $conflicts = @($conflicts + @('fileId','observedFileId') | Sort-Object -Unique)
         }
-        $conflict = $conflicts.Count -gt 0
+        $storeConflict = !$mixed -and $storeClaims.Count -gt 1
+        $conflict = $conflicts.Count -gt 0 -or $storeConflict
         if ($seen) { $invalid += $unrecognized }
         $snapshot.partialTail = $lastLf -ne ($offset - 1)
         $snapshot.state = if ($mixed) { 'mixed_attempts' }
+            elseif ($storeConflict -and !$conflicts.Count) { 'conflicting_recovery_evidence' }
             elseif ($conflict) { if ($conflicts.Count -eq 1 -and $conflicts[0] -eq 'responseId') {
                 'conflicting_response_ids'
             } else { 'conflicting_resource_ids' } } elseif ($invalid) { 'invalid_checkpoint_lines' }
@@ -265,6 +271,10 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                     $snapshot.Remove($field)
                 }
             }
+        }
+        if ($storeConflict) {
+            $conflicts = @($conflicts + 'storeRequested')
+            $snapshot.observedStoreRequested = @($false, $true)
         }
         if ($conflict) { $snapshot.conflictFields = $conflicts }
     } catch {

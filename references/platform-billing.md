@@ -98,6 +98,9 @@ Each call returns one page, including raw buckets and currency. Continue with
 `cursor-stalled` or `cursor-unavailable` receipt preserves the page and
 omits the continuation token. In a loop, keep the cursors seen for that
 query and stop before reusing one or counting that page again.
+`overlapping-buckets` indicates a page with duplicate or intersecting time
+intervals. Inspect those raw buckets before aggregation and compare intervals
+at page boundaries when joining several pages.
 These observations describe recorded
 usage or costs for the queried interval. Admin usage and costs are billing-only
 evidence and cannot validate remaining request or token-rate capacity. Use the

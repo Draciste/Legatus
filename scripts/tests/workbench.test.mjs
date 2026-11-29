@@ -466,11 +466,15 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
         const rows = (await readFile(checkpointPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         assert.ok(rows.length > 1);
         for (const row of rows) assert.equal(row.storeRequested, store);
+        if (typeof store === 'boolean') {
+            await writeFile(path.join(dir, name + '-conflict.jsonl'), [...rows, { ...rows.at(-1), storeRequested: !store }]
+                .map(row => JSON.stringify(row)).join('\n') + '\n');
+        }
     }
     await writeFile(path.join(dir, 'result.md'), resultText);
     const replies = mcpReplies(dir, [
         ['tools/list', {}],
-        ['tools/call', { name: 'list_jobs' }],
+        ['tools/call', { name: 'list_jobs', arguments: { limit: 20 } }],
         ['tools/call', { name: 'read_result', arguments: { name: 'result.md' } }],
         ['tools/call', { name: 'read_result', arguments: { name: '../result.md' } }],
     ]);
@@ -496,6 +500,13 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
         assert.equal(observed.next.id, 'resp_storage');
         assert.equal(observed.next.action, next);
         assert.equal(observed.next.category, next ? 'verify_remote' : 'review_response');
+        if (typeof store === 'boolean') {
+            const conflict = jobs.find(job => path.basename(job.checkpoint) === name + '-conflict.jsonl');
+            assert.equal(conflict.state, 'conflicting_recovery_evidence');
+            assert.deepEqual(conflict.conflictFields, ['storeRequested']);
+            assert.deepEqual(conflict.observedStoreRequested, [false, true]);
+            assert.equal(conflict.next.action, null);
+        }
     }
     const steering = jobs.find(job => path.basename(job.checkpoint) === steerCheckpoint);
     assert.equal(steering.originalStatus, 'incomplete');

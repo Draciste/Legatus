@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkCompletedFile, checkUpload, checkUploadedFile, checkUploadMetadata, transferUpload, uploadPartBytes } from './openai-multipart.mjs';
+import { checkCompletedFile, checkFileMetadata, checkUpload, checkUploadedFile, checkUploadMetadata, transferUpload, uploadPartBytes } from './openai-multipart.mjs';
 import { checkSvgParser, verifyImageStructure } from './openai-image-structure.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
 import { verifyWave } from './openai-wave.mjs';
@@ -19,8 +19,8 @@ import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, pu
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { hasInvalidCompactionInput, responseOutputIssue, trackResponseStream } from './openai-stream-integrity.mjs';
-import { compareJsonArguments, parseApiJson } from './openai-json.mjs';
-import { verifyBatchArtifacts } from './openai-batch-recovery.mjs';
+import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
+import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
 import { classifyOpenAiFailure, describeDaybreak, observeDaybreak, prepareDaybreak, responseSafetyOutcome,
     verifyDaybreakSession } from './openai-daybreak.mjs';
@@ -483,10 +483,13 @@ function parseInvocation(invocation) {
             (params.encoding_format != null && !['float', 'base64'].includes(params.encoding_format)))) {
         throw Error('Use positive integer embedding dimensions and a supported encoding.');
     }
-    if (action === 'decisions.create' &&
-        (!Array.isArray(params.questions) || params.questions.length === 0 ||
-            !params.questions.every(question => plainObject(question) && ['choice', 'predicate', 'score'].includes(question.type)))) {
-        throw Error('Supply Decisions questions with type choice, predicate, or score.');
+    if (action === 'decisions.create' && (!identifier(params.model) ||
+        !(typeof params.input === 'string' || Array.isArray(params.input)) ||
+        !Array.isArray(params.questions) || params.questions.length < 1 || params.questions.length > 400 ||
+        !params.questions.every(question => plainObject(question) && ['choice', 'predicate', 'score'].includes(question.type) &&
+            (typeof question.instructions === 'string' ||
+                (Array.isArray(question.instructions) && question.instructions.length > 0))))) {
+        throw Error('Decisions requires model, input, and 1–400 typed questions with instructions.');
     }
     const daybreak = prepareDaybreak(action, params);
     return { operation, streaming, responseStream, params, daybreak };
@@ -763,6 +766,10 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         Object.assign(receipt, safeState(batch));
         await record('batch_observed', { outputFileId: identifier(batch.output_file_id),
             errorFileId: identifier(batch.error_file_id) });
+        if (batchPending.has(batch.status) && batchCountIssue(batch)) {
+            recordBatchCountVerification(receipt, [batch]);
+            return { batch, files: [], artifactsCollected: outputDirectory ? false : null, outcome: 'review-required' };
+        }
         if (!batchPending.has(batch.status)) break;
         await delay((invocation.pollSeconds || 10) * 1000, undefined, { signal: options.signal });
     }
@@ -795,6 +802,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         }
     }
     const counts = batch.request_counts;
+    recordBatchCountVerification(receipt, [batch], batch.status === 'completed');
     let artifactVerification = { state: 'not-requested' };
     if (outputDirectory && invocation.verifyInputIds) {
         const inputId = batch.input_file_id;
@@ -823,7 +831,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         artifactVerification = await verifyBatchArtifacts(batch, files, options.signal);
     }
     const verified = ['counts-verified', 'input-ids-verified'].includes(artifactVerification.state);
-    const clean = batch.status === 'completed' && Number.isSafeInteger(counts?.total) && counts.total > 0 &&
+    const clean = batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
         counts.completed === counts.total && counts.failed === 0 &&
         (!outputDirectory || verified);
     const artifactsCollected = outputDirectory ? files.length > 0 && !files.some(file => file.error) &&
@@ -995,8 +1003,32 @@ function compareAttachment(input, output) {
         if (received.get(key) !== value) return 'mismatch';
         if (!key.startsWith('unverified-')) shared = true;
     }
-    if (input.detail != null && output.detail != null && input.detail !== output.detail) return 'mismatch';
-    return shared && !(input.detail != null && output.detail == null) ? 'verified' : 'partial';
+    const fields = ['detail', 'filename'].filter(field => input[field] != null);
+    if (fields.some(field => output[field] != null && input[field] !== output[field])) return 'mismatch';
+    return shared && fields.every(field => output[field] != null) ? 'verified' : 'partial';
+}
+
+function matchConversationItems(submitted, returned) {
+    if (submitted.length !== returned.length) return 'mismatch';
+    // The API caps each write at 20 items. Prefer a full match before allowing partial evidence.
+    const matrix = submitted.map(item => returned.map(candidate => compareConversationInput(item, candidate)));
+    function canMatch(allowPartial) {
+        const owner = Array(returned.length).fill(-1);
+        function assign(row, seen) {
+            for (const [column, status] of matrix[row].entries()) {
+                if (seen.has(column) || status === 'mismatch' || (!allowPartial && status !== 'verified')) continue;
+                seen.add(column);
+                if (owner[column] === -1 || assign(owner[column], seen)) {
+                    owner[column] = row;
+                    return true;
+                }
+            }
+            return false;
+        }
+        return matrix.every((_, index) => assign(index, new Set()));
+    }
+    if (canMatch(false)) return 'verified';
+    return canMatch(true) ? 'partial' : 'mismatch';
 }
 
 function compareConversationContent(input, output) {
@@ -1128,9 +1160,7 @@ function provenanceIssue(data, mediaType) {
     for (const row of data.results) {
         if (!plainObject(row) || !['c2pa', 'synthid'].includes(row.type) || seen.has(row.type) ||
             !['detected', 'not_detected'].includes(row.outcome) || (row.model !== null && typeof row.model !== 'string') ||
-            (row.generated_at !== null && (typeof row.generated_at !== 'string' ||
-                !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i.test(row.generated_at) ||
-                !Number.isFinite(Date.parse(row.generated_at))))) return 'provenance-result';
+            (row.generated_at !== null && !Number.isFinite(parseZonedTime(row.generated_at)))) return 'provenance-result';
         if (row.type === 'c2pa' && (!['trusted', 'valid', 'invalid', 'not_present'].includes(row.validation_state) ||
             (row.issuer !== null && typeof row.issuer !== 'string') ||
             (row.outcome === 'detected' && !(row.validation_state === 'trusted' ||
@@ -1146,6 +1176,14 @@ const finiteJsonNumber = value => Number.isFinite(value) ||
 
 function matchesReportedFilter(actual, selection) {
     return actual == null || !Array.isArray(selection) || !selection.length || selection.includes(actual);
+}
+
+function modelIdentityObservation(requested, reported) {
+    requested = safeToken(requested);
+    reported = safeToken(reported);
+    if (!requested) return;
+    return { requested, ...(reported ? { reported } : {}),
+        state: !reported ? 'not-reported' : requested === reported ? 'exact' : 'different-identifier' };
 }
 
 function adminMetricIssue(action, row, params) {
@@ -1181,6 +1219,13 @@ function adminMetricIssue(action, row, params) {
     if (uncached < 0 || (cacheWrites != null ? cacheWrites > uncached : shortWrites > uncached - longWrites)) {
         return 'cache-read-write-total';
     }
+    // The uncached remainder excludes cache writes, even when only their retention subtotals are reported.
+    const uncachedRemainder = row.input_uncached_tokens;
+    const available = uncached - (cacheWrites ?? shortWrites + longWrites);
+    if (uncachedRemainder != null && (uncachedRemainder > available ||
+        (row.input_cached_tokens != null && cacheWrites != null && uncachedRemainder !== available))) {
+        return 'uncached-input-total';
+    }
 }
 
 function vectorStoreIssue(store) {
@@ -1197,9 +1242,16 @@ function vectorStoreIssue(store) {
     if (!['in_progress', 'completed', 'expired'].includes(store.status)) return 'status-unavailable';
 }
 
-function recordVectorStoreVerification(receipt, stores) {
+function recordVectorStoreVerification(receipt, stores, fileIds) {
+    const requestedCount = Array.isArray(fileIds) ? new Set(fileIds).size : 0;
     for (const store of stores) {
-        const reason = vectorStoreIssue(store);
+        let reason = vectorStoreIssue(store);
+        if (requestedCount) {
+            const enough = exactCount(store.file_counts?.total) && store.file_counts.total >= requestedCount;
+            receipt.vectorStoreAttachmentVerification = { requestedCount, state: enough ? 'identities-unverified'
+                : store.status === 'in_progress' ? 'pending' : 'unverified' };
+            if (!enough && store.status === 'completed') reason ??= 'requested-files-not-accounted';
+        }
         if (reason) {
             receipt.vectorStoreVerification = { state: 'unverified', reason, id: store.id };
             process.exitCode = 1;
@@ -1207,6 +1259,20 @@ function recordVectorStoreVerification(receipt, stores) {
         }
     }
     receipt.vectorStoreVerification = { state: 'verified' };
+}
+
+function recordBatchCountVerification(receipt, batches, required = false) {
+    for (const batch of batches) {
+        const reason = batchCountIssue(batch, required);
+        if (reason) {
+            receipt.batchCountVerification = { state: 'unverified', reason, id: batch.id };
+            process.exitCode = 1;
+            return;
+        }
+    }
+    if (batches.some(batch => batch.request_counts !== undefined)) {
+        receipt.batchCountVerification = { state: batches.every(batch => batch.request_counts !== undefined) ? 'verified' : 'partial' };
+    }
 }
 
 // Return undefined when the provider did not expose enough evidence to check a filter.
@@ -1292,6 +1358,12 @@ function verifyResult(action, id, params, result, operation, receipt) {
             receipt.usageWindowVerification = { state: 'unverified', reason: 'disjoint-bucket' };
             process.exitCode = 1;
             return { state: 'unverified', reason: 'disjoint-bucket', hasMore: result.has_more };
+        }
+        const sorted = [...result.data].sort((a, b) => a.start_time - b.start_time);
+        if (sorted.some((bucket, index) => index > 0 && sorted[index - 1].end_time > bucket.start_time)) {
+            receipt.usageWindowVerification = { state: 'unverified', reason: 'overlapping-buckets' };
+            process.exitCode = 1;
+            return { state: 'unverified', reason: 'overlapping-buckets', hasMore: result.has_more };
         }
         if (result.data.some(bucket => bucket.start_time < params.start_time ||
             (params.end_time !== undefined && bucket.end_time > params.end_time))) {
@@ -1383,26 +1455,12 @@ function verifyResult(action, id, params, result, operation, receipt) {
             }
             let partial = false;
             if (createsConversationItems) {
-                const unmatched = [...result.data];
-                // Match references and explicit item IDs before less specific inputs of the same type.
-                const submitted = [...params.items].sort((a, b) => Number(Boolean(b?.id)) - Number(Boolean(a?.id)));
-                if (unmatched.length !== submitted.length || !submitted.every(item => {
-                    let match = -1, verification = 'mismatch';
-                    for (const [index, candidate] of unmatched.entries()) {
-                        const comparison = compareConversationInput(item, candidate);
-                        if (comparison === 'mismatch' || verification === 'verified') continue;
-                        match = index;
-                        verification = comparison;
-                        if (comparison === 'verified') break;
-                    }
-                    if (match < 0) return false;
-                    partial ||= verification === 'partial';
-                    unmatched.splice(match, 1);
-                    return true;
-                })) {
+                const verification = matchConversationItems(params.items, result.data);
+                if (verification === 'mismatch') {
                     receipt.conversationItems = { verification: 'mismatch' };
                     throw Error('Conversation write did not acknowledge the submitted items.');
                 }
+                partial = verification === 'partial';
             }
             const anchors = verifyAnchors(result, params);
             describeConversationVerification(receipt, result.data, partial);
@@ -1420,6 +1478,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 (identifiedPages.has(action) && item.object !== expectedObject) ||
                 (turnScoped && item.turn_id !== id))) throw Error('Expected items in the requested list scope.');
             const selectors = Object.create(null);
+            if (action === 'files.list') for (const file of result.data) checkFileMetadata(file);
+            if (action === 'batches.list') recordBatchCountVerification(receipt, result.data);
             if (action === 'files.list' && typeof params.purpose === 'string') {
                 selectors.purpose = item => [item.purpose, params.purpose];
             }
@@ -1502,9 +1562,16 @@ function verifyResult(action, id, params, result, operation, receipt) {
         const timing = params.response_format === 'verbose_json' ? params.timestamp_granularities ?? ['segment']
             : params.response_format === 'diarized_json' ? ['segment'] : [];
         if (result.text.trim() && Array.isArray(timing)) {
-            const missing = ['word', 'segment'].filter(kind => timing.includes(kind) && !result[kind + 's']?.length);
-            if (missing.length) {
-                receipt.transcriptTimingVerification = { state: 'partial', missing };
+            const missing = [];
+            const emptyText = [];
+            for (const [kind, field] of [['word', 'word'], ['segment', 'text']]) {
+                if (!timing.includes(kind)) continue;
+                const rows = result[kind + 's'];
+                if (!rows?.length) missing.push(kind);
+                else if (kind === 'word' ? rows.some(row => !row[field].trim()) : !rows.some(row => row[field].trim())) emptyText.push(kind);
+            }
+            if (missing.length || emptyText.length) {
+                receipt.transcriptTimingVerification = { state: 'partial', missing, ...(emptyText.length ? { emptyText } : {}) };
                 process.exitCode = 1;
             }
         }
@@ -1526,7 +1593,9 @@ function verifyResult(action, id, params, result, operation, receipt) {
             Object.entries(contract.parents).some(([field, parameter]) => result[field] !== params[parameter])) {
             throw Error('API result does not identify the expected resource.');
         }
-        if (contract.object === 'vector_store' && !contract.deleted) recordVectorStoreVerification(receipt, [result]);
+        if (contract.object === 'vector_store' && !contract.deleted) {
+            recordVectorStoreVerification(receipt, [result], action === 'vectorstores.create' ? params.file_ids : undefined);
+        }
         return;
     }
     if (action === 'responses.inputtokens') {
@@ -1574,6 +1643,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 usage?.output_tokens_details?.reasoning_tokens].every(exactCount) ? 'token-detail-count' : undefined);
         const reason = usageIssue ?? (typeof result.model !== 'string' || !result.model.trim() ? 'model-missing' : undefined);
         receipt.decisionUsageVerification = reason ? { state: 'unverified', reason } : { state: 'verified' };
+        receipt.modelIdentity = modelIdentityObservation(params.model, result.model);
         if (reason) process.exitCode = 1;
         return;
     }
@@ -1630,6 +1700,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
             throw Error('Batch result does not match the submitted ' + mismatch + '.');
         }
     }
+    if (resource === 'batches') recordBatchCountVerification(receipt, [result]);
+    if (action === 'files.retrieve') checkFileMetadata(result);
     if (action === 'files.create') receipt.observedFileId = result.id;
 }
 
@@ -1973,7 +2045,8 @@ export function operationCatalog() {
         catalog[action].currentModels = ['gpt-live-1.1', 'gpt-live-1'];
     }
     catalog['uploads.transfer'].required = ['purpose', 'mime_type'];
-    catalog['decisions.create'].required = ['questions'];
+    catalog['decisions.create'].required = ['model', 'input', 'questions'];
+    catalog['decisions.create'].questionContract = { minItems: 1, maxItems: 400, required: ['type', 'instructions'] };
     catalog['live.create'].required = ['transport'];
     catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string' },
         session: { model: 'string', wake_policy: { type: 'speech (optional)' }, idle_timeout_s: '5..60 (optional)' } };
@@ -2316,6 +2389,7 @@ async function runApiInvocation(client, invocation, emit) {
             if (action === 'live.create') {
                 receipt.requestedModel = safeToken(params.session?.model);
                 receipt.reportedModel = safeToken(result?.session?.model);
+                receipt.modelIdentity = modelIdentityObservation(params.session?.model, result?.session?.model);
                 receipt.liveSessionId = identifier(result?.session?.id);
                 if (!receipt.liveSessionId || result?.transport?.type !== 'webrtc' ||
                     typeof result.transport.sdp !== 'string' || !result.transport.sdp) {
@@ -2362,7 +2436,7 @@ async function runApiInvocation(client, invocation, emit) {
         if (!streamMedia.test(response.headers.get('content-type') ?? '')) {
             throw Error('API returned an unexpected content type for an event stream.');
         }
-        const data = await request;
+        const data = responseStream && client.readResponseEvents ? client.readResponseEvents(response, signal) : await request;
         await recordResult('stream_open');
         await emit({ kind: 'receipt', receipt });
         let end = 'stream-ended';
@@ -2622,15 +2696,18 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     const root = await realpath(sdkRoot);
     const localRequire = createRequire(path.join(root, 'package.json'));
     const lockfile = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
-    const [sdk, version] = await resolveRuntimePackage(root, lockfile, 'openai', localRequire, ['openai', 'openai/version']);
+    const [sdk, version, framing] = await resolveRuntimePackage(root, lockfile, 'openai', localRequire,
+        ['openai', 'openai/version', 'openai/core/streaming']);
     const [parser] = await resolveRuntimePackage(root, lockfile, 'saxes', localRequire, ['saxes']);
     await resolveRuntimePackage(root, lockfile, 'xmlchars', createRequire(parser),
         ['xmlchars/xml/1.0/ed5', 'xmlchars/xml/1.1/ed2', 'xmlchars/xmlns/1.0/ed3']);
     const installed = localRequire(version).VERSION;
     if (installed !== lockfile.packages['node_modules/openai'].version) throw Error('Installed SDK version does not match its lock.');
     const { OpenAI } = localRequire(sdk);
+    const { _iterSSEMessages } = localRequire(framing);
     const { SaxesParser } = localRequire(parser);
     if (typeof SaxesParser !== 'function') throw Error('The runtime is missing the required SVG XML parser.');
+    if (typeof _iterSSEMessages !== 'function') throw Error('The locked SDK is missing the required SSE framing reader.');
     const client = new OpenAI({
         apiKey, baseURL: endpoint, adminAPIKey, organization: null, project: null, webhookSecret: null,
         maxRetries: 0, logLevel: 'off', fetch: async (url, init) => {
@@ -2650,6 +2727,24 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
         },
     });
     client.runtimeVersion = installed;
+    client.readResponseEvents = async function* (response, signal) {
+        const controller = new AbortController();
+        const abort = () => controller.abort(signal.reason);
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+        try {
+            for await (const frame of _iterSSEMessages(response, controller)) {
+                if (frame.data === '[DONE]') break;
+                const event = parseApiJson(frame.data, { preserveNumbers: true });
+                yield frame.event === 'error' && plainObject(event) && event.type === undefined
+                    ? { ...event, type: 'error' } : event;
+            }
+            signal.throwIfAborted();
+        } finally {
+            controller.abort();
+            signal.removeEventListener('abort', abort);
+        }
+    };
     client.SaxesParser = SaxesParser;
     client.WebSocketTransport = globalThis.WebSocket;
     return client;

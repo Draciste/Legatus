@@ -23,11 +23,23 @@ export function checkUploadMetadata(value, expected = {}) {
     }
 }
 
+export function checkFileMetadata(file) {
+    if (file.bytes != null && (!Number.isSafeInteger(file.bytes) || file.bytes < 0)) {
+        throw Error('File metadata does not contain a valid byte count.');
+    }
+    for (const field of ['filename', 'purpose']) {
+        if (file[field] !== undefined && (typeof file[field] !== 'string' || !file[field].trim())) {
+            throw Error(`File metadata does not contain a valid ${field}.`);
+        }
+    }
+}
+
 export function checkUploadedFile(file, receipt, bytes, ...expectedMetadata) {
     if (file?.object !== 'file' || typeof file.id !== 'string' || !/^file[-_][A-Za-z0-9_-]{1,251}$/.test(file.id)) {
         throw Error('Upload did not return a matching File object.');
     }
     receipt.observedFileId = file.id;
+    checkFileMetadata(file);
     if (file.bytes !== null && file.bytes !== bytes) {
         throw Error('Completed upload and its File disagree on the byte count.');
     }

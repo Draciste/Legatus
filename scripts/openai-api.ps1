@@ -517,8 +517,7 @@ function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
     $number = [System.Text.Json.JsonElement]::new()
     foreach ($field in 'input_tokens', 'output_tokens', 'total_tokens') {
         $value = 0L
-        if (!$usage.TryGetProperty($field, [ref]$number) -or $number.ValueKind -ne 'Number' -or
-            !$number.TryGetInt64([ref]$value) -or $value -lt 0 -or $value -gt 9007199254740991L) { return 'token-count' }
+        if (!$usage.TryGetProperty($field, [ref]$number) -or !(Test-OpenAiExactCount $number ([ref]$value))) { return 'token-count' }
         $counts[$field] = $value
     }
     if ($counts.total_tokens -ne ($counts.input_tokens + $counts.output_tokens)) { return 'token-total' }
@@ -534,8 +533,7 @@ function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
         foreach ($field in $detail.Fields) {
             if (!$element.TryGetProperty($field, [ref]$number)) { continue }
             $value = 0L
-            if ($number.ValueKind -ne 'Number' -or !$number.TryGetInt64([ref]$value) -or
-                $value -lt 0 -or $value -gt $counts[$detail.Parent]) { return 'token-detail-count' }
+            if (!(Test-OpenAiExactCount $number ([ref]$value)) -or $value -gt $counts[$detail.Parent]) { return 'token-detail-count' }
             $counts[$field] = $value
         }
         if ($detail.Parent -eq 'input_tokens') { $inputDetails = $element }
@@ -548,8 +546,8 @@ function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
         $sum = 0L
         foreach ($field in 'ttl_30m_tokens','ttl_12h_tokens') {
             $value = 0L
-            if (!$split.TryGetProperty($field, [ref]$number) -or $number.ValueKind -ne 'Number' -or
-                !$number.TryGetInt64([ref]$value) -or $value -lt 0 -or $value -gt $counts.cache_write_tokens) { return 'cache-write-split' }
+            if (!$split.TryGetProperty($field, [ref]$number) -or !(Test-OpenAiExactCount $number ([ref]$value)) -or
+                $value -gt $counts.cache_write_tokens) { return 'cache-write-split' }
             $sum += $value
         }
         if ($sum -ne $counts.cache_write_tokens) { return 'cache-write-split' }
@@ -602,8 +600,7 @@ function Write-LocalApiResult {
                     $count = 0L
                     $root.TryGetProperty('object', [ref]$value) -and $value.ValueKind -eq 'String' -and
                         $value.GetString() -ceq 'response.input_tokens' -and
-                        $root.TryGetProperty('input_tokens', [ref]$value) -and $value.ValueKind -eq 'Number' -and
-                        $value.TryGetInt64([ref]$count) -and $count -ge 0 -and $count -le 9007199254740991L
+                        $root.TryGetProperty('input_tokens', [ref]$value) -and (Test-OpenAiExactCount $value ([ref]$count))
                 }
                 'Batch' {
                     if ($BatchAction -eq 'List') { Test-LocalApiList $root 'batch' }
@@ -653,7 +650,12 @@ function Write-LocalApiResult {
                     $Receipt.responseUsageIssue = $issue
                     throw 'The Response usage is unverified.'
                 }
-            } elseif ($Operation -eq 'Batch' -and $BatchAction -ne 'List') {
+            } elseif ($Operation -eq 'Batch' -and $BatchAction -eq 'List') {
+                foreach ($batch in $root.GetProperty('data').EnumerateArray()) {
+                    $issue = Get-OpenAiBatchCountIssue $batch
+                    if ($issue) { $Receipt.batchCountIssue = $issue; throw 'The Batch counts are unverified.' }
+                }
+            } elseif ($Operation -eq 'Batch') {
                 $Receipt.batchId = $root.GetProperty('id').GetString()
                 $batchStatus = $root.GetProperty('status').GetString()
                 if ($BatchAction -eq 'Submit') { $Receipt.batchCreateState = 'id-observed' }
@@ -682,6 +684,8 @@ function Write-LocalApiResult {
                 }
                 if ($root.TryGetProperty('input_file_id', [ref]$value) -and $value.ValueKind -eq 'String' -and
                     $value.GetString() -cmatch '\Afile[-_][A-Za-z0-9_-]{1,200}\z') { $Receipt.inputFileId = $value.GetString() }
+                $issue = Get-OpenAiBatchCountIssue $root
+                if ($issue) { $Receipt.batchCountIssue = $issue; throw 'The Batch counts are unverified.' }
             }
         } catch {
             $Receipt.kind = 'protocol'
@@ -690,7 +694,8 @@ function Write-LocalApiResult {
             if ($Capture -and ($Transport -ne 'Http' -or $ContentType -match '^application/(json|[a-z0-9.+-]+\+json)$')) {
                 Add-LocalApiRecoveryEvidence $Receipt (Get-LocalApiCapturedSources $Receipt $Capture -Http:($Transport -eq 'Http'))
             }
-            $retainedBody = if ($Receipt['responseOutputIssue'] -or $Receipt['responseUsageIssue'] -or $Receipt['actionEffect']) { $Body }
+            $retainedBody = if ($Receipt['responseOutputIssue'] -or $Receipt['responseUsageIssue'] -or
+                $Receipt['batchCountIssue'] -or $Receipt['actionEffect']) { $Body }
             Stop-LocalApiCall "$Operation returned an invalid response body. Inspect the receipt before repeating a paid or state-changing request." $Receipt $retainedBody
         } finally {
             if ($null -ne $document) { $document.Dispose() }

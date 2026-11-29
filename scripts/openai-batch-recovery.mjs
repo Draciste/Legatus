@@ -9,6 +9,17 @@ const maxRows = 50000;
 const maxLineBytes = 16 * 1024 * 1024;
 const terminalStates = new Set(['completed', 'failed', 'expired', 'cancelled']);
 
+export function batchCountIssue(batch, required = false) {
+    const counts = batch.request_counts;
+    if (counts === undefined) return required ? 'counts-unavailable' : undefined;
+    if (!counts || typeof counts !== 'object' || Array.isArray(counts) ||
+        ![counts.total, counts.completed, counts.failed].every(value => Number.isSafeInteger(value) && value >= 0)) {
+        return 'count-format';
+    }
+    const remaining = counts.total - counts.completed - counts.failed;
+    if (remaining < 0 || (batch.status === 'completed' && remaining !== 0)) return 'count-total';
+}
+
 function requireDownload(receipt, fileId) {
     if (Number.isSafeInteger(receipt?.bytes) && receipt.bytes > maxArtifactBytes) {
         throw Error('Artifact is over the local 1 GiB streaming limit. Retain it for separate review.');
@@ -132,8 +143,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
             return { state: 'input-id-mismatch', expected, observed, inputIdsCompared };
         }
     }
-    if (batch.status !== 'completed' || ![expected.returned, expected.errors, batch.request_counts?.total]
-        .every(count => Number.isSafeInteger(count) && count >= 0)) {
+    if (batch.status !== 'completed' || batchCountIssue(batch, true)) {
         return { state: 'counts-unconfirmed', expected, observed, inputIdsCompared };
     }
     const matches = expected.returned + expected.errors === batch.request_counts.total &&
@@ -221,7 +231,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         });
         if (!total || [...observed.keys()].some(id => !seen.has(id))) throw Error('Result IDs do not match the original input.');
         const counts = batch.request_counts;
-        const countsMatch = Boolean(counts && Number.isSafeInteger(counts.total) && Number.isSafeInteger(counts.completed) &&
+        const countsMatch = Boolean(!batchCountIssue(batch, true) &&
             counts.total === total && counts.completed === tally.returned &&
             Number.isSafeInteger(counts.failed) && [tally.reviewError, tally.reviewError + tally.expiredUnexecuted].includes(counts.failed));
         const canPublish = batch.status === 'expired' && countsMatch && !tally.unresolved && tally.expiredUnexecuted > 0;

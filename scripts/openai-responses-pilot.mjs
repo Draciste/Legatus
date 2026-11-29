@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
 import { responseOutputIssue } from './openai-stream-integrity.mjs';
+import { parseApiJson } from './openai-json.mjs';
 
 const websocketUrl = 'wss://api.openai.com/v1/responses';
 const httpBase = 'https://api.openai.com/v1';
@@ -86,7 +87,7 @@ export function connectWebSocket(Transport, apiKey, clientRequestId, signal) {
                 await waitFor(() => inbox.length > 0);
                 const { text, bytes, value } = inbox.shift();
                 pendingBytes -= bytes;
-                yield text === undefined ? value : JSON.parse(text);
+                yield text === undefined ? value : parseApiJson(text, { preserveNumbers: true });
             }
         },
         close() {
@@ -224,14 +225,17 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         stream = connection.events();
                     } else {
                         markDispatch();
-                        const response = await client.responses.create(payload, { maxRetries: 0, signal,
-                            headers: { 'X-Client-Request-Id': row.clientRequestId } }).withResponse();
-                        stream = response.data;
-                        row.httpStatus = response.response.status;
-                        row.requestId = safeToken(response.request_id ?? response.response.headers.get('x-request-id'));
-                        if (!/^text\/event-stream(?:[;\s]|$)/i.test(response.response.headers.get('content-type') ?? '')) {
+                        const call = client.responses.create(payload, { maxRetries: 0, signal,
+                            headers: { 'X-Client-Request-Id': row.clientRequestId } });
+                        const raw = client.readResponseEvents ? await call.asResponse() : undefined;
+                        const parsed = raw ? undefined : await call.withResponse();
+                        const response = raw ?? parsed.response;
+                        row.httpStatus = response.status;
+                        row.requestId = safeToken(parsed?.request_id ?? response.headers.get('x-request-id'));
+                        if (!/^text\/event-stream(?:[;\s]|$)/i.test(response.headers.get('content-type') ?? '')) {
                             throw pilotError('unexpected_http_content_type');
                         }
+                        stream = raw ? client.readResponseEvents(raw, signal) : parsed.data;
                     }
                     row.eventJsonBytes = 0;
                     for await (const event of stream) {

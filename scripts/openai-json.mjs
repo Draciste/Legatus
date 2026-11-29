@@ -1,5 +1,15 @@
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+export function parseZonedTime(value) {
+    const match = typeof value === 'string' &&
+        /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(value);
+    if (!match) return NaN;
+    const [year, month, day] = match.slice(1, 4).map(Number);
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] ? Date.parse(value) : NaN;
+}
+
 export function assertUniqueJsonMembers(text) {
     // Call after grammar validation, so a string followed by a colon is a key.
     const stack = [];
@@ -20,7 +30,7 @@ export function assertUniqueJsonMembers(text) {
 function normalizedNumber(text) {
     const [, sign, whole, fraction = '', power = '0'] = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
     const digits = (whole + fraction).replace(/^0+/, '');
-    if (!digits) return sign + '0';
+    if (!digits) return '0';
     const significant = digits.replace(/0+$/, '');
     const exponent = Number(power) - fraction.length + digits.length - significant.length;
     return Number.isSafeInteger(exponent) ? sign + significant + 'e' + exponent : null;

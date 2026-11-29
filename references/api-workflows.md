@@ -88,20 +88,27 @@ For an explicit page limit, an oversized result stays available with
 and costs apply the same rule to bucket counts and entirely disjoint time
 buckets. `usageWindowVerification.state=boundary-overlap` identifies a bucket
 that crosses the requested boundary. Its totals may include time outside it.
+Duplicate or overlapping buckets within a page leave it unverified with the
+original buckets available for review. Compare intervals across pages before
+combining totals. Cached reads, writes and the uncached remainder must fit the
+reported input total.
 
-Conversation writes compare explicitly requested attachment detail and
+Conversation writes compare explicitly requested attachment detail, filename and
 tool namespace with the acknowledgement. A missing value can leave a
 partial result. Decisions reports answer and usage checks separately so
 usable answers remain available when attribution or token totals are
-unverified. For timed transcripts, `transcriptTimingVerification.missing`
-identifies which requested timeline is unavailable. The text remains available.
+unverified. `receipt.modelIdentity` in Decisions and Live WebRTC compares the
+requested and reported identifiers. A different identifier may be a
+provider-resolved alias. For timed transcripts, `transcriptTimingVerification`
+identifies missing timelines or unusable annotation text. The transcript remains available.
 
 Use `-IncludeApiMessage` for a bounded error message from the API when the
 status and error code are insufficient. This setting is opt-in because a
 service message can show details of the request. Checkpoint records omit it.
 Use a dedicated checkpoint directory. `openai-jobs.ps1 -MaxCheckpointMiB`
 can raise the local inventory reading budget for a large journal. Resolve
-conflicting resource IDs or invalid complete lines before relying on a hint.
+conflicting resource IDs, conflicting `store` observations or invalid complete
+lines before relying on a hint.
 After dispatch, `localWarnings` can describe a checkpoint or close failure
 alongside an intact server receipt. Reconcile the remote and local state
 separately when the two disagree.
@@ -211,6 +218,9 @@ polling. When collecting a completed Batch, Legatus checks the saved JSONL,
 unique IDs across its files and the counts reported by the server. A failed
 local verification preserves downloaded files and reports `review-required`
 with `artifactVerification`. The remote status remains in `batch.status`.
+Batch create, retrieve, list and cancel also check the counts when present.
+`batchCountVerification` describes those metadata checks separately from
+completion and artifact coverage.
 Without an output directory the action reports server state only. Use
 [`batch.plan`](workbench.md#recover-a-partly-completed-batch) with the original
 input to reconcile exact IDs. To verify IDs during collection, pass
@@ -367,6 +377,10 @@ Use returned references or quotes to check which material the review used.
   create, attach, search and cleanup. Use the reported status and
   `vectorStoreVerification` to check readiness. A contradictory or incomplete
   store remains inspectable by ID. A completed store can contain failed files.
+  When creating a store with `file_ids`, also inspect
+  `vectorStoreAttachmentVerification`. A count indicates how many files the
+  service reports. Use `vectorstores.files.list` or `vectorstores.files.retrieve`
+  to confirm each intended file and its indexing status.
   Ask for
   `include = @('file_search_call.results')` when the audit needs retrieved
   passages. Keep a way to consult the original, especially for completeness.

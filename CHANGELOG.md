@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.4](https://github.com/Draciste/Legatus/releases/tag/v0.1.4) | 2026-11-29 | Preserve exact token values across HTTP, SSE, WebSocket and PowerShell. Verify Admin buckets and token totals, requested vector-store attachments, Batch and File metadata, Conversations, Decisions, transcript annotations, provenance dates and conflicting storage receipts. |
 | [0.1.3](https://github.com/Draciste/Legatus/releases/tag/v0.1.3) | 2026-11-29 | Preserve the effective Responses storage setting across recovery. Verify returned page limits, Admin time windows and token totals, vector-store readiness, Decisions and attachment acknowledgements, transcript timestamps, compaction output IDs, and buffered result types. |
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |

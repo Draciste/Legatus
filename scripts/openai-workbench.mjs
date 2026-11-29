@@ -2,7 +2,7 @@ import { responseUsageIssue } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseApiJson } from './openai-json.mjs';
+import { parseApiJson, parseZonedTime as zonedTime } from './openai-json.mjs';
 import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
 import { parseBatchJson, planBatchRecovery } from './openai-batch-recovery.mjs';
 
@@ -378,15 +378,6 @@ export function validateAudit(report) {
 
 function validCount(value) { return Number.isSafeInteger(value) && value >= 0; }
 function validMoney(value) { return Number.isFinite(value) && value >= 0; }
-function zonedTime(value) {
-    const match = typeof value === 'string' &&
-        /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
-    if (!match) return NaN;
-    const [year, month, day] = match.slice(1, 4).map(Number);
-    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    const days = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] ? Date.parse(value) : NaN;
-}
 function pricingDate(value) {
     if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return zonedTime(value + 'T00:00:00Z');
     return zonedTime(value);

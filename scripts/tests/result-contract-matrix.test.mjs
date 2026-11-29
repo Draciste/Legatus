@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildClient, runInvocation } from '../openai-agents.mjs';
+import { estimateWork } from '../openai-workbench.mjs';
 
 const sdk = fileURLToPath(new URL('../agents-sdk/', import.meta.url));
 async function run(action, result, options = {}) {
@@ -69,6 +70,144 @@ test('cursor checks cover all item routes, including compatible nullable item ID
             assert.equal(nullable.exit, 0, action);
             assert.equal(nullable.result.receipt.pagination.state, 'cursor-unavailable');
         }
+    }
+});
+
+test('Admin interval checks preserve raw overlapping pages and distinguish group totals', async () => {
+    for (const [action, row] of [
+        ['admin.usage.completions', { object: 'organization.usage.completions.result', input_tokens: 10,
+            input_cached_tokens: 3, input_cache_write_tokens: 2, input_uncached_tokens: 5, output_tokens: 1, num_model_requests: 1 }],
+        ['admin.usage.costs', { object: 'organization.costs.result', amount: { value: 1, currency: 'usd' } }],
+    ]) {
+        const options = { request: { start_time: 0, end_time: 20 } };
+        const bucket = (start_time, end_time, result = row) => ({ object: 'bucket', start_time, end_time, results: [result] });
+        for (const [intervals, expected] of [
+            [[bucket(10, 20), bucket(0, 10)], 0], [[bucket(0, 5), bucket(10, 20)], 0],
+            [[bucket(0, 10), bucket(0, 10)], 1], [[bucket(5, 15), bucket(0, 10)], 1],
+        ]) {
+            const actual = await run(action, { object: 'page', data: intervals, has_more: true, next_page: 'cursor' }, options);
+            assert.equal(actual.exit, expected);
+            assert.deepEqual(actual.result.data.data, intervals);
+            assert.equal(actual.result.receipt.pagination.nextPage, expected ? undefined : 'cursor');
+        }
+        if (action === 'admin.usage.costs') continue;
+        for (const [patch, expected] of [[{ input_uncached_tokens: 11 }, 1], [{ input_uncached_tokens: 4 }, 1],
+            [{ input_uncached_tokens: undefined }, 0], [{ input_cache_write_tokens: undefined, input_uncached_tokens: 6 }, 0]]) {
+            const actual = await run(action, { object: 'page', has_more: false, data: [bucket(0, 10, { ...row, ...patch })] }, options);
+            assert.equal(actual.exit, expected);
+        }
+    }
+});
+
+test('create, read, list, and wait distinguish malformed metadata from valid partial results', async () => {
+    const file = { id: 'file-fixture', object: 'file', filename: 'fixture.txt', bytes: 8, purpose: 'user_data' };
+    const page = value => ({ object: 'list', data: [value], has_more: false });
+    for (const [update, expected] of [[{}, 0], [{ bytes: null }, 0], [{ bytes: -1 }, 1], [{ bytes: '8' }, 1], [{ filename: 42 }, 1]]) {
+        assert.equal((await run('files.retrieve', { ...file, ...update }, { id: file.id })).exit, expected);
+        assert.equal((await run('files.list', page({ ...file, ...update }))).exit, expected);
+    }
+    const create = { input_file_id: file.id, completion_window: '24h', endpoint: '/v1/responses' };
+    const batch = { ...create, id: 'batch_fixture', object: 'batch', status: 'completed' };
+    for (const [counts, expected] of [[{ total: 3, completed: 3, failed: 0 }, 0], [undefined, 0],
+        [{ total: 3, completed: 2, failed: 2 }, 1], [{ total: 3, completed: 3, failed: -1 }, 1],
+        [{ total: 3, completed: '3', failed: 0 }, 1]]) {
+        const reply = { ...batch, request_counts: counts };
+        assert.equal((await run('batches.retrieve', reply, { id: batch.id })).exit, expected);
+        assert.equal((await run('batches.list', page(reply))).exit, expected);
+        assert.equal((await run('batches.create', { ...reply, status: 'validating' }, { request: create })).exit, expected);
+        const waited = await run('batches.wait', reply, { id: batch.id });
+        assert.equal(waited.result.data.outcome, expected || !counts ? 'review-required' : 'completed');
+    }
+    const pending = { ...batch, status: 'validating', request_counts: { total: 3, completed: 0, failed: 0 } };
+    assert.equal((await run('batches.retrieve', pending, { id: batch.id })).exit, 0);
+    assert.equal((await run('batches.retrieve', { ...pending, status: 'completed' }, { id: batch.id })).exit, 1);
+});
+
+test('Responses event usage is checked before decimal rounding can reach Workbench', async () => {
+    for (const [input, expected] of [['7', 0], ['7.0', 0], ['7e0', 0], ['7.1', 1], ['7.0000000000000001', 1]]) {
+        const terminal = `{"id":"resp_fixture","object":"response","status":"completed","output":[],"usage":{"input_tokens":${input},"output_tokens":2,"total_tokens":9}}`;
+        const raw = 'event: response.created\r\ndata: {"type":"response.created","sequence_number":0,"response":{"id":"resp_fixture","object":"response","status":"in_progress"}}\r\n\r\n' +
+            `event: response.completed\r\ndata: {"type":"response.completed","sequence_number":1,\r\ndata: "response":${terminal}}\r\n\r\n`;
+        const buffered = await run('responses.retrieve', new Response(terminal, { headers: { 'content-type': 'application/json' } }), { id: 'resp_fixture' });
+        const streamed = await run('responses.create', new Response(raw, { headers: { 'content-type': 'text/event-stream' } }),
+            { request: { model: 'fixture', input: 'Fixture', stream: true } });
+        for (const result of [buffered, streamed]) {
+            const receipt = result.result.receipt;
+            assert.equal(result.exit, expected);
+            assert.equal(receipt.responseUsageVerification.state, expected ? 'unverified' : 'verified');
+            const estimate = estimateWork({ model: 'fixture', mode: 'standard', forecast: { inputTokens: 7, outputTokens: 2 }, usage: receipt.usage });
+            assert.equal(estimate.observedTokens?.input ?? null, expected ? null : 7);
+        }
+    }
+});
+
+test('vector acknowledgements and conversation items distinguish absent evidence from wrong evidence', async () => {
+    const vector = { object: 'vector_store', id: 'vs_fixture', status: 'completed',
+        file_counts: { total: 0, completed: 0, failed: 0, cancelled: 0, in_progress: 0 } };
+    const withFile = { request: { file_ids: ['file_fixture'] } };
+    assert.equal((await run('vectorstores.create', vector)).exit, 0);
+    const empty = await run('vectorstores.create', vector, withFile);
+    assert.equal(empty.exit, 1);
+    assert.equal(empty.result.receipt.vectorStoreVerification.reason, 'requested-files-not-accounted');
+    assert.equal(empty.result.receipt.observedResourceStatus, 'completed');
+    const pending = await run('vectorstores.create', { ...vector, status: 'in_progress' }, withFile);
+    assert.equal(pending.exit, 0);
+    assert.equal(pending.result.receipt.vectorStoreAttachmentVerification.state, 'pending');
+    const counted = await run('vectorstores.create', { ...vector, file_counts: { ...vector.file_counts, total: 1, completed: 1 } }, withFile);
+    assert.equal(counted.result.receipt.vectorStoreAttachmentVerification.state, 'identities-unverified');
+
+    const conversation = { id: 'conv_fixture' };
+    const message = content => ({ type: 'message', role: 'user', content: [content] });
+    const page = data => ({ object: 'list', data, has_more: false });
+    const input = { type: 'input_file', file_data: 'Zml4dHVyZQ==', filename: 'intended.txt' };
+    for (const [filename, verdict] of [['intended.txt', 'verified'], [undefined, 'partial'], ['different.txt', 'mismatch']]) {
+        for (const build of [message, part => ({ type: 'function_call_output', call_id: 'call_fixture', output: [part] })]) {
+            const reply = page([{ ...build({ ...input, filename }), id: 'msg_fixture', status: 'completed' }]);
+            const tested = await run('conversations.items.create', reply, { ...conversation, request: { items: [build(input)] } });
+            assert.equal(tested.result.receipt.conversationItems.verification, verdict);
+            assert.equal(tested.exit, verdict === 'verified' ? 0 : 1);
+        }
+    }
+    const photo = { type: 'input_image', file_id: 'file_fixture' };
+    const inputHigh = message({ ...photo, detail: 'high' });
+    const both = page([{ ...inputHigh, id: 'msg_high', status: 'completed' },
+        { ...message({ ...photo, detail: 'low' }), id: 'msg_low', status: 'completed' }]);
+    const paired = await run('conversations.items.create', both, { ...conversation, request: { items: [message(photo), inputHigh] } });
+    assert.equal(paired.result.receipt.conversationItems.verification, 'verified');
+});
+
+test('transcript annotations and provenance dates preserve valid empty or nullable data', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'legatus-result-evidence-'));
+    try {
+        const inputFile = join(folder, 'fixture.wav');
+        await writeFile(inputFile, Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000000', 'hex'));
+        const word = { word: 'Fixture', start: 0, end: 1 };
+        const transcript = { text: 'Fixture', duration: 1, language: 'english' };
+        const request = { model: 'whisper-1', response_format: 'verbose_json', timestamp_granularities: ['word'] };
+        for (const [result, expected] of [[{ ...transcript, words: [word] }, 0], [{ ...transcript, text: '', words: [] }, 0],
+            [{ ...transcript, words: [word, { ...word, word: ' ' }] }, 1]]) {
+            const measured = await run('audio.transcriptions.create', result, { inputFile, request });
+            assert.equal(measured.exit, expected);
+            assert.deepEqual(measured.result.receipt.transcriptTimingVerification?.emptyText, expected ? ['word'] : undefined);
+        }
+        for (const [timestamp, expected] of [[null, 0], ['2024-02-29T01:20:00+01:00', 0], ['2026-02-30T01:20:00Z', 1], ['1900-02-29T01:20:00Z', 1]]) {
+            const result = { object: 'content_provenance_check', created_at: 1, results: [
+                { type: 'synthid', outcome: 'detected', model: null, generated_at: timestamp },
+            ] };
+            const measured = await run('provenance.create', result, { inputFile });
+            assert.equal(measured.exit, expected);
+            assert.equal(measured.result.receipt.provenanceVerification.state, expected ? 'unverified' : 'verified');
+        }
+    } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+test('incomplete Decisions requests never dispatch', async () => {
+    const valid = { model: 'fixture', input: 'Fixture', questions: [{ type: 'predicate', instructions: 'Evaluate the fixture.' }] };
+    for (const patch of [{ model: undefined }, { input: undefined }, { questions: [{ type: 'predicate' }] },
+        { questions: Array(401).fill(valid.questions[0]) }]) {
+        const measured = await run('decisions.create', {}, { request: { ...valid, ...patch } });
+        assert.equal(measured.calls, 0);
+        assert.equal(measured.result.dispatch, 'not-attempted');
     }
 });
 
@@ -228,7 +367,9 @@ test('Decisions preserves answers while marking incomplete distributions and inc
         [{ name: 'check', type: 'choice', choices: [{ value: true }, { value: 'true' }] },
             { type: 'choice', choice: true, probabilities: choices }],
     ]) {
-        const request = { model: 'fixture-alias', input: 'Fixture', questions: [question, { type: 'predicate' }] };
+        const request = { model: 'fixture-alias', input: 'Fixture', questions: [
+            { ...question, instructions: 'Evaluate the fixture.' }, { type: 'predicate', instructions: 'Is this a fixture?' },
+        ] };
         const answer = { ...body, name: 'check', confidence: 0.75 };
         const correct = { model: 'fixture-resolved-model', usage, answers: [answer, predicate] };
         for (const [patch, decision, accounting, expected] of [

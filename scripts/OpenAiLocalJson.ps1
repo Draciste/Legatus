@@ -19,6 +19,47 @@ function ConvertFrom-OpenAiJsonObject([string]$Text, [int]$Depth = 16) {
     } finally { $document.Dispose() }
 }
 
+function Test-OpenAiExactCount([Text.Json.JsonElement]$Element, [ref]$Value) {
+    if ($Element.ValueKind -ne 'Number') { return $false }
+    $count = 0L
+    if (!$Element.TryGetInt64([ref]$count)) {
+        $text = $Element.GetRawText()
+        if ($text -notmatch '\A(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?\z') { return $false }
+        $fraction = [string]$Matches[3]
+        $digits = ($Matches[2] + $fraction).TrimStart('0')
+        if ($digits.Length) {
+            if ($Matches[1]) { return $false }
+            $exponent = 0
+            if ($Matches[4] -and ![int]::TryParse($Matches[4], [ref]$exponent)) { return $false }
+            $significant = $digits.TrimEnd('0')
+            $scale = [long]$exponent - $fraction.Length + $digits.Length - $significant.Length
+            if ($scale -lt 0 -or $significant.Length + $scale -gt 16) { return $false }
+            $count = [long]($significant + ('0' * [int]$scale))
+        }
+    }
+    if ($count -lt 0 -or $count -gt 9007199254740991L) { return $false }
+    $Value.Value = $count
+    return $true
+}
+
+function Get-OpenAiBatchCountIssue([Text.Json.JsonElement]$Batch) {
+    $counts = [Text.Json.JsonElement]::new()
+    if (!$Batch.TryGetProperty('request_counts', [ref]$counts)) { return }
+    if ($counts.ValueKind -ne 'Object') { return 'count-format' }
+    Assert-OpenAiJsonMembers $counts
+    $numbers = @{}
+    foreach ($key in 'total','completed','failed') {
+        $field = [Text.Json.JsonElement]::new()
+        $value = 0L
+        if (!$counts.TryGetProperty($key, [ref]$field) -or !(Test-OpenAiExactCount $field ([ref]$value))) { return 'count-format' }
+        $numbers[$key] = $value
+    }
+    $status = [Text.Json.JsonElement]::new()
+    $completed = $Batch.TryGetProperty('status', [ref]$status) -and $status.ValueKind -eq 'String' -and $status.GetString() -ceq 'completed'
+    $remaining = $numbers.total - $numbers.completed - $numbers.failed
+    if ($remaining -lt 0 -or ($completed -and $remaining -ne 0)) { return 'count-total' }
+}
+
 function Read-OpenAiLocalBytes([string]$Path, [int]$Limit, [switch]$LiveJournal) {
     $share = if ($LiveJournal) { [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete } else { [IO.FileShare]::Read }
     $file = [IO.File]::Open($Path, 'Open', 'Read', $share)

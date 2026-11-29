@@ -84,6 +84,9 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         @{ Operation = 'Models'; Body = '{"object":"list","data":[]}' },
         @{ Operation = 'Batch'; Body = '{"object":"list","has_more":false,"data":[{"id":"batch_fixture","object":"batch"}]}' },
         @{ Operation = 'Batch'; Body = '{"object":"list","data":[]}' },
+        @{ Operation = 'Batch'; Body = '{"object":"list","data":[{"id":"batch_fixture","object":"batch","status":"validating","request_counts":{"total":3.0,"completed":0e2,"failed":-0.0}}]}' },
+        @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":7.00}' },
+        @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":70e-1}' },
         @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":9007199254740991}' }
     )) {
         $Operation = $case.Operation
@@ -94,8 +97,10 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         @{ Operation = 'Models'; Body = '{"data":[]}' },
         @{ Operation = 'Batch'; Body = '{"object":"list","data":[{"id":"file_fixture","object":"file"}]}' },
         @{ Operation = 'Batch'; Body = '{"object":"list","has_more":null,"data":[]}' },
+        @{ Operation = 'Batch'; Body = '{"object":"list","data":[{"id":"batch_fixture","object":"batch","status":"completed","request_counts":{"total":3,"completed":2,"failed":2}}]}' },
         @{ Operation = 'InputTokens'; Body = '{"input_tokens":12}' },
         @{ Operation = 'InputTokens'; Body = '{"object":"response","input_tokens":12}' },
+        @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":7.0000000000000001}' },
         @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":9007199254740992}' }
     )) {
         $Operation = $case.Operation
