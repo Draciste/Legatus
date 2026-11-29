@@ -12,14 +12,21 @@ async function run(action, result, options = {}) {
     try {
         process.exitCode = 0;
         const rows = [];
-        let calls = 0;
+        let calls = 0, sent;
         const client = await buildClient('fixture', sdk, async (url, options) => {
             calls++;
-            if (options.body) await new Request(url, { ...options, duplex: 'half' }).arrayBuffer();
+            const request = new Request(url, { ...options, duplex: 'half' });
+            sent = { url: new URL(request.url), method: request.method };
+            if (options.body) {
+                if (request.headers.get('content-type')?.startsWith('application/json')) sent.body = await request.json();
+                else if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+                    sent.timing = (await request.formData()).getAll('timestamp_granularities[]');
+                } else await request.arrayBuffer();
+            }
             return result instanceof Response ? result : Response.json(result);
         }, 'fixture-admin');
         await runInvocation(client, { action, ...options }, row => rows.push(row));
-        return { exit: process.exitCode, calls, result: rows.at(-1) };
+        return { exit: process.exitCode, calls, sent, result: rows.at(-1) };
     } finally { process.exitCode = oldExit; }
 }
 
@@ -49,10 +56,61 @@ test('cursor checks cover all item routes, including compatible nullable item ID
             [{ ...list([item]), object: 'page' }],
         ]) assert.equal((await invoke(value, anchor)).exit, 1, action);
         assert.equal((await invoke(list([]))).exit, 0, action);
+        const two = list([item, { ...item, id: 'msg_two' }], true);
+        for (const limit of [1, 2]) {
+            const outcome = await run(action, two, { id, request: { ...request, limit } });
+            assert.equal(outcome.sent.url.searchParams.get('limit'), String(limit), action);
+            assert.equal(outcome.exit, limit === 1 ? 1 : 0, action);
+            assert.equal(outcome.result.receipt.pagination.nextPage, limit === 1 ? undefined : 'msg_two', action);
+            assert.deepEqual(outcome.result.data, two);
+        }
         if (action.startsWith('sessions.')) {
             const nullable = await invoke(list([item, { ...item, id: null }], true));
             assert.equal(nullable.exit, 0, action);
             assert.equal(nullable.result.receipt.pagination.state, 'cursor-unavailable');
+        }
+    }
+});
+
+test('vector store readiness checks the status and complete file counts in each response shape', async () => {
+    const valid = { id: 'vs_fixture', object: 'vector_store', status: 'completed',
+        file_counts: { in_progress: 0, completed: 1, failed: 1, cancelled: 0, total: 2 } };
+    for (const action of ['vectorstores.create', 'vectorstores.retrieve', 'vectorstores.update', 'vectorstores.list']) {
+        const listing = action.endsWith('.list');
+        const options = listing || action.endsWith('.create') ? {} : { id: valid.id };
+        for (const [status, counts, reason] of [
+            ['completed', {}, undefined], ['in_progress', { in_progress: 1, total: 3 }, undefined],
+            ['expired', {}, undefined], ['completed', { in_progress: 1, total: 3 }, 'completed-with-pending-files'],
+            ['completed', { total: 0 }, 'file-count-total'], ['completed', { total: 3 }, 'file-count-total'],
+            ['completed', { failed: undefined }, 'file-counts-unavailable'],
+            ['completed', { failed: -1 }, 'file-count'],
+        ]) {
+            const store = { ...valid, status, file_counts: { ...valid.file_counts, ...counts } };
+            const body = listing ? { object: 'list', data: [store], has_more: false } : store;
+            const outcome = await run(action, body, options);
+            const receipt = outcome.result.receipt;
+            assert.equal(outcome.calls, 1, action);
+            assert.equal(outcome.exit, reason ? 1 : 0, action);
+            assert.equal(receipt.vectorStoreVerification.reason, reason, action);
+            assert.deepEqual(outcome.result.data, JSON.parse(JSON.stringify(body)));
+            if (!listing) {
+                assert.equal(receipt.resourceId, valid.id);
+                assert.equal(receipt.resourceStatus, reason ? undefined : status);
+                assert.equal(receipt.observedResourceStatus, reason ? status : undefined);
+            }
+        }
+    }
+    for (const [action, row, id] of [
+        ['files.list', { id: 'file_one', object: 'file' }],
+        ['vectorstores.list', valid],
+        ['vectorstores.files.list', { id: 'file_one', object: 'vector_store.file', vector_store_id: valid.id }, valid.id],
+    ]) {
+        const page = { object: 'list', data: [row, { ...row, id: 'fixture_two' }], has_more: true };
+        for (const limit of [1, 2]) {
+            const outcome = await run(action, page, { id, request: { limit } });
+            assert.equal(outcome.sent.url.searchParams.get('limit'), String(limit), action);
+            assert.equal(outcome.exit, limit === 1 ? 1 : 0, action);
+            assert.equal(outcome.result.receipt.pagination.nextPage, limit === 1 ? undefined : 'fixture_two');
         }
     }
 });
@@ -128,6 +186,92 @@ test('conversation write verifies lossless arguments and inline attachments', as
     assert.equal(converted.result.data.data[0].content[0].file_id, 'file_fixture');
 });
 
+test('conversation write binds explicit detail and namespace to the actual acknowledgement', async () => {
+    const id = 'conv_fixture';
+    const file = { type: 'input_file', file_id: 'file_fixture', detail: 'high' };
+    const readback = async item => run('conversations.items.retrieve', item,
+        { id: item.id, request: { conversation_id: id } });
+    for (const [input, variant, missing] of [
+        [{ role: 'user', content: [file] }, { detail: 'low' }, { detail: undefined }],
+        [{ role: 'user', content: [{ ...file, type: 'input_image' }] }, { detail: 'low' }, { detail: undefined }],
+        [{ type: 'function_call_output', call_id: 'call_fixture', output: [file] }, { detail: 'low' }, { detail: undefined }],
+        [{ type: 'function_call', call_id: 'call_fixture', name: 'lookup', namespace: 'inventory', arguments: '{}' },
+            { namespace: 'other' }, { namespace: undefined }],
+    ]) {
+        const field = input.content ? 'content' : input.output ? 'output' : undefined;
+        for (const [patch, verdict] of [[{}, 'verified'], [variant, 'mismatch'], [missing, 'partial']]) {
+            const stored = { type: 'message', status: 'completed', ...input, id: 'item_fixture',
+                ...(field ? { [field]: [{ ...input[field][0], ...patch }] } : patch) };
+            const observed = await run('conversations.items.create', { object: 'list', data: [stored], has_more: false },
+                { id, request: { items: [input] } });
+            assert.deepEqual(observed.sent.body.items, [input]);
+            assert.equal(observed.result.receipt.conversationItems.verification, verdict);
+            assert.equal(observed.exit, verdict === 'verified' ? 0 : 1);
+            if (verdict === 'verified') {
+                const retrieved = await readback(stored);
+                assert.equal(retrieved.exit, 0);
+                assert.deepEqual(retrieved.result.data, stored);
+            }
+        }
+    }
+});
+
+test('Decisions preserves answers while marking incomplete distributions and inconsistent usage', async () => {
+    const usage = { input_tokens: 10, output_tokens: 4, total_tokens: 14,
+        input_tokens_details: { cached_tokens: 2, cache_write_tokens: 1 }, output_tokens_details: { reasoning_tokens: 1 } };
+    const scores = [{ value: 0, label: 'low', probability: 0.75 }, { value: 1, label: 'high', probability: 0.25 }];
+    const choices = [{ value: true, probability: 0.75 }, { value: 'true', probability: 0.25 }];
+    const predicate = { name: null, type: 'predicate', probability: 0.25 };
+    for (const [question, body] of [
+        [{ name: 'check', type: 'score', levels: [{ label: 'low' }, { label: 'high' }] },
+            { type: 'score', score: 0.25, probabilities: scores }],
+        [{ name: 'check', type: 'choice', choices: [{ value: true }, { value: 'true' }] },
+            { type: 'choice', choice: true, probabilities: choices }],
+    ]) {
+        const request = { model: 'fixture-alias', input: 'Fixture', questions: [question, { type: 'predicate' }] };
+        const answer = { ...body, name: 'check', confidence: 0.75 };
+        const correct = { model: 'fixture-resolved-model', usage, answers: [answer, predicate] };
+        for (const [patch, decision, accounting, expected] of [
+            [{}, undefined, undefined, 0],
+            [{ answers: [{ ...answer, confidence: undefined }, predicate] }, 'answer-contract', undefined, 1],
+            [{ answers: [{ ...answer, confidence: '0.75' }, predicate] }, 'answer-contract', undefined, 1],
+            [{ answers: [{ ...answer, probabilities: undefined }, predicate] }, 'answer-contract', undefined, 1],
+            [{ answers: [{ ...answer, probabilities: [] }, predicate] }, 'distribution-empty', undefined, 1],
+            [{ answers: [predicate, answer] }, 'answer-contract', undefined, 1],
+            [{ answers: [{ name: 'check', type: 'refusal' }, predicate] }, undefined, undefined, 0],
+            [{ model: undefined }, undefined, 'model-missing', 1], [{ usage: undefined }, undefined, 'usage-missing', 1],
+            [{ usage: { ...usage, total_tokens: 15 } }, undefined, 'token-total', 1],
+            [{ usage: { ...usage, input_tokens_details: { cached_tokens: 11, cache_write_tokens: 0 } } },
+                undefined, 'token-detail-count', 1],
+            [{ usage: { ...usage, input_tokens_details: { cached_tokens: 10, cache_write_tokens: 1 } } },
+                undefined, 'cache-read-write-total', 1],
+            [{ usage: { ...usage, output_tokens_details: { reasoning_tokens: 5 } } },
+                undefined, 'token-detail-count', 1],
+        ]) {
+            const result = { ...correct, ...patch };
+            const observed = await run('decisions.create', result, { request });
+            assert.deepEqual(observed.sent.body, request);
+            assert.equal(observed.exit, expected);
+            assert.equal(observed.result.receipt.decisionAnswerVerification?.reason, decision);
+            assert.equal(observed.result.receipt.decisionUsageVerification?.reason, accounting);
+            assert.deepEqual(observed.result.data, JSON.parse(JSON.stringify(result)));
+        }
+    }
+});
+
+test('input token counts require their own response type and an exact safe count', async () => {
+    const request = { model: 'fixture', input: 'Fixture' };
+    for (const [object, count, expected] of [
+        ['response.input_tokens', 0, 0], ['response.input_tokens', 9007199254740991, 0],
+        [undefined, 12, 1], ['response', 12, 1], ['response.input_tokens', -1, 1],
+        ['response.input_tokens', 9007199254740992, 1],
+    ]) {
+        const outcome = await run('responses.inputtokens', { object, input_tokens: count }, { request });
+        assert.equal(outcome.sent.url.pathname, '/v1/responses/input_tokens');
+        assert.equal(outcome.exit, expected);
+    }
+});
+
 test('session event acknowledgements distinguish dispatch, HTTP status and the response body', async () => {
     const action = 'sessions.events.create';
     const id = 'sess_fixture';
@@ -180,7 +324,7 @@ test('transcript timing checks preserve overlap and distinguish missing annotati
         const response = { text: 'Fixture', duration: 1 };
         const diarized = { inputFile, request: { model: 'gpt-4o-transcribe-diarize', response_format: 'diarized_json',
             chunking_strategy: 'auto' } };
-        for (const [segments, expected] of [[[], 0], [[segment, { ...segment, id: 'seg_b', start: 0.5 }], 0],
+        for (const [segments, expected] of [[[], 1], [[segment, { ...segment, id: 'seg_b', start: 0.5 }], 0],
             [[segment, { ...segment, start: 0.5 }], 1], [[{ ...segment, end: 1.01 }], 1]]) {
             const observed = await run(action, { ...response, segments }, diarized);
             assert.equal(observed.calls, 1);
@@ -191,14 +335,28 @@ test('transcript timing checks preserve overlap and distinguish missing annotati
         const requestedSegments = { ...verbose, request: { ...verbose.request, timestamp_granularities: ['segment'] } };
         const transcript = { ...response, language: 'english' };
         assert.equal((await run(action, transcript, requestedWords)).exit, 1);
-        assert.equal((await run(action, { ...transcript, words: [] }, requestedWords)).exit, 0);
+        assert.equal((await run(action, { ...transcript, words: [] }, requestedWords)).exit, 1);
         assert.equal((await run(action, transcript, requestedSegments)).exit, 1);
-        assert.equal((await run(action, { ...transcript, segments: [] }, requestedSegments)).exit, 0);
+        assert.equal((await run(action, { ...transcript, segments: [] }, requestedSegments)).exit, 1);
+        const timed = { ...transcript, segments: [{ start: 0, end: 1, text: transcript.text, id: 0 }] };
         for (const [words, expected] of [[undefined, 0], [[{ start: 0, end: 1.0009, word: 'Fixture' }], 0],
             [[{ start: 0, end: 1.01, word: 'Fixture' }], 1]]) {
-            const observed = await run(action, { ...response, language: 'english', words }, verbose);
+            const observed = await run(action, { ...timed, words }, verbose);
             assert.equal(observed.calls, 1);
             assert.equal(observed.exit, expected);
+        }
+        const both = { ...verbose, request: { ...verbose.request, timestamp_granularities: ['word', 'segment'] } };
+        for (const [body, options, missing, sent] of [
+            [{ ...timed, words: [{ start: 0, end: 1, word: 'Fixture' }] }, both, undefined, ['word', 'segment']],
+            [{ ...timed, words: [] }, both, ['word'], ['word', 'segment']],
+            [transcript, verbose, ['segment'], []],
+            [{ ...transcript, text: '' }, verbose, undefined, []],
+        ]) {
+            const observed = await run(action, body, options);
+            assert.deepEqual(observed.sent.timing, sent);
+            assert.deepEqual(observed.result.receipt.transcriptTimingVerification?.missing, missing);
+            assert.deepEqual(observed.result.data, body);
+            assert.equal(observed.exit, missing ? 1 : 0);
         }
     } finally { await rm(folder, { recursive: true, force: true }); }
 });
@@ -308,11 +466,15 @@ test('JSON and SSE keep unusable outputs and usage visible without certifying th
             cache_write_tokens_details: { ttl_30m_tokens: 2, ttl_12h_tokens: 4 } },
         output_tokens_details: { reasoning_tokens: 1 } };
     const custom = { type: 'custom_tool_call', call_id: 'call_custom', name: 'fixture', input: 'ordinary text, not JSON' };
+    const compaction = { type: 'compaction', id: 'cmp_fixture', encrypted_content: 'opaque-fixture' };
     const base = { id: 'resp_fixture', object: 'response', status: 'completed', output: [call], usage };
     const cases = [
         [base],
         [{ ...base, output: [custom] }],
         [{ ...base, output: [{ ...custom, input: '' }] }],
+        [{ ...base, output: [compaction] }],
+        [{ ...base, output: [{ ...compaction, id: undefined }] }, 'responseOutputVerification', 'output-compaction-id'],
+        [{ ...base, output: [{ ...compaction, id: 42 }] }, 'responseOutputVerification', 'output-compaction-id'],
         [{ ...base, output: [{ ...custom, input: undefined }] }, 'responseOutputVerification', 'output-custom-tool-call-fields'],
         [{ ...base, output: [{ ...custom, call_id: undefined }] }, 'responseOutputVerification', 'output-custom-tool-call-fields'],
         [{ ...base, output: [call, { ...custom, call_id: call.call_id }] }, 'responseOutputVerification', 'output-duplicate-call-id'],
@@ -343,7 +505,7 @@ test('JSON and SSE keep unusable outputs and usage visible without certifying th
         assert.deepEqual(streamed.result.receipt.responseOutputVerification, direct.result.receipt.responseOutputVerification);
     }
     const compact = { object: 'response.compaction', id: 'resp_compact',
-        output: [{ type: 'compaction', encrypted_content: 'opaque-fixture' }] };
+        output: [compaction] };
     const request = { model: 'fixture', input: 'fixture' };
     assert.equal((await run('responses.compact', { ...compact, usage }, { request })).exit, 0);
     assert.equal((await run('responses.compact', compact, { request })).result.receipt.responseUsageVerification.reason, 'usage-missing');
@@ -360,7 +522,14 @@ test('JSON and SSE keep unusable outputs and usage visible without certifying th
             assert.equal(blocked.result.dispatch, 'not-attempted', action);
         }
     }
-    const reused = await run('responses.create', base, { request: { ...request, input: compact.output } });
+    for (const id of [undefined, 12, ' ']) {
+        const output = [{ ...compact.output[0], id }];
+        const result = await run('responses.compact', { ...compact, output, usage }, { request });
+        assert.equal(result.exit, 1);
+        assert.equal(result.result.receipt.responseOutputVerification.reason, 'output-compaction-id');
+    }
+    const reused = await run('responses.create', base, { request: { ...request,
+        input: [{ type: 'compaction', encrypted_content: compact.output[0].encrypted_content }] } });
     assert.equal(reused.exit, 0);
     assert.equal(reused.calls, 1);
     assert.equal((await run('responses.compact', { ...compact, output: [], usage }, { request }))

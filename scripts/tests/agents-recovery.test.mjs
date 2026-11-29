@@ -233,7 +233,10 @@ test('Stable instructions produce the same prompt for Responses and input token 
     const requests = [];
     const client = { responses: {
         create: params => { requests.push(params); return response({ object: 'response', id: 'resp_fixture', status: 'queued' }); },
-        inputTokens: { count: params => { requests.push(params); return response({ input_tokens: params.model === 'bad' ? null : 42 }); } },
+        inputTokens: { count: params => {
+            requests.push(params);
+            return response({ object: 'response.input_tokens', input_tokens: params.model === 'bad' ? null : 42 });
+        } },
     } };
     const args = { request: { model: 'fixture', input: 'Vstup' }, stableInstructions: 'Pokyny' };
     const count = await invoke(client, 'responses.inputtokens', args);

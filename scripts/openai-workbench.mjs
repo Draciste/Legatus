@@ -479,7 +479,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const sourceMetadata = operationCatalog()[sourceAction];
     const billingRead = sourceMetadata?.credential === 'openai-admin-api-key';
     const knownRead = ['read', 'download', 'watch', 'wait'].includes(sourceMetadata?.kind) ||
-        /(?:\.(?:retrieve|list|search|inputtokens|content|downloadrecording|wait|status|stream)$|^retrieveresponse$|^models$)/.test(sourceAction);
+        /(?:\.(?:retrieve|list|search|inputtokens|content|downloadrecording|wait|status|stream)$|^(?:retrieveresponse|inputtokens|models)$)/.test(sourceAction);
     const sourceApplies = !billingRead &&
         (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
         (!(knownRead || ['GET', 'HEAD'].includes(method)) || capacity.scopeConfirmed === true);

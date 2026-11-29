@@ -27,9 +27,10 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $definitions = $ast.FindAll({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in 'Test-LocalCompactionContent', 'Get-LocalResponseOutputIssue', 'Get-LocalResponseUsageIssue', 'Write-LocalApiResult', 'Stop-LocalApiCall'
+            $node.Name -in 'Test-LocalCompactionContent', 'Get-LocalResponseOutputIssue', 'Get-LocalResponseUsageIssue',
+                'Test-LocalApiList', 'Write-LocalApiResult', 'Stop-LocalApiCall'
     }, $false)
-    Assert-Equal $definitions.Count 5 'Missing result handling functions.'
+    Assert-Equal $definitions.Count 6 'Missing result handling functions.'
     . ([scriptblock]::Create(($definitions | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
     function Write-LocalApiCheckpoint {}
     $Transport = 'Http'
@@ -55,10 +56,14 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $customCall = '{"type":"custom_tool_call","call_id":"call_custom","name":"fixture","input":""}'
     $withCustomCall = $checked.Replace($arguments, $customCall)
     Assert-Equal (Write-LocalApiResult $withCustomCall @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid opaque custom input was rejected.'
+    $compact = '{"type":"compaction","id":"cmp_fixture","encrypted_content":"opaque"}'
+    Assert-Equal (Write-LocalApiResult $checked.Replace($arguments, $compact) @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid compaction was rejected.'
     foreach ($case in @(
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace(',"input":""','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace('"call_id":"call_custom",','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-compaction-content'; Body = $checked.Replace($arguments, '{"type":"compaction","encrypted_content":42}') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-compaction-id'; Body = $checked.Replace($arguments, $compact.Replace('"id":"cmp_fixture",','')) },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-compaction-id'; Body = $checked.Replace($arguments, $compact.Replace('"cmp_fixture"','42')) },
         @{ Field = 'responseOutputIssue'; Reason = 'output-function-call-fields'; Body = $checked.Replace('"call_id":"call_fixture",','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-function-call-arguments'; Body = $checked.Replace('"arguments":"{}"','"arguments":"[]"') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-duplicate-call-id'; Body = $checked.Replace("[$arguments]", "[$arguments,$arguments]") },
@@ -72,6 +77,32 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal ($null -ne $failure) $true 'Inconsistent Response data was accepted.'
         Assert-Equal $failure.Data['OpenAiLocalApi'][$case.Field] $case.Reason 'Response failure reason was lost.'
         Assert-Equal $failure.Data['OpenAiLocalApiResult'] $case.Body 'Response JSON was lost.'
+    }
+    $BatchAction = 'List'
+    foreach ($case in @(
+        @{ Operation = 'Models'; Body = '{"object":"list","data":[{"id":"fixture","object":"model"}]}' },
+        @{ Operation = 'Models'; Body = '{"object":"list","data":[]}' },
+        @{ Operation = 'Batch'; Body = '{"object":"list","has_more":false,"data":[{"id":"batch_fixture","object":"batch"}]}' },
+        @{ Operation = 'Batch'; Body = '{"object":"list","data":[]}' },
+        @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":9007199254740991}' }
+    )) {
+        $Operation = $case.Operation
+        Assert-Equal (Write-LocalApiResult $case.Body @{} 'application/json' $null).body $case.Body 'Valid buffered result was rejected.'
+    }
+    foreach ($case in @(
+        @{ Operation = 'Models'; Body = '{"object":"list","data":[{"id":"file_fixture","object":"file"}]}' },
+        @{ Operation = 'Models'; Body = '{"data":[]}' },
+        @{ Operation = 'Batch'; Body = '{"object":"list","data":[{"id":"file_fixture","object":"file"}]}' },
+        @{ Operation = 'Batch'; Body = '{"object":"list","has_more":null,"data":[]}' },
+        @{ Operation = 'InputTokens'; Body = '{"input_tokens":12}' },
+        @{ Operation = 'InputTokens'; Body = '{"object":"response","input_tokens":12}' },
+        @{ Operation = 'InputTokens'; Body = '{"object":"response.input_tokens","input_tokens":9007199254740992}' }
+    )) {
+        $Operation = $case.Operation
+        $failure = $null
+        try { $null = Write-LocalApiResult $case.Body @{} 'application/json' $null }
+        catch { $failure = $_.Exception }
+        Assert-Equal $failure.Data['OpenAiLocalApi'].kind 'protocol' 'Invalid buffered result was accepted.'
     }
     $Operation = 'Batch'
     $BatchAction = 'Submit'
@@ -100,6 +131,44 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         $expected = @{ cancelled='confirmed'; cancelling='pending'; in_progress='unconfirmed'; completed='ended-without-confirmed-effect' }
         Assert-Equal $effect $expected[$status] 'Batch Cancel did not classify the effect.'
         Assert-Equal ($null -eq $failure) ($status -in 'cancelled','cancelling') 'Batch Cancel status returned the wrong exit behavior.'
+    }
+}
+& {
+    $ast = [Management.Automation.Language.Parser]::ParseFile($helper, [ref]$null, [ref]$null)
+    $writer = $ast.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Write-LocalApiCheckpoint'
+    }, $false)
+    . ([scriptblock]::Create($writer.Extent.Text))
+    $directory = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
+    $Operation = 'Responses'
+    $CheckpointProject = $effectiveClientRequestId = $batchInputEvidence = $null
+    $attemptId = 'attempt_fixture'
+    try {
+        foreach ($Transport in 'Http','Cli') {
+            foreach ($storeRequested in $true,$false,$null) {
+                $file = Join-Path $directory.FullName "$Transport-$storeRequested.jsonl"
+                $checkpointFile = [IO.File]::Open($file, [IO.FileMode]::CreateNew)
+                try {
+                    Write-LocalApiCheckpoint 'dispatch_pending' $null
+                    Write-LocalApiCheckpoint 'result' @{ responseId = 'resp_fixture'; responseStatus = 'completed' }
+                } finally { $checkpointFile.Dispose() }
+                foreach ($line in [IO.File]::ReadAllLines($file)) {
+                    $row = ConvertFrom-Json -InputObject $line -AsHashtable
+                    Assert-Equal $row['storeRequested'] $storeRequested 'Buffered checkpoint changed the effective store choice.'
+                }
+            }
+        }
+        $jobs = & (Join-Path $scripts 'openai-jobs.ps1') -Directory $directory.FullName -WithNext | ConvertFrom-Json -AsHashtable
+        foreach ($job in $jobs) {
+            $isUnstored = $job['storeRequested'] -is [bool] -and !$job['storeRequested']
+            $next = if (!$isUnstored) { 'responses.retrieve' }
+            Assert-Equal $job.next.action $next 'Buffered job suggested the wrong response recovery action.'
+            Assert-Equal $job.next.id 'resp_fixture' 'Buffered job lost the response ID.'
+        }
+        Assert-Equal $jobs.Count 6 'Some buffered checkpoints were not inventoried.'
+    } finally {
+        Get-ChildItem -LiteralPath $directory.FullName -File | Remove-Item
+        Remove-Item -LiteralPath $directory.FullName
     }
 }
 foreach ($operation in 'Responses','InputTokens') {

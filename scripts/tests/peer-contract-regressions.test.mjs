@@ -165,6 +165,10 @@ test('Admin grouped usage checks reported filters and cache subtotals while allo
     for (const [patch, reason] of [
         [{}, undefined], [{ batch: null, model: null, input_cache_write_30m_tokens: null }, undefined],
         [{ input_cache_write_30m_tokens: 2 }, undefined],
+        [{ input_cached_tokens: 4 }, undefined],
+        [{ input_cached_tokens: 11 }, 'cache-read-write-total'],
+        [{ input_cached_tokens: 5 }, 'cache-read-write-total'],
+        [{ input_cached_tokens: 5, input_cache_write_tokens: null }, 'cache-read-write-total'],
         [{ model: 'other' }, 'model-filter'], [{ batch: true }, 'batch-filter'],
         [{ user_id: 'other' }, 'user_id-filter'], [{ api_key_id: 'other' }, 'api_key_id-filter'],
         [{ input_cache_write_tokens: 5 }, 'cache-write-subtotal'],
@@ -173,6 +177,36 @@ test('Admin grouped usage checks reported filters and cache subtotals while allo
         const { exit, last } = await invoke(client, { action: 'admin.usage.completions', request });
         assert.equal(exit, reason ? 1 : 0, JSON.stringify(patch));
         assert.equal(last.receipt.adminMetricVerification?.reason, reason);
+    }
+});
+
+test('Admin pages preserve valid edge overlap and withhold cursors for disjoint or oversized pages', async () => {
+    let body, query;
+    const client = await buildClient(null, runtime, async input => {
+        query = new URL(typeof input === 'string' ? input : input.url).searchParams;
+        return Response.json(body);
+    }, 'fixture-admin-credential');
+    for (const action of ['admin.usage.costs', 'admin.usage.completions']) {
+        for (const page of [undefined, 'cursor-second']) {
+            const request = { start_time: 120, end_time: 150, limit: 1, ...(page ? { page } : {}) };
+            for (const [bounds, reason, overlap] of [
+                [[[120, 150]], undefined, undefined],
+                [[[100, 180]], undefined, 'boundary-overlap'],
+                [[[90, 120]], 'disjoint-bucket', undefined], [[[150, 180]], 'disjoint-bucket', undefined],
+                [[[120, 130], [130, 150]], 'page-limit', undefined],
+            ]) {
+                body = { object: 'page', has_more: true, next_page: 'cursor-next',
+                    data: bounds.map(([start_time, end_time]) => ({ object: 'bucket', start_time, end_time, results: [] })) };
+                const { exit, last } = await invoke(client, { action, request });
+                assert.deepEqual(Object.fromEntries(query), Object.fromEntries(
+                    Object.entries(request).map(([key, value]) => [key, String(value)])));
+                assert.equal(exit, reason ? 1 : 0);
+                assert.equal(last.receipt.pagination.reason, reason);
+                assert.equal(last.receipt.pagination.nextPage, reason ? undefined : 'cursor-next');
+                assert.equal(last.receipt.usageWindowVerification?.state, overlap ?? (reason === 'disjoint-bucket' ? 'unverified' : undefined));
+                assert.deepEqual(last.data, body);
+            }
+        }
     }
 });
 

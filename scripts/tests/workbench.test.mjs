@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { benchmark, discover, estimateWork, validateAudit } from '../openai-workbench.mjs';
 import { parseBatchJson, planBatchRecovery, verifyBatchArtifacts } from '../openai-batch-recovery.mjs';
-import { operationCatalog } from '../openai-agents.mjs';
+import { buildClient, operationCatalog, runInvocation } from '../openai-agents.mjs';
 import { runResponsesPilot } from '../openai-responses-pilot.mjs';
 
 const finding = id => ({ id, title: 'Test finding', evidence: ['fixture:1'], status: 'observed', uncertainty: '' });
@@ -228,6 +228,12 @@ test('peak TPM uses the maximum supplied estimate and reports only fresh scoped 
     }
     const scopedGet = estimateWork({ ...input, capacity: { ...input.capacity, sourceMethod: 'GET', scopeConfirmed: true } });
     assert.equal(scopedGet.checks[0].fitsEstimate, false);
+    for (const sourceAction of ['responses.inputtokens', 'InputTokens']) {
+        for (const scopeConfirmed of [true, false]) {
+            const capacity = { ...input.capacity, sourceAction, sourceMethod: 'POST', scopeConfirmed };
+            assert.equal(estimateWork({ ...input, capacity }).checks[0].fitsEstimate, scopeConfirmed ? false : null);
+        }
+    }
     const group = estimateWork({ ...input, scope: { organization: 'org_fixture', project: null, limitGroup: 'shared' },
         capacity: { ...input.capacity, project: null, model: 'group-member', limitGroup: 'shared', tpm: 1100 } });
     assert.equal(group.checks[0].fitsEstimate, true);
@@ -437,6 +443,30 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
         responseOutputVerification: { state: 'unverified', reason: 'output-custom-tool-call-fields' },
         responseUsageVerification: { state: 'verified' },
     }) + '\n');
+    const sdk = fileURLToPath(new URL('../agents-sdk/', import.meta.url));
+    let sent;
+    const client = await buildClient('fixture', sdk, async (_url, options) => {
+        sent = JSON.parse(options.body);
+        return Response.json({ object: 'response', id: 'resp_storage', status: 'completed', output: [] });
+    });
+    const storageCases = [
+        ['stored', 'responses.create', { store: true }, true, 'responses.retrieve'],
+        ['unstored', 'responses.create', { store: false }, false, null],
+        ['default', 'responses.create', {}, false, null],
+        ['beta', 'responses.multiagent.create', { store: false }, false, null],
+        ['unknown', 'responses.multiagent.create', { background: true }, undefined, 'responses.multiagent.retrieve'],
+    ];
+    for (const [name, action, flags, store] of storageCases) {
+        const checkpointPath = path.join(dir, name + '.jsonl');
+        const receipt = [];
+        await runInvocation(client, { action, checkpointPath, request: { model: 'fixture', input: 'Fixture', ...flags } },
+            row => receipt.push(row));
+        assert.equal(sent.store, store);
+        assert.equal(receipt.at(-1).receipt.storeRequested, store);
+        const rows = (await readFile(checkpointPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        assert.ok(rows.length > 1);
+        for (const row of rows) assert.equal(row.storeRequested, store);
+    }
     await writeFile(path.join(dir, 'result.md'), resultText);
     const replies = mcpReplies(dir, [
         ['tools/list', {}],
@@ -460,6 +490,13 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     assert.equal(response.responseUsageVerification.state, 'verified');
     assert.equal(response.next.category, 'review_response');
     assert.equal(response.serverStateVerified, false);
+    for (const [name, , , store, next] of storageCases) {
+        const observed = jobs.find(job => path.basename(job.checkpoint) === name + '.jsonl');
+        assert.equal(observed.storeRequested, store);
+        assert.equal(observed.next.id, 'resp_storage');
+        assert.equal(observed.next.action, next);
+        assert.equal(observed.next.category, next ? 'verify_remote' : 'review_response');
+    }
     const steering = jobs.find(job => path.basename(job.checkpoint) === steerCheckpoint);
     assert.equal(steering.originalStatus, 'incomplete');
     assert.equal(steering.providerErrorCode, 'fixture_error');

@@ -850,6 +850,13 @@ function tokenPagination(hasMore, token, requestedToken) {
     return { state: 'next-page-available', hasMore: true, nextPage: token };
 }
 
+function pageLimitConflict(page, limit) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || page.data.length <= limit) return;
+    process.exitCode = 1;
+    return { state: 'unverified', reason: 'page-limit', requestedLimit: limit,
+        returnedCount: page.data.length, hasMore: page.has_more };
+}
+
 function absoluteWorkspacePath(value) {
     return typeof value === 'string' && value.startsWith('/') && !value.includes('\0') &&
         !value.split('/').some(part => part === '.' || part === '..');
@@ -988,7 +995,8 @@ function compareAttachment(input, output) {
         if (received.get(key) !== value) return 'mismatch';
         if (!key.startsWith('unverified-')) shared = true;
     }
-    return shared ? 'verified' : 'partial';
+    if (input.detail != null && output.detail != null && input.detail !== output.detail) return 'mismatch';
+    return shared && !(input.detail != null && output.detail == null) ? 'verified' : 'partial';
 }
 
 function compareConversationContent(input, output) {
@@ -1030,11 +1038,13 @@ function compareConversationInput(input, output) {
         return content === 'verified' && input.phase != null && output.phase == null ? 'partial' : content;
     }
     if (input.call_id != null && input.call_id !== output.call_id) return 'mismatch';
-    if (['function_call', 'function_call_output'].includes(type) && ['name', 'namespace'].some(field =>
-        input[field] != null && output[field] != null && input[field] !== output[field])) return 'mismatch';
-    if (type === 'function_call') return compareJsonArguments(input.arguments, output.arguments);
-    if (type === 'function_call_output') return compareConversationContent(input.output, output.output);
-    return 'partial';
+    if (!['function_call', 'function_call_output'].includes(type)) return 'partial';
+    const fields = ['name', 'namespace'].filter(field => input[field] != null);
+    if (fields.some(field => output[field] != null && input[field] !== output[field])) return 'mismatch';
+    const content = type === 'function_call'
+        ? compareJsonArguments(input.arguments, output.arguments)
+        : compareConversationContent(input.output, output.output);
+    return content === 'verified' && fields.some(field => output[field] == null) ? 'partial' : content;
 }
 
 function describeConversationVerification(receipt, items, partial = false) {
@@ -1167,6 +1177,36 @@ function adminMetricIssue(action, row, params) {
         Object.entries(row).some(([field, value]) => /^(?:input|output|scale_tier)_.*_tokens$/.test(field) &&
             value != null && !exactCount(value))) return 'usage-metric';
     if (cacheWrites != null && shortWrites > cacheWrites - longWrites) return 'cache-write-subtotal';
+    const uncached = row.input_tokens - (row.input_cached_tokens ?? 0);
+    if (uncached < 0 || (cacheWrites != null ? cacheWrites > uncached : shortWrites > uncached - longWrites)) {
+        return 'cache-read-write-total';
+    }
+}
+
+function vectorStoreIssue(store) {
+    const counts = store.file_counts;
+    if (!plainObject(counts)) return 'file-counts-unavailable';
+    const { in_progress: pending, completed, failed, cancelled, total } = counts;
+    const parts = [pending, completed, failed, cancelled];
+    if ([...parts, total].some(count => count !== undefined && !exactCount(count))) return 'file-count';
+    const reportedSum = parts.reduce((sum, count) => sum + (count ?? 0), 0);
+    if (!exactCount(reportedSum) || (total !== undefined &&
+        (reportedSum > total || (parts.every(exactCount) && reportedSum !== total)))) return 'file-count-total';
+    if (store.status === 'completed' && pending > 0) return 'completed-with-pending-files';
+    if (![...parts, total].every(exactCount)) return 'file-counts-unavailable';
+    if (!['in_progress', 'completed', 'expired'].includes(store.status)) return 'status-unavailable';
+}
+
+function recordVectorStoreVerification(receipt, stores) {
+    for (const store of stores) {
+        const reason = vectorStoreIssue(store);
+        if (reason) {
+            receipt.vectorStoreVerification = { state: 'unverified', reason, id: store.id };
+            process.exitCode = 1;
+            return;
+        }
+    }
+    receipt.vectorStoreVerification = { state: 'verified' };
 }
 
 // Return undefined when the provider did not expose enough evidence to check a filter.
@@ -1245,6 +1285,18 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 !Number.isSafeInteger(bucket.end_time) || bucket.end_time <= bucket.start_time || !Array.isArray(bucket.results))) {
             throw Error('Expected an Admin API usage or costs page with dated buckets.');
         }
+        const limitConflict = pageLimitConflict(result, params.limit);
+        if (limitConflict) return limitConflict;
+        if (result.data.some(bucket => bucket.end_time <= params.start_time ||
+            (params.end_time !== undefined && bucket.start_time >= params.end_time))) {
+            receipt.usageWindowVerification = { state: 'unverified', reason: 'disjoint-bucket' };
+            process.exitCode = 1;
+            return { state: 'unverified', reason: 'disjoint-bucket', hasMore: result.has_more };
+        }
+        if (result.data.some(bucket => bucket.start_time < params.start_time ||
+            (params.end_time !== undefined && bucket.end_time > params.end_time))) {
+            receipt.usageWindowVerification = { state: 'boundary-overlap' };
+        }
         for (const bucket of result.data) for (const row of bucket.results) {
             const reason = adminMetricIssue(action, row, params);
             if (reason) {
@@ -1268,6 +1320,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
         if (result?.object !== 'page' || typeof result.has_more !== 'boolean' || !Array.isArray(result.data)) {
             throw Error('Expected an environment files page.');
         }
+        const limitConflict = pageLimitConflict(result, params.limit);
+        if (limitConflict) return limitConflict;
         const directory = params.path == null ? '/' : path.posix.normalize(params.path).replace(/\/+$/, '') + '/';
         if (result.data.some(item => !plainObject(item) || item.object !== 'agent.environment.file' ||
             item.environment_id !== id || !absoluteWorkspacePath(item.path) || item.path.endsWith('/') ||
@@ -1314,6 +1368,10 @@ function verifyResult(action, id, params, result, operation, receipt) {
             (result.object !== undefined && typeof result.object !== 'string') ||
             (result.has_more !== undefined && typeof result.has_more !== 'boolean')) {
             throw Error('Expected well-formed API list data.');
+        }
+        if (!createsConversationItems && action !== 'models.list') {
+            const limitConflict = pageLimitConflict(result, params.limit);
+            if (limitConflict) return limitConflict;
         }
         if (action === 'models.list' && (result.object !== 'list' ||
             result.data.some(model => model?.object !== 'model' || typeof model.id !== 'string' || !model.id))) {
@@ -1376,7 +1434,9 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 }
             }
             verifyListSelection(receipt, result.data, selectors);
-            return verifyAnchors(result, params);
+            const anchors = verifyAnchors(result, params);
+            if (action === 'vectorstores.list') recordVectorStoreVerification(receipt, result.data);
+            return anchors;
         }
         const scope = Object.hasOwn(listOwners, action) && listOwners[action];
         if (scope) {
@@ -1431,8 +1491,6 @@ function verifyResult(action, id, params, result, operation, receipt) {
         const word = value => withinAudio(value) && typeof value.word === 'string';
         if (typeof result?.text !== 'string' ||
             (params.response_format === 'verbose_json' && (typeof result.language !== 'string' || !duration(result.duration) ||
-                (params.timestamp_granularities?.includes('word') && !Array.isArray(result.words)) ||
-                (params.timestamp_granularities?.includes('segment') && !Array.isArray(result.segments)) ||
                 !optionalArray(result.segments, item => segment(item, id => id === undefined ||
                     (Number.isSafeInteger(id) && id >= 0))) || !optionalArray(result.words, word))) ||
             (params.response_format === 'diarized_json' && (!duration(result.duration) ||
@@ -1440,6 +1498,15 @@ function verifyResult(action, id, params, result, operation, receipt) {
                     item.type === 'transcript.text.segment' &&
                     typeof item.speaker === 'string' && item.speaker.trim())))) {
             throw Error('Expected a transcript in the requested JSON format.');
+        }
+        const timing = params.response_format === 'verbose_json' ? params.timestamp_granularities ?? ['segment']
+            : params.response_format === 'diarized_json' ? ['segment'] : [];
+        if (result.text.trim() && Array.isArray(timing)) {
+            const missing = ['word', 'segment'].filter(kind => timing.includes(kind) && !result[kind + 's']?.length);
+            if (missing.length) {
+                receipt.transcriptTimingVerification = { state: 'partial', missing };
+                process.exitCode = 1;
+            }
         }
         return;
     }
@@ -1459,35 +1526,55 @@ function verifyResult(action, id, params, result, operation, receipt) {
             Object.entries(contract.parents).some(([field, parameter]) => result[field] !== params[parameter])) {
             throw Error('API result does not identify the expected resource.');
         }
+        if (contract.object === 'vector_store' && !contract.deleted) recordVectorStoreVerification(receipt, [result]);
         return;
     }
     if (action === 'responses.inputtokens') {
-        if (!Number.isSafeInteger(result?.input_tokens) || result.input_tokens < 0) throw Error('Expected an exact input token count.');
+        if (result?.object !== 'response.input_tokens' || !exactCount(result.input_tokens)) {
+            throw Error('Expected an exact input token count in a response.input_tokens object.');
+        }
         return;
     }
     if (action === 'decisions.create') {
-        if (!Array.isArray(result?.answers) || result.answers.length !== params.questions.length ||
-            !result.answers.every((answer, index) => {
-                const question = params.questions[index];
-                if (!answer || (question.name ?? null) !== (answer.name ?? null)) return false;
-                if (answer.type === 'refusal') return true;
-                if (answer.type !== question.type) return false;
-                if (answer.type === 'predicate') return probability(answer.probability);
-                if (answer.type === 'score') {
-                    const levels = question.levels;
-                    if (!Array.isArray(levels) || !levels.length || !Number.isFinite(answer.score) ||
-                        answer.score < 0 || answer.score > levels.length - 1) return false;
-                    if (answer.probabilities === undefined) return true;
-                    if (!verifyDistribution(answer.probabilities, levels.map((_, index) => index),
-                        entry => entry.label === levels[entry.value]?.label)) return false;
-                    const mean = answer.probabilities.reduce((sum, entry) => sum + entry.value * entry.probability, 0);
-                    return Math.abs(answer.score - mean) <= levels.length ** 2 * 1e-5;
-                }
-                return ['string', 'boolean'].includes(typeof answer.choice) &&
-                    (!Array.isArray(question.choices) || (question.choices.some(choice => choice.value === answer.choice) &&
-                        (answer.probabilities === undefined || verifyDistribution(answer.probabilities,
-                            question.choices.map(choice => choice.value), () => true))));
-            })) throw Error('Decisions answers do not match the requested questions.');
+        if (!Array.isArray(result?.answers) || result.answers.length !== params.questions.length) {
+            throw Error('Decisions answers do not match the requested questions.');
+        }
+        const answersMatch = result.answers.every((answer, index) => {
+            const question = params.questions[index];
+            if (!answer || (question.name ?? null) !== (answer.name ?? null)) return false;
+            if (answer.type === 'refusal') return true;
+            if (answer.type !== question.type) return false;
+            if (answer.type === 'predicate') return probability(answer.probability);
+            if (!Number.isFinite(answer.confidence) || !Array.isArray(answer.probabilities)) return false;
+            if (answer.type === 'score') {
+                const levels = question.levels;
+                if (!Array.isArray(levels) || !levels.length || !Number.isFinite(answer.score) ||
+                    answer.score < 0 || answer.score > levels.length - 1) return false;
+                if (!answer.probabilities.length) return true;
+                if (!verifyDistribution(answer.probabilities, levels.map((_, index) => index),
+                    entry => entry.label === levels[entry.value]?.label)) return false;
+                const mean = answer.probabilities.reduce((sum, entry) => sum + entry.value * entry.probability, 0);
+                return Math.abs(answer.score - mean) <= levels.length ** 2 * 1e-5;
+            }
+            return ['string', 'boolean'].includes(typeof answer.choice) &&
+                (!Array.isArray(question.choices) || (question.choices.some(choice => choice.value === answer.choice) &&
+                    (!answer.probabilities.length || verifyDistribution(answer.probabilities,
+                        question.choices.map(choice => choice.value), () => true))));
+        });
+        if (!answersMatch) {
+            receipt.decisionAnswerVerification = { state: 'unverified', reason: 'answer-contract' };
+            process.exitCode = 1;
+        } else if (result.answers.some(answer => ['choice', 'score'].includes(answer.type) && !answer.probabilities.length)) {
+            receipt.decisionAnswerVerification = { state: 'partial', reason: 'distribution-empty' };
+            process.exitCode = 1;
+        }
+        const usage = result.usage;
+        const usageIssue = responseUsageIssue(usage, { required: true }) ??
+            (![usage?.input_tokens_details?.cached_tokens, usage?.input_tokens_details?.cache_write_tokens,
+                usage?.output_tokens_details?.reasoning_tokens].every(exactCount) ? 'token-detail-count' : undefined);
+        const reason = usageIssue ?? (typeof result.model !== 'string' || !result.model.trim() ? 'model-missing' : undefined);
+        receipt.decisionUsageVerification = reason ? { state: 'unverified', reason } : { state: 'verified' };
+        if (reason) process.exitCode = 1;
         return;
     }
     if (action === 'files.delete') {
@@ -1949,6 +2036,7 @@ async function runApiInvocation(client, invocation, emit) {
             bucketWidth: params.bucket_width ?? '1d',
             groupedBy: params.group_by, projectIds: params.project_ids } } : {}),
         ...(responseCreates.has(action) ? { requestedModel: safeToken(params.model), requestedEffort: safeToken(params.reasoning?.effort),
+            storeRequested: typeof params.store === 'boolean' ? params.store : undefined,
             inputCoverage: describeFileInputs(params.input) } : {}),
         ...(trackedCreation ? { requestedModel: safeToken(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
         ...(daybreak ? { daybreak } : {}),
@@ -2158,6 +2246,11 @@ async function runApiInvocation(client, invocation, emit) {
             }
             if (trackedCreation) verifyDaybreakSession(daybreak, result);
             if (action !== 'files.create') Object.assign(receipt, safeState(result));
+            if (result?.object === 'vector_store' && receipt.vectorStoreVerification?.state === 'unverified') {
+                receipt.observedResourceStatus = receipt.resourceStatus;
+                delete receipt.resourceStatus;
+                receipt.resourceStatusClassification = 'unverified';
+            }
             if (receipt.resourceStatusClassification === 'unknown') process.exitCode = 1;
             recordActionEffect(action, result, receipt);
             if (result?.object === 'response') recordResponseOutput(receipt, result);

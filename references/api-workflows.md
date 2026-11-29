@@ -83,6 +83,18 @@ Filtered File, vector-store File and Agent session lists report
 field on a returned row leaves the filter unverified. An empty valid page
 passes. Admin usage rejects demonstrable conflicts with group filters and
 reported subtotals while allowing unreported aggregation dimensions.
+For an explicit page limit, an oversized result stays available with
+`pagination.state=unverified` and no suggested next cursor. Admin usage
+and costs apply the same rule to bucket counts and entirely disjoint time
+buckets. `usageWindowVerification.state=boundary-overlap` identifies a bucket
+that crosses the requested boundary. Its totals may include time outside it.
+
+Conversation writes compare explicitly requested attachment detail and
+tool namespace with the acknowledgement. A missing value can leave a
+partial result. Decisions reports answer and usage checks separately so
+usable answers remain available when attribution or token totals are
+unverified. For timed transcripts, `transcriptTimingVerification.missing`
+identifies which requested timeline is unavailable. The text remains available.
 
 Use `-IncludeApiMessage` for a bounded error message from the API when the
 status and error code are insufficient. This setting is opt-in because a
@@ -283,8 +295,12 @@ over the run. The root output and agent events are preserved. Evaluate
 quality and usage against the existing local queue when the choice matters.
 Use `responses.multiagent.retrieve` with the returned ID for stored results.
 For live events use `stream: true` and optional `-EventFile`. The workbench can
-suggest the matching retrieval route from a checkpoint. Both actions
-select the documented beta automatically.
+suggest the matching retrieval route from a checkpoint when storage was
+requested or its setting is unknown. A checkpoint with
+`storeRequested:false` directs the caller to local results or event evidence.
+The stored job entry describes the effective request, while retrieval
+establishes present availability. Both actions select the documented beta
+automatically.
 [Responses Multi-agent](https://developers.openai.com/api/docs/guides/responses-multi-agent)
 
 ## Prepare review inputs
@@ -348,7 +364,10 @@ Use returned references or quotes to check which material the review used.
   These hints describe the submitted format and documented processing.
   Check the representation against the required pages, charts or rows.
   For many repeated search queries, the catalogue includes vector store
-  create, attach, search and cleanup. Verify indexing is ready. Ask for
+  create, attach, search and cleanup. Use the reported status and
+  `vectorStoreVerification` to check readiness. A contradictory or incomplete
+  store remains inspectable by ID. A completed store can contain failed files.
+  Ask for
   `include = @('file_search_call.results')` when the audit needs retrieved
   passages. Keep a way to consult the original, especially for completeness.
   [File inputs](https://developers.openai.com/api/docs/guides/pdf-files) · [File Search](https://developers.openai.com/api/docs/guides/tools-file-search)

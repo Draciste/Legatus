@@ -107,7 +107,10 @@ export function responseOutputIssue(response) {
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (part.type === 'output_text' && typeof part.text !== 'string') ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
-        if (item.type === 'compaction' && !validCompactionItem(item)) return 'output-compaction-content';
+        if (item.type === 'compaction') {
+            if (!validCompactionItem(item)) return 'output-compaction-content';
+            if (typeof item.id !== 'string' || !item.id.trim()) return 'output-compaction-id';
+        }
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {
             const custom = item.type === 'custom_tool_call';
             if (typeof item.call_id !== 'string' || !item.call_id.trim() ||

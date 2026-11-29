@@ -313,9 +313,14 @@ if ($WithNext) {
                 $hint = 'Confirm current Batch status, then use batches.wait to collect output and error files.'
             } elseif ($response) {
                 $remoteId = $response
-                $operation = if ($job.operation -clike 'responses.multiagent.*') { 'responses.multiagent.retrieve' }
-                    else { 'responses.retrieve' }
-                $hint = 'Try retrieval by response ID if the response was stored. A missing response alone does not establish non-execution.'
+                if ($job.PSObject.Properties['storeRequested'] -and $job.storeRequested -eq $false) {
+                    $category = 'review_response'
+                    $hint = 'Storage was disabled in the request. Inspect the local result or event evidence and reconcile the outcome before any replay.'
+                } else {
+                    $operation = if ($job.operation -clike 'responses.multiagent.*') { 'responses.multiagent.retrieve' }
+                        else { 'responses.retrieve' }
+                    $hint = 'Try retrieval by response ID if the response was stored. A missing response alone does not establish non-execution.'
+                }
             } elseif ($automation) {
                 $remoteId = $automation
                 $operation = 'automations.retrieve'

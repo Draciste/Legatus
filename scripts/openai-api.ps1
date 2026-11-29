@@ -60,6 +60,7 @@ function Write-LocalApiCheckpoint {
         operation = $Operation; transport = $Transport; attemptId = $attemptId }
     if ($Operation -eq 'Batch') { $entry.batchAction = $BatchAction }
     if ($Operation -eq 'Batch' -and $BatchAction -eq 'Cancel') { $entry.batchId = $BatchTarget }
+    if ($Operation -eq 'Responses' -and $storeRequested -is [bool]) { $entry.storeRequested = $storeRequested }
     if ($CheckpointProject) { $entry.projectHint = $CheckpointProject }
     if ($effectiveClientRequestId) { $entry.clientRequestId = $effectiveClientRequestId }
     if ($batchInputEvidence) {
@@ -456,8 +457,11 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
             $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString())) { return 'output-item' }
         $itemType = $type.GetString()
-        if ($itemType -ceq 'compaction' -and !(Test-LocalCompactionContent $item)) {
-            return 'output-compaction-content'
+        if ($itemType -ceq 'compaction') {
+            if (!(Test-LocalCompactionContent $item)) { return 'output-compaction-content' }
+            $id = [System.Text.Json.JsonElement]::new()
+            if (!$item.TryGetProperty('id', [ref]$id) -or $id.ValueKind -ne 'String' -or
+                [string]::IsNullOrWhiteSpace($id.GetString())) { return 'output-compaction-id' }
         }
         if ($itemType -cin 'function_call','custom_tool_call') {
             $custom = $itemType -ceq 'custom_tool_call'
@@ -552,6 +556,25 @@ function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
     }
 }
 
+function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemType) {
+    $value = [System.Text.Json.JsonElement]::new()
+    if ($Root.TryGetProperty('object', [ref]$value)) {
+        if ($value.ValueKind -ne 'String' -or $value.GetString() -cne 'list') { return $false }
+    } elseif ($ItemType -ceq 'model') { return $false }
+    if ($Root.TryGetProperty('has_more', [ref]$value) -and $value.ValueKind -notin 'True','False') { return $false }
+    if (!$Root.TryGetProperty('data', [ref]$value) -or $value.ValueKind -ne 'Array') { return $false }
+    foreach ($item in $value.EnumerateArray()) {
+        if ($item.ValueKind -ne 'Object') { return $false }
+        Assert-OpenAiJsonMembers $item
+        $field = [System.Text.Json.JsonElement]::new()
+        if (!$item.TryGetProperty('object', [ref]$field) -or $field.ValueKind -ne 'String' -or
+            $field.GetString() -cne $ItemType -or !$item.TryGetProperty('id', [ref]$field) -or
+            $field.ValueKind -ne 'String' -or !$field.GetString().Length -or
+            ($ItemType -ceq 'batch' -and $field.GetString() -cnotmatch '\A[A-Za-z0-9_-]{1,256}\z')) { return $false }
+    }
+    return $true
+}
+
 function Write-LocalApiResult {
     param([string]$Body, [System.Collections.IDictionary]$Receipt, [string]$ContentType, $Capture)
     $expectsJson = $Operation -in 'Models', 'Responses', 'RetrieveResponse', 'InputTokens' -or
@@ -568,20 +591,22 @@ function Write-LocalApiResult {
             if ($root.ValueKind -ne 'Object') { throw 'Expected a JSON object.' }
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($property in $root.EnumerateObject()) {
-                if ($property.Name -iin 'object', 'id', 'status', 'data', 'input_tokens', 'output', 'completion_window',
+                if ($property.Name -iin 'object', 'id', 'status', 'data', 'has_more', 'input_tokens', 'output', 'completion_window',
                     'input_file_id', 'usage' -and !$seen.Add($property.Name)) {
                     throw 'Ambiguous response fields.'
                 }
             }
             $valid = switch ($Operation) {
-                'Models' { $root.TryGetProperty('data', [ref]$value) -and $value.ValueKind -eq 'Array' }
+                'Models' { Test-LocalApiList $root 'model' }
                 'InputTokens' {
                     $count = 0L
-                    $root.TryGetProperty('input_tokens', [ref]$value) -and $value.ValueKind -eq 'Number' -and
-                        $value.TryGetInt64([ref]$count) -and $count -ge 0
+                    $root.TryGetProperty('object', [ref]$value) -and $value.ValueKind -eq 'String' -and
+                        $value.GetString() -ceq 'response.input_tokens' -and
+                        $root.TryGetProperty('input_tokens', [ref]$value) -and $value.ValueKind -eq 'Number' -and
+                        $value.TryGetInt64([ref]$count) -and $count -ge 0 -and $count -le 9007199254740991L
                 }
                 'Batch' {
-                    if ($BatchAction -eq 'List') { $root.TryGetProperty('data', [ref]$value) -and $value.ValueKind -eq 'Array' }
+                    if ($BatchAction -eq 'List') { Test-LocalApiList $root 'batch' }
                     else {
                         $root.TryGetProperty('object', [ref]$value) -and $value.ValueKind -eq 'String' -and $value.GetString() -ceq 'batch' -and
                             $root.TryGetProperty('id', [ref]$value) -and $value.ValueKind -eq 'String' -and $value.GetString() -cmatch '\Abatch_[A-Za-z0-9_-]{1,200}\z' -and
@@ -696,6 +721,7 @@ function Get-LocalApiFailureKind {
 
 $usesJson = $Operation -in 'Responses', 'InputTokens'
 $background = $false
+$storeRequested = $null
 if ($usesJson) {
     if ([string]::IsNullOrWhiteSpace($Json)) {
         Stop-LocalApiSetup "$Operation requires a JSON request object in -Json."
@@ -738,8 +764,12 @@ if ($usesJson) {
             }
             if ($property.Name -ceq 'background' -and $property.Value.ValueKind -eq 'True') { $background = $true }
             if ($property.Name -ceq 'store' -and $property.Value.ValueKind -eq 'Null') { $storeNull = $true }
+            if ($property.Name -ceq 'store' -and $property.Value.ValueKind -in 'True','False') {
+                $storeRequested = $property.Value.GetBoolean()
+            }
         }
         if ($Operation -eq 'Responses' -and !$background -and ($storeNull -or !$fields.Contains('store'))) {
+            $storeRequested = $false
             if ($storeNull) {
                 $objectNode = [System.Text.Json.Nodes.JsonNode]::Parse($Json)
                 $objectNode['store'] = [System.Text.Json.Nodes.JsonNode]::Parse('false')
