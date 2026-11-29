@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { open, unlink } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
-import { publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
+import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
 
 const maxRows = 50000;
@@ -77,8 +77,14 @@ function classifyResultRow(row, batchStatus) {
     if (Number.isInteger(status) && status >= 200 && status < 300 && row.error == null && row.response?.body != null) {
         return 'returned';
     }
-    if (batchStatus === 'expired' && row.response === null && row.error?.code === 'batch_expired') return 'expiredUnexecuted';
-    if (row.error || (Number.isInteger(status) && status >= 400 && status < 600)) return 'reviewError';
+    const error = row.error;
+    if (row.response === null && error && typeof error === 'object' && !Array.isArray(error) &&
+        typeof error.code === 'string' && error.code.trim()) {
+        return batchStatus === 'expired' && error.code === 'batch_expired' ? 'expiredUnexecuted' : 'reviewError';
+    }
+    if (Number.isInteger(status) && status >= 400 && status < 600 && error == null && row.response.body != null) {
+        return 'reviewError';
+    }
     throw Error('A result row did not establish a response or a known error.');
 }
 
@@ -160,7 +166,7 @@ export function parseBatchJson(text) {
 }
 
 export async function planBatchRecovery({ wait, input, inputSourcePath, output, error, retryPath }) {
-    requireOrdinaryWindowsPath(retryPath);
+    const target = retryPath && await pinPublicationTarget(retryPath);
     const batch = wait?.data?.batch;
     if (wait?.receipt?.action !== 'batches.wait' || batch?.object !== 'batch' ||
         !/^batch_[A-Za-z0-9_-]+$/.test(batch.id ?? '') || batch.id !== wait.receipt.requestedId ||
@@ -191,11 +197,13 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     const tally = { returned: 0, expiredUnexecuted: 0, reviewError: 0, unresolved: 0 };
     const examples = { expiredUnexecuted: [], reviewError: [], unresolved: [] };
     const seen = new Set();
-    const temporary = retryPath && path.join(path.dirname(retryPath), '.legatus-part-' + randomUUID());
+    if (target) await checkPublicationTarget(target);
+    const temporary = target && path.join(target.parent, '.legatus-part-' + randomUUID());
     const writer = temporary && await open(temporary, 'wx', 0o600);
     const retryHash = writer && createHash('sha256');
-    let retryBytes = 0;
+    let retryBytes = 0, staged;
     try {
+        if (writer) staged = await writer.stat({ bigint: true });
         const total = await scanArtifact(original, async (row, text) => {
             if (seen.has(row.custom_id) || !validInputRow(row, batch.endpoint)) {
                 throw Error('Input JSONL contains duplicate IDs or requests inconsistent with the recorded Batch endpoint.');
@@ -220,12 +228,12 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         if (writer) await writer.sync();
         await writer?.close();
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
-            { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex') }) : undefined;
+            { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
             tally, examples, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Returned means HTTP success. Assess the content separately. Unresolved and other errors need review.' };
     } finally {
         await writer?.close();
-        if (temporary) await unlink(temporary).catch(() => {});
+        if (temporary) await discardStagedArtifact(temporary, staged, target);
     }
 }

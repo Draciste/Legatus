@@ -1,3 +1,4 @@
+import { responseUsageIssue } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -239,9 +240,17 @@ function subjectMatch(subject, action, resource, intent) {
     return false;
 }
 
+export const discoveryQuerySchema = { type: 'string', minLength: 1, maxLength: 512, pattern: '\\S' };
+
+export function validDiscoveryQuery(query) {
+    const max = discoveryQuerySchema.maxLength;
+    return typeof query === 'string' && query.length <= max * 2 && Boolean(query.trim()) && [...query].length <= max;
+}
+
 export function discover(query, limit = 5) {
-    if (typeof query !== 'string' || !query.trim() || query.length > 512 ||
-        !Number.isInteger(limit) || limit < 1 || limit > 12) throw Error('Supply a nonempty query and limit 1–12.');
+    if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
+        throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
+    }
     const words = tokensOf(query);
     const catalogue = { ...operationCatalog(),
         ...Object.fromEntries(Object.entries(localActions).map(([name, { input }]) =>
@@ -272,7 +281,10 @@ export function discover(query, limit = 5) {
         'vectorstores.files': null, 'containers.files': 'containers.files.content.retrieve' };
     const negated = words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
-    const ambiguous = intents.length > 1 || subjects.length > 1 || negated;
+    const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
+        words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'keep', 'unless',
+            'bez', 'krome', 'mimo', 'ponech', 'ponechat', 'zachovej', 'zachovat'].includes(word));
+    const ambiguous = intents.length > 1 || subjects.length > 1 || negated || constrainedMutation;
     const combined = !ambiguous && !listRequested && (!intents.length || intents[0] === 'read') &&
         contentRequested && metadataRequested && contentActions[subjects[0]];
     const candidates = Object.hasOwn(catalogue, exact) ? [[exact, catalogue[exact]]] : ambiguous ? [] :
@@ -286,7 +298,7 @@ export function discover(query, limit = 5) {
         const { resource, intent: routeIntent } = routeFor(action);
         const intent = intents[0];
         const subject = subjects[0];
-        const startsRemoteWork = ['write', 'transfer', 'voice', 'render', 'pilot'].includes(meta.kind);
+        const startsRemoteWork = meta.startsRemoteWork ?? meta.startsJob ?? false;
         const affectsRemote = startsRemoteWork || meta.mutatesRemoteState || meta.startsJob;
         const sameIntent = Boolean(intent && intent === routeIntent);
         const sameResource = subject === resource || subject === action;
@@ -314,7 +326,9 @@ export function discover(query, limit = 5) {
         otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog',
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
-        ...(!matches.length ? { guidance: ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
+        ...(!matches.length ? { guidance: constrainedMutation
+            ? 'Check the requested operation and preservation constraints separately in the provider contract.'
+            : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
             : 'No action matched this intent and subject. Try an exact action name or the full catalog.' } : {}) };
 }
 
@@ -391,6 +405,8 @@ function cacheWriteCharges(total, split, requireSplit = false) {
 }
 
 export function estimateWork({ model, mode, pricing, scope, capacity = {}, forecast, usage }) {
+    const usageIssue = responseUsageIssue(usage, { partial: true });
+    if (usageIssue) usage = undefined;
     if (typeof model !== 'string' || !model || typeof mode !== 'string' || !mode || !forecast ||
         !validCount(forecast.inputTokens) || !validCount(forecast.outputTokens)) {
         throw Error('Supply model, mode and estimated input/output token counts. Include reasoning in output.');
@@ -481,6 +497,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         estimatedTokenCost: estimate, observedTokenCostAtGivenRates: observed,
         estimateDelta: estimate !== null && observed !== null ? observed - estimate : null,
         ...(outOfRange.length ? { outOfRange } : {}),
+        ...(usageIssue ? { observedUsageVerification: { state: 'unverified', reason: usageIssue } } : {}),
         observedTokens: usage ? { input: usage.input_tokens, output: usage.output_tokens,
             reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
         pricingEvidence: matchingPrice ? { source: pricing.source, checkedAt: pricing.checkedAt, validUntil: pricing.validUntil,
@@ -518,12 +535,15 @@ export function benchmark({ cases, runs }) {
         const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.length);
         const referenceMatches = matching.length;
         const accepted = supported.filter(finding => truth.has(finding.id)).length;
+        const usageIssue = responseUsageIssue(run.usage, { partial: true });
+        const usage = usageIssue ? undefined : run.usage;
         const row = { profile: run.profile, caseId: run.caseId, referenceMatches, accepted,
+            ...(usageIssue ? { usageVerification: { state: 'unverified', reason: usageIssue } } : {}),
             unsubstantiated: findings.length - supported.length, falsePositives: findings.length - referenceMatches,
             missed: truth.size - accepted, elapsedMs: validCount(run.elapsedMs) ? run.elapsedMs : null,
-            inputTokens: validCount(run.usage?.input_tokens) ? run.usage.input_tokens : null,
-            cachedInputTokens: validCount(run.usage?.input_tokens_details?.cached_tokens) ? run.usage.input_tokens_details.cached_tokens : null,
-            outputTokens: validCount(run.usage?.output_tokens) ? run.usage.output_tokens : null,
+            inputTokens: validCount(usage?.input_tokens) ? usage.input_tokens : null,
+            cachedInputTokens: validCount(usage?.input_tokens_details?.cached_tokens) ? usage.input_tokens_details.cached_tokens : null,
+            outputTokens: validCount(usage?.output_tokens) ? usage.output_tokens : null,
             billedUsd: validMoney(run.billedUsd) ? run.billedUsd : null };
         samples.push(row);
         if (!groups.has(run.profile)) groups.set(run.profile, []);

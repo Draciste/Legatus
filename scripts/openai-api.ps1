@@ -67,7 +67,7 @@ function Write-LocalApiCheckpoint {
         $entry.sourceSha256 = $batchInputEvidence.sha256
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
-        'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue',
+        'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
         'inputFileId', 'batchCreateState', 'scanId', 'scanStatus') {
         if ($Details -and $Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_-]{1,240}\z') {
             $entry[$name] = $Details[$name]
@@ -443,10 +443,35 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         return
     }
     if ($output.ValueKind -ne 'Array') { return 'output-array' }
+    $calls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($item in $output.EnumerateArray()) {
         $type = [System.Text.Json.JsonElement]::new()
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
             $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString())) { return 'output-item' }
+        if ($type.GetString() -ceq 'function_call') {
+            $callId = [System.Text.Json.JsonElement]::new()
+            $name = [System.Text.Json.JsonElement]::new()
+            $argsValue = [System.Text.Json.JsonElement]::new()
+            if (!$item.TryGetProperty('call_id', [ref]$callId) -or $callId.ValueKind -ne 'String' -or
+                [string]::IsNullOrWhiteSpace($callId.GetString()) -or
+                !$item.TryGetProperty('name', [ref]$name) -or $name.ValueKind -ne 'String' -or
+                [string]::IsNullOrWhiteSpace($name.GetString()) -or
+                !$item.TryGetProperty('arguments', [ref]$argsValue) -or $argsValue.ValueKind -ne 'String') {
+                return 'output-function-call-fields'
+            }
+            if (!$calls.Add($callId.GetString())) { return 'output-duplicate-call-id' }
+            $itemStatus = [System.Text.Json.JsonElement]::new()
+            if ($Status -ceq 'completed' -or ($item.TryGetProperty('status', [ref]$itemStatus) -and
+                $itemStatus.ValueKind -eq 'String' -and $itemStatus.GetString() -ceq 'completed')) {
+                $argumentsDocument = $null
+                try {
+                    $argumentsDocument = [System.Text.Json.JsonDocument]::Parse($argsValue.GetString())
+                    if ($argumentsDocument.RootElement.ValueKind -ne 'Object') { return 'output-function-call-arguments' }
+                    Assert-OpenAiJsonMembers $argumentsDocument.RootElement -Recursive
+                } catch { return 'output-function-call-arguments' }
+                finally { if ($argumentsDocument) { $argumentsDocument.Dispose() } }
+            }
+        }
         if ($type.GetString() -ceq 'message') {
             $content = [System.Text.Json.JsonElement]::new()
             if (!$item.TryGetProperty('content', [ref]$content) -or $content.ValueKind -ne 'Array') { return 'output-message-content' }
@@ -459,6 +484,56 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 }
             }
         }
+    }
+}
+
+function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
+    $usage = [System.Text.Json.JsonElement]::new()
+    if (!$Root.TryGetProperty('usage', [ref]$usage) -or $usage.ValueKind -eq 'Null') { return }
+    if ($usage.ValueKind -ne 'Object') { return 'usage-shape' }
+    try { Assert-OpenAiJsonMembers $usage -Recursive }
+    catch { return 'usage-duplicate-fields' }
+
+    $counts = @{}
+    $number = [System.Text.Json.JsonElement]::new()
+    foreach ($field in 'input_tokens', 'output_tokens', 'total_tokens') {
+        $value = 0L
+        if (!$usage.TryGetProperty($field, [ref]$number) -or $number.ValueKind -ne 'Number' -or
+            !$number.TryGetInt64([ref]$value) -or $value -lt 0 -or $value -gt 9007199254740991L) { return 'token-count' }
+        $counts[$field] = $value
+    }
+    if ($counts.total_tokens -ne ($counts.input_tokens + $counts.output_tokens)) { return 'token-total' }
+    $inputDetails = [System.Text.Json.JsonElement]::new()
+    $outputDetails = [System.Text.Json.JsonElement]::new()
+    foreach ($detail in @(
+        @{ Parent = 'input_tokens'; Fields = 'cached_tokens','cache_write_tokens'; Value = $inputDetails },
+        @{ Parent = 'output_tokens'; Fields = 'reasoning_tokens'; Value = $outputDetails }
+    )) {
+        $element = $detail.Value
+        if (!$usage.TryGetProperty(($detail.Parent + '_details'), [ref]$element)) { continue }
+        if ($element.ValueKind -ne 'Object') { return 'usage-detail-shape' }
+        foreach ($field in $detail.Fields) {
+            if (!$element.TryGetProperty($field, [ref]$number)) { continue }
+            $value = 0L
+            if ($number.ValueKind -ne 'Number' -or !$number.TryGetInt64([ref]$value) -or
+                $value -lt 0 -or $value -gt $counts[$detail.Parent]) { return 'token-detail-count' }
+            $counts[$field] = $value
+        }
+        if ($detail.Parent -eq 'input_tokens') { $inputDetails = $element }
+    }
+    if ($counts.ContainsKey('cached_tokens') -and $counts.ContainsKey('cache_write_tokens') -and
+        ($counts.cached_tokens + $counts.cache_write_tokens -gt $counts.input_tokens)) { return 'cache-read-write-total' }
+    $split = [System.Text.Json.JsonElement]::new()
+    if ($inputDetails.ValueKind -eq 'Object' -and $inputDetails.TryGetProperty('cache_write_tokens_details', [ref]$split)) {
+        if ($split.ValueKind -ne 'Object' -or !$counts.ContainsKey('cache_write_tokens')) { return 'cache-write-split' }
+        $sum = 0L
+        foreach ($field in 'ttl_30m_tokens','ttl_12h_tokens') {
+            $value = 0L
+            if (!$split.TryGetProperty($field, [ref]$number) -or $number.ValueKind -ne 'Number' -or
+                !$number.TryGetInt64([ref]$value) -or $value -lt 0 -or $value -gt $counts.cache_write_tokens) { return 'cache-write-split' }
+            $sum += $value
+        }
+        if ($sum -ne $counts.cache_write_tokens) { return 'cache-write-split' }
     }
 }
 
@@ -479,7 +554,7 @@ function Write-LocalApiResult {
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($property in $root.EnumerateObject()) {
                 if ($property.Name -iin 'object', 'id', 'status', 'data', 'input_tokens', 'output', 'completion_window',
-                    'input_file_id' -and !$seen.Add($property.Name)) {
+                    'input_file_id', 'usage' -and !$seen.Add($property.Name)) {
                     throw 'Ambiguous response fields.'
                 }
             }
@@ -533,6 +608,11 @@ function Write-LocalApiResult {
                     $Receipt.responseOutputIssue = $issue
                     throw 'The Response output is unverified.'
                 }
+                $issue = Get-LocalResponseUsageIssue $root
+                if ($issue) {
+                    $Receipt.responseUsageIssue = $issue
+                    throw 'The Response usage is unverified.'
+                }
             } elseif ($Operation -eq 'Batch' -and $BatchAction -ne 'List') {
                 $Receipt.batchId = $root.GetProperty('id').GetString()
                 $batchStatus = $root.GetProperty('status').GetString()
@@ -558,7 +638,7 @@ function Write-LocalApiResult {
             if ($Capture -and ($Transport -ne 'Http' -or $ContentType -match '^application/(json|[a-z0-9.+-]+\+json)$')) {
                 Add-LocalApiRecoveryEvidence $Receipt (Get-LocalApiCapturedSources $Receipt $Capture -Http:($Transport -eq 'Http'))
             }
-            $retainedBody = if ($Receipt['responseOutputIssue']) { $Body }
+            $retainedBody = if ($Receipt['responseOutputIssue'] -or $Receipt['responseUsageIssue']) { $Body }
             Stop-LocalApiCall "$Operation returned an invalid response body. Inspect the receipt before repeating a paid or state-changing request." $Receipt $retainedBody
         } finally {
             if ($null -ne $document) { $document.Dispose() }

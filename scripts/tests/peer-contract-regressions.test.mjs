@@ -256,7 +256,8 @@ test('a runtime cannot borrow its parser or its transitive dependency from an an
         const root = path.join(scratch, 'runtime');
         await cp(runtime, root, { recursive: true });
         await mkdir(path.join(scratch, 'node_modules'));
-        assert.equal((await buildClient(apiKey, root)).runtimeVersion, '7.63.0');
+        const expectedVersion = JSON.parse(await readFile(path.join(runtime, 'package.json'), 'utf8')).dependencies.openai;
+        assert.equal((await buildClient(apiKey, root)).runtimeVersion, expectedVersion);
         for (const name of ['saxes', 'xmlchars']) {
             const local = path.join(root, 'node_modules', name), ancestor = path.join(scratch, 'node_modules', name);
             await rename(local, ancestor);

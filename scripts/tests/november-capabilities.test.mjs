@@ -38,7 +38,7 @@ test('cache comparison is opt-in and provider observations retain actual cache c
         return json(response('resp_new', requests.at(-1).prompt_cache_options ? {
             prompt_cache_options: { comparison_response_id: reportedBaseline },
             prompt_cache_diagnostics: { type: 'cache_miss', reason: 'tools_changed', cache_missed_tokens: 7 },
-            usage: { input_tokens: 142, input_tokens_details: { cached_tokens: 96 } },
+            usage: { input_tokens: 142, output_tokens: 1, total_tokens: 143, input_tokens_details: { cached_tokens: 96 } },
         } : {}));
     });
     const common = { model: 'gpt-6.2-sol', input: 'test' };
@@ -61,12 +61,14 @@ test('cache comparison is opt-in and provider observations retain actual cache c
 
 test('admin usage is a one-page read with the admin credential and retains pagination', async () => {
     const calls = [];
-    const makePage = () => ({ object: 'page', has_more: true, next_page: 'opaque-cursor/next=',
-        data: [{ object: 'bucket', start_time: 86400, end_time: 172800,
-            results: [{ object: 'organization.costs.result', amount: { value: 0.34, currency: 'usd' } }] }] });
+    const makePage = row => ({ object: 'page', has_more: true, next_page: 'opaque-cursor/next=',
+        data: [{ object: 'bucket', start_time: 86400, end_time: 172800, results: [row] }] });
     const client = await buildClient(null, runtime, async (url, init) => {
         calls.push({ url: new URL(url), auth: new Headers(init.headers).get('Authorization'), method: init.method });
-        return json(makePage());
+        const costs = new URL(url).pathname.endsWith('/costs');
+        return json(makePage(costs
+            ? { object: 'organization.costs.result', amount: { value: 0.34, currency: 'usd' } }
+            : { object: 'organization.usage.completions.result', input_tokens: 14, output_tokens: 3, num_model_requests: 1 }));
     }, adminKey);
     const query = { start_time: 86400, end_time: 172800, group_by: ['api_source'], project_ids: ['proj_example'] };
     const bill = await invoke(client, 'admin.usage.costs', query);
@@ -79,7 +81,8 @@ test('admin usage is a one-page read with the admin credential and retains pagin
     assert.equal(bill.final.receipt.credentialRoute, 'openai-admin-api-key');
     assert.equal(bill.final.data.data[0].results[0].amount.currency, 'usd');
     assert.equal(JSON.stringify(bill).includes(adminKey), false);
-    await invoke(client, 'admin.usage.completions', { ...query, page: bill.final.receipt.pagination.nextPage });
+    const usage = await invoke(client, 'admin.usage.completions', { ...query, page: bill.final.receipt.pagination.nextPage });
+    assert.equal(usage.exitCode, 0);
     assert.equal(calls[1].url.pathname, '/v1/organization/usage/completions');
     assert.equal(calls[1].url.searchParams.get('page'), 'opaque-cursor/next=');
     const ordinary = await buildClient(projectKey, runtime, async () => assert.fail('must not send without admin key'));

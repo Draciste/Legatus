@@ -1,8 +1,8 @@
-import { open, realpath, unlink } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
-import { publishFile } from './publish-openai-file.mjs';
+import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 
 const url = 'wss://api.openai.com/v1/live/sessions';
 const maxOutputBytes = 16 * 1024 * 1024;
@@ -11,7 +11,7 @@ const maxSessionEvents = 32 * 1024;
 const maxSessionEventCharacters = 64 * 1024 * 1024;
 const maxSessionDuration = 120;
 
-export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record) {
+export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
     const format = session?.audio?.format;
     const modelId = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,120}$/.test(value) ? value : undefined;
@@ -33,8 +33,11 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
         throw Error('This is a WAV container. Pass raw PCM without its file header.');
     }
     signal.throwIfAborted();
-    const temporary = path.join(await realpath(path.dirname(destination)), '.legatus-part-' + randomUUID());
+    if (target) await checkPublicationTarget(target);
+    else target = await pinPublicationTarget(destination);
+    const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
     const output = await open(temporary, 'wx+', 0o600);
+    let staged;
     let socket;
     let receivedBytes = 0;
     let outputAudio;
@@ -90,7 +93,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                 await output.sync();
                 const sha256 = createHash('sha256').update(pcm).digest('hex');
                 await output.close();
-                const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256 });
+                const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, target });
                 audio = { path: destination, bytes, sha256, publication, format: reportedFormat ?? format,
                     formatSource: reportedFormat ? 'reported' : 'requested', partial };
             }
@@ -103,6 +106,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
             ...(transportError ? { interrupted: true, transportError: { category: transportError.name, code: transportError.code } } : {}) };
     }
     try {
+        staged = await output.stat({ bigint: true });
         await record('live_connecting');
         signal.throwIfAborted();
         await record('live_connection_attempted');
@@ -236,6 +240,6 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
         signal.removeEventListener('abort', abort);
         try { socket?.close(); } catch {}
         await output.close().catch(() => {});
-        await unlink(temporary).catch(() => {});
+        await discardStagedArtifact(temporary, staged, target);
     }
 }

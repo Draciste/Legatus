@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, open } from 'node:fs/promises';
+import { link, lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 const statOptions = { bigint: true };
@@ -18,6 +18,37 @@ export function requireOrdinaryWindowsPath(filename) {
 
 function artifactError(code, message, cause) {
     return Object.assign(new Error(message, { cause }), { code });
+}
+
+export async function pinPublicationTarget(destination) {
+    requireOrdinaryWindowsPath(destination);
+    const requestedParent = path.dirname(destination);
+    const parent = await realpath(requestedParent);
+    const identity = await lstat(parent, statOptions);
+    const target = { parent, requestedParent, destination: path.join(parent, path.basename(destination)), identity };
+    await checkPublicationTarget(target);
+    return target;
+}
+
+export async function checkPublicationTarget(target) {
+    try {
+        const parent = await realpath(target.requestedParent);
+        const current = await lstat(target.parent, statOptions);
+        if (parent === target.parent && target.identity.isDirectory() && current.isDirectory() &&
+            target.identity.ino !== 0n && current.ino === target.identity.ino && current.dev === target.identity.dev) return;
+    } catch (cause) {
+        throw artifactError('ARTIFACT_DIRECTORY_UNVERIFIED', 'Artifact parent could not be verified.', cause);
+    }
+    throw artifactError('ARTIFACT_DIRECTORY_UNVERIFIED', 'Artifact parent differs from the admitted directory.');
+}
+
+// When the path or file changed, leave it for reconciliation without deleting it.
+export async function discardStagedArtifact(filename, identity, target) {
+    if (!identity) return;
+    try {
+        await checkPublicationTarget(target);
+        if (sameFile(identity, await lstat(filename, statOptions))) await unlink(filename);
+    } catch { /* Ownership is unconfirmed. */ }
 }
 
 function sameFile(first, second) {
@@ -68,7 +99,9 @@ async function describeFailedCopy(destination, created) {
     }
 }
 
-async function copyExclusively(source, snapshot, destination, expectedSha256, signal) {
+async function copyExclusively(source, snapshot, target, expectedSha256, signal) {
+    const { destination } = target;
+    await checkPublicationTarget(target);
     signal?.throwIfAborted();
     const output = await open(destination, 'wx+', 0o600);
     let created;
@@ -84,6 +117,7 @@ async function copyExclusively(source, snapshot, destination, expectedSha256, si
         const sha256 = expectedSha256 && await readStaged(output, copied, expectedSha256, signal);
         await output.close();
         await checkFinalPath(destination, copied);
+        await checkPublicationTarget(target);
         return { mode: 'exclusive-copy', atomic: false, bytes: Number(copied.size), ...(sha256 && { sha256 }) };
     } catch (cause) {
         await output.close().catch(() => {});
@@ -96,8 +130,9 @@ async function copyExclusively(source, snapshot, destination, expectedSha256, si
 // Callers finish, sync and close their private staging writer before publication.
 // A hard link exposes the complete staging file without replacing a destination.
 // The fallback exposes a provisional copy until verification, sync and close.
-export async function publishFile(temporary, destination, { expectedBytes, expectedSha256, signal } = {}) {
-    requireOrdinaryWindowsPath(destination);
+export async function publishFile(temporary, filename, { expectedBytes, expectedSha256, signal, target } = {}) {
+    target ??= await pinPublicationTarget(filename);
+    const { destination } = target;
     if ((expectedBytes !== undefined && (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0)) ||
         (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(expectedSha256)))) {
         throw TypeError('Artifact expectations must be an exact byte count and a hexadecimal SHA-256 digest.');
@@ -116,15 +151,17 @@ export async function publishFile(temporary, destination, { expectedBytes, expec
             throw artifactError('ARTIFACT_STAGING_CHANGED', 'Staged file identity changed before publication.');
         }
         if (digest) await readStaged(source, snapshot, digest, signal);
+        await checkPublicationTarget(target);
         signal?.throwIfAborted();
         try {
             await link(temporary, destination);
         } catch (error) {
             if (!copyFallbackCodes.has(error.code)) throw error;
-            return await copyExclusively(source, snapshot, destination, digest, signal);
+            return await copyExclusively(source, snapshot, target, digest, signal);
         }
         try {
             await checkFinalPath(destination, snapshot);
+            await checkPublicationTarget(target);
         } catch (error) {
             throw Object.assign(error, { publication: { mode: 'hard-link', verified: false } });
         }

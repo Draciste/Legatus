@@ -18,6 +18,7 @@ function Assert-LocalApiFailure([scriptblock]$Run, [string]$Kind) {
 $scripts = Split-Path -Parent $PSScriptRoot
 $helper = Join-Path $scripts 'openai-api.ps1'
 . (Join-Path $scripts 'OpenAiPlatform.ps1')
+. (Join-Path $scripts 'OpenAiLocalJson.ps1')
 & {
     # Exercise the installed parser with controlled bodies and no credential or network.
     $tokens = $errors = $null
@@ -26,9 +27,9 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $definitions = $ast.FindAll({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in 'Get-LocalResponseOutputIssue', 'Write-LocalApiResult', 'Stop-LocalApiCall'
+            $node.Name -in 'Get-LocalResponseOutputIssue', 'Get-LocalResponseUsageIssue', 'Write-LocalApiResult', 'Stop-LocalApiCall'
     }, $false)
-    Assert-Equal $definitions.Count 3 'Missing result handling functions.'
+    Assert-Equal $definitions.Count 4 'Missing result handling functions.'
     . ([scriptblock]::Create(($definitions | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
     function Write-LocalApiCheckpoint {}
     $Transport = 'Http'
@@ -46,6 +47,25 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal ($null -ne $failure) $true 'Malformed output was accepted.'
         Assert-Equal $failure.Data['OpenAiLocalApi'].responseId 'resp_fixture' 'Malformed output lost the Response ID.'
         Assert-Equal $failure.Data['OpenAiLocalApiResult'] $body 'Malformed output lost its inspectable JSON.'
+    }
+    $arguments = '{"type":"function_call","call_id":"call_fixture","name":"fixture","arguments":"{}"}'
+    $usage = '{"input_tokens":10,"output_tokens":6,"total_tokens":16,"input_tokens_details":{"cached_tokens":5,"cache_write_tokens":5,"cache_write_tokens_details":{"ttl_30m_tokens":2,"ttl_12h_tokens":3}},"output_tokens_details":{"reasoning_tokens":1}}'
+    $checked = $known.Replace('[]', "[$arguments]").TrimEnd('}') + ',"usage":' + $usage + '}'
+    Assert-Equal (Write-LocalApiResult $checked @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid usage and function call were rejected.'
+    foreach ($case in @(
+        @{ Field = 'responseOutputIssue'; Reason = 'output-function-call-fields'; Body = $checked.Replace('"call_id":"call_fixture",','') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-function-call-arguments'; Body = $checked.Replace('"arguments":"{}"','"arguments":"[]"') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-duplicate-call-id'; Body = $checked.Replace("[$arguments]", "[$arguments,$arguments]") },
+        @{ Field = 'responseUsageIssue'; Reason = 'token-total'; Body = $checked.Replace('"total_tokens":16','"total_tokens":15') },
+        @{ Field = 'responseUsageIssue'; Reason = 'cache-read-write-total'; Body = $checked.Replace('"cached_tokens":5','"cached_tokens":6') },
+        @{ Field = 'responseUsageIssue'; Reason = 'cache-write-split'; Body = $checked.Replace('"ttl_30m_tokens":2','"ttl_30m_tokens":4') }
+    )) {
+        $failure = $null
+        try { $null = Write-LocalApiResult $case.Body @{} 'application/json' $null }
+        catch { $failure = $_.Exception }
+        Assert-Equal ($null -ne $failure) $true 'Inconsistent Response data was accepted.'
+        Assert-Equal $failure.Data['OpenAiLocalApi'][$case.Field] $case.Reason 'Response failure reason was lost.'
+        Assert-Equal $failure.Data['OpenAiLocalApiResult'] $case.Body 'Response JSON was lost.'
     }
     $Operation = 'Batch'
     $BatchAction = 'Submit'

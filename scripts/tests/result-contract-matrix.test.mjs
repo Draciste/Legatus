@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -17,7 +17,7 @@ async function run(action, result, options = {}) {
             calls++;
             if (options.body) await new Request(url, { ...options, duplex: 'half' }).arrayBuffer();
             return result instanceof Response ? result : Response.json(result);
-        });
+        }, 'fixture-admin');
         await runInvocation(client, { action, ...options }, row => rows.push(row));
         return { exit: process.exitCode, calls, result: rows.at(-1) };
     } finally { process.exitCode = oldExit; }
@@ -187,6 +187,13 @@ test('transcript timing checks preserve overlap and distinguish missing annotati
             assert.equal(observed.exit, expected);
         }
         const verbose = { inputFile, request: { model: 'whisper-1', response_format: 'verbose_json' } };
+        const requestedWords = { ...verbose, request: { ...verbose.request, timestamp_granularities: ['word'] } };
+        const requestedSegments = { ...verbose, request: { ...verbose.request, timestamp_granularities: ['segment'] } };
+        const transcript = { ...response, language: 'english' };
+        assert.equal((await run(action, transcript, requestedWords)).exit, 1);
+        assert.equal((await run(action, { ...transcript, words: [] }, requestedWords)).exit, 0);
+        assert.equal((await run(action, transcript, requestedSegments)).exit, 1);
+        assert.equal((await run(action, { ...transcript, segments: [] }, requestedSegments)).exit, 0);
         for (const [words, expected] of [[undefined, 0], [[{ start: 0, end: 1.0009, word: 'Fixture' }], 0],
             [[{ start: 0, end: 1.01, word: 'Fixture' }], 1]]) {
             const observed = await run(action, { ...response, language: 'english', words }, verbose);
@@ -214,6 +221,13 @@ test('vector search and embeddings verify the content before releasing it to con
     const base64 = 'AACAPwAAAEA=';
     assert.equal((await embed([base64], { dimensions: 2, encoding_format: 'base64' })).exit, 0);
     assert.equal((await embed([base64], {})).exit, 0);
+    for (const vectors of [[base64], [[1, 2]]]) {
+        const matched = await embed(vectors, { model: 'text-embedding-3-small' });
+        assert.equal(matched.exit, 0);
+        const mismatch = await embed(vectors, { model: 'text-embedding-3-large' });
+        assert.equal(mismatch.exit, 1);
+        assert.equal(mismatch.result.receipt.embeddingModel.reported, 'text-embedding-3-small');
+    }
     assert.equal((await embed([[1, 2]], { dimensions: 2, encoding_format: 'float' })).exit, 0);
     for (const [vectors, options] of [
         [[[1]], { dimensions: 2 }], [[base64], { encoding_format: 'float' }], [[[1, 2], [1]], {}],
@@ -247,4 +261,155 @@ test('inline media preserves partial results and unknown Responses preserve raw 
         assert.equal(observed.result.receipt.resourceStatus, exit ? undefined : status);
         assert.equal(observed.result.receipt.resourceStatusClassification, exit ? 'unknown' : undefined);
     }
+});
+
+test('typed write acknowledgements keep dispatch separate from the confirmed effect', async () => {
+    for (const [action, id, object] of [
+        ['responses.delete', 'resp_fixture', 'response.deleted'],
+        ['containers.delete', 'cntr_fixture', 'container.deleted'],
+    ]) {
+        const receipt = { id, object, deleted: true };
+        assert.equal((await run(action, receipt, { id })).exit, 0);
+        assert.equal((await run(action, new Response(null, { status: 204 }), { id })).exit, 0);
+        for (const response of [{ ...receipt, deleted: false }, { id, object }, { ...receipt, object: 'unrelated' }]) {
+            const rejected = await run(action, response, { id });
+            assert.equal(rejected.calls, 1);
+            assert.equal(rejected.exit, 1);
+            assert.equal(rejected.result.outcomeUnconfirmed, true);
+        }
+    }
+    for (const action of ['containers.create', 'containers.retrieve']) {
+        const id = 'cntr_fixture';
+        const args = action.endsWith('retrieve') ? { id } : { request: { name: 'fixture' } };
+        assert.equal((await run(action, { object: 'container', id }, args)).exit, 0);
+        assert.equal((await run(action, { object: 'unrelated', id }, args)).exit, 1);
+    }
+
+    const action = 'environments.files.create';
+    const id = 'env_fixture';
+    const request = { path: '/workspace/žluť.txt', data: 'xbw=', type: 'inline' };
+    const result = { object: 'agent.environment.file', environment_id: id, path: request.path, size_bytes: 2 };
+    assert.equal((await run(action, result, { id, request })).exit, 0);
+    for (const patch of [{ environment_id: 'env_other' }, { path: '/workspace/other.txt' },
+        { size_bytes: 1 }, { object: 'unrelated' }]) {
+        assert.equal((await run(action, { ...result, ...patch }, { id, request })).exit, 1);
+    }
+    assert.equal((await run(action, { ...result, size_bytes: 0 }, { id, request: { ...request, data: '' } })).exit, 0);
+    assert.equal((await run(action, { ...result, size_bytes: 100 },
+        { id, request: { path: request.path, file_id: 'file_fixture', type: 'file_id' } })).exit, 0);
+    const invalid = await run(action, result, { id, request: { ...request, path: '/outside/file.txt' } });
+    assert.equal(invalid.calls, 0);
+});
+
+test('JSON and SSE keep unusable outputs and usage visible without certifying them', async () => {
+    const call = { type: 'function_call', call_id: 'call_fixture', name: 'fixture', arguments: '{"number":9007199254740993}' };
+    const usage = { input_tokens: 10, output_tokens: 3, total_tokens: 13,
+        input_tokens_details: { cached_tokens: 3, cache_write_tokens: 6,
+            cache_write_tokens_details: { ttl_30m_tokens: 2, ttl_12h_tokens: 4 } },
+        output_tokens_details: { reasoning_tokens: 1 } };
+    const base = { id: 'resp_fixture', object: 'response', status: 'completed', output: [call], usage };
+    const cases = [
+        [base],
+        [{ ...base, output: [{ ...call, call_id: null }] }, 'responseOutputVerification', 'output-function-call-fields'],
+        [{ ...base, output: [{ ...call, arguments: '[]' }] }, 'responseOutputVerification', 'output-function-call-arguments'],
+        [{ ...base, output: [call, call] }, 'responseOutputVerification', 'output-duplicate-call-id'],
+        [{ ...base, usage: { ...usage, total_tokens: 9 } }, 'responseUsageVerification', 'token-total'],
+        [{ ...base, usage: { ...usage, output_tokens_details: { reasoning_tokens: 4 } } }, 'responseUsageVerification', 'token-detail-count'],
+        [{ ...base, usage: { ...usage, input_tokens_details: { ...usage.input_tokens_details, cached_tokens: 5 } } },
+            'responseUsageVerification', 'cache-read-write-total'],
+    ];
+    for (const [body, key, reason] of cases) {
+        const direct = await run('responses.retrieve', body, { id: base.id });
+        const events = [
+            { type: 'response.created', sequence_number: 0, response: { id: base.id, object: 'response', status: 'in_progress' } },
+            { type: 'response.completed', sequence_number: 1, response: body },
+        ];
+        const sse = new Response(events.map(event => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join(''),
+            { headers: { 'content-type': 'text/event-stream' } });
+        const streamed = await run('responses.create', sse, { request: { model: 'fixture', input: 'fixture', stream: true } });
+        for (const result of [direct, streamed]) {
+            assert.equal(result.exit, key ? 1 : 0, (reason ?? 'valid response') + ': ' + JSON.stringify(result.result.receipt?.streamIntegrity ?? result.result.stage));
+            if (key) assert.equal(result.result.receipt[key].reason, reason);
+            if (key === 'responseUsageVerification') assert.equal(result.result.receipt.usage, undefined);
+        }
+        assert.deepEqual(direct.result.data.output, body.output);
+        assert.deepEqual(streamed.result.receipt.responseOutputVerification, direct.result.receipt.responseOutputVerification);
+    }
+    const compact = { object: 'response.compaction', id: 'resp_compact', output: [] };
+    const request = { model: 'fixture', input: 'fixture' };
+    assert.equal((await run('responses.compact', { ...compact, usage }, { request })).exit, 0);
+    assert.equal((await run('responses.compact', compact, { request })).result.receipt.responseUsageVerification.reason, 'usage-missing');
+});
+
+test('admin rows and vector search hits honor their request scope', async () => {
+    const page = row => ({ object: 'page', has_more: false,
+        data: [{ object: 'bucket', start_time: 86400, end_time: 172800, results: [row] }] });
+    const admin = { request: { start_time: 86400, project_ids: ['proj_fixture'], group_by: ['project_id'] } };
+    const count = { object: 'organization.usage.completions.result', project_id: 'proj_fixture',
+        input_tokens: 1, output_tokens: 2, num_model_requests: 1 };
+    const cost = { object: 'organization.costs.result', project_id: null, amount: { value: -0.2, currency: 'usd' } };
+    for (const [action, good, patch] of [
+        ['admin.usage.completions', count, { input_tokens: -1 }],
+        ['admin.usage.costs', cost, { amount: { value: '0.2', currency: 'usd' } }],
+    ]) {
+        assert.equal((await run(action, page(good), admin)).exit, 0);
+        for (const changed of [patch, { project_id: 'proj_other' }, { object: 'unrelated' }]) {
+            assert.equal((await run(action, page({ ...good, ...changed }), admin)).exit, 1);
+        }
+    }
+
+    const hit = { file_id: 'file_fixture', filename: 'fixture.txt', score: 0.75,
+        attributes: { year: 2026, tag: 'en' }, content: [{ type: 'text', text: 'Example' }] };
+    const search = data => run('vectorstores.search', { object: 'vector_store.search_results.page', has_more: false, data },
+        { id: 'vs_fixture', request: { query: 'fixture', max_num_results: 1, ranking_options: { score_threshold: 0.75 },
+            filters: { type: 'and', filters: [{ type: 'gte', key: 'year', value: 2025 },
+                { type: 'in', key: 'tag', value: ['cs', 'en'] }] } } });
+    assert.equal((await search([hit])).exit, 0);
+    for (const hits of [[hit, hit], [{ ...hit, score: 0.5 }], [{ ...hit, attributes: { ...hit.attributes, tag: 'de' } }]]) {
+        assert.equal((await search(hits)).result.receipt.searchVerification.state, 'mismatch');
+    }
+    const absent = await search([{ ...hit, attributes: { tag: 'en' } }]);
+    assert.equal(absent.exit, 1);
+    assert.equal(absent.result.receipt.searchVerification.reason, 'filter-evidence-unavailable');
+});
+
+function stereoWave(channels) {
+    const alignment = 2 * channels;
+    const wave = Buffer.alloc(44 + alignment);
+    wave.write('RIFF', 0);
+    wave.writeUInt32LE(wave.length - 8, 4);
+    wave.write('WAVEfmt ', 8);
+    wave.writeUInt32LE(16, 16);
+    wave.writeUInt16LE(1, 20);
+    wave.writeUInt16LE(channels, 22);
+    wave.writeUInt32LE(24000, 24);
+    wave.writeUInt32LE(24000 * alignment, 28);
+    wave.writeUInt16LE(alignment, 32);
+    wave.writeUInt16LE(16, 34);
+    wave.write('data', 36);
+    wave.writeUInt32LE(alignment, 40);
+    return wave;
+}
+
+test('Live recording verifies stereo WAV while generic files preserve bytes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'legatus-recording-'));
+    try {
+        for (const [name, body, accepted] of [['stereo', stereoWave(2), true], ['mono', stereoWave(1), false],
+            ['nonwave', Buffer.from('ordinary non-audio bytes'), false]]) {
+            const outputFile = join(dir, name + '.wav');
+            const received = await run('live.sessions.downloadrecording',
+                new Response(body, { headers: { 'content-type': 'audio/wav' } }), { id: 'live_fixture', outputFile });
+            assert.equal(received.calls, 1);
+            assert.equal(received.exit, accepted ? 0 : 1);
+            if (accepted) {
+                assert.equal(received.result.data.media.channels, 2);
+                assert.deepEqual(await readFile(outputFile), body);
+            } else await assert.rejects(lstat(outputFile), { code: 'ENOENT' });
+        }
+        const outputFile = join(dir, 'data.bin');
+        const body = Buffer.from('ordinary bytes');
+        const generic = await run('files.content', new Response(body), { id: 'file_fixture', outputFile });
+        assert.equal(generic.exit, 0);
+        assert.deepEqual(await readFile(outputFile), body);
+    } finally { await rm(dir, { recursive: true, force: true }); }
 });

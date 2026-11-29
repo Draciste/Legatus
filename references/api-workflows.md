@@ -55,9 +55,25 @@ Preflight uses a temporary name in the output directory. Checkpoint and event
 files are live logs and appear when opened. The final artifact name is created
 only during publication. A denied scratch cleanup fails preflight and may
 leave a `.legatus-probe-*` file. The actual publication still checks collisions.
-Publication requires a filesystem with stable file identities. Ordinary
-SDK uploads report the bytes read and their SHA-256 in `sourceBytes` and
+Publication requires a filesystem with stable file identities. Legatus binds the
+destination to the resolved directory and checks that identity around the final
+filesystem operations. Use a directory and ancestors under your control. The
+portable Node filesystem APIs resolve names during each operation, leaving an
+interval between identity checks and publication. If the directory or final
+file cannot be verified, reconcile the local location and receipt before retrying.
+For Live recording downloads, publication also requires a structurally valid
+stereo WAV. Generic file downloads preserve the original bytes.
+Ordinary SDK uploads report the bytes read and their SHA-256 in `sourceBytes` and
 `sourceSha256` after the source check. The digest describes the local stream.
+
+A complete HTTP exchange can still return unverified content. Check the
+output and usage verification fields in the receipt before consuming function
+calls or token measurements. When present, remote usage must agree with its
+total and breakdown. Response compaction requires usage. Workbench estimates
+and the pilot omit contradictory measurements. For deletion, a JSON
+acknowledgement must confirm the route's resource type, ID and deletion flag.
+The supported empty HTTP 204 acknowledgement remains available on declared
+routes.
 
 Use `-IncludeApiMessage` for a bounded error message from the API when the
 status and error code are insufficient. This setting is opt-in because a

@@ -7,7 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { benchmark, discover, estimateWork, validateAudit } from '../openai-workbench.mjs';
-import { parseBatchJson, planBatchRecovery } from '../openai-batch-recovery.mjs';
+import { parseBatchJson, planBatchRecovery, verifyBatchArtifacts } from '../openai-batch-recovery.mjs';
+import { operationCatalog } from '../openai-agents.mjs';
 import { runResponsesPilot } from '../openai-responses-pilot.mjs';
 
 const finding = id => ({ id, title: 'Test finding', evidence: ['fixture:1'], status: 'observed', uncertainty: '' });
@@ -315,6 +316,14 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     const batchWait = { receipt: { action: 'batches.wait', requestedId: batch.id },
         data: { batch, files: [{ ...output, type: 'output' }, { ...errors, type: 'error' }] } };
     const retryPath = path.join(dir, 'retry.jsonl');
+    const conflicting = await artifact('conflicting.jsonl', 'file-error', [{ custom_id: 'done',
+        response: { status_code: 200, body: { status: 'completed' } }, error: { code: 'fixture_error' } }]);
+    const conflictingFiles = [batchWait.data.files[0], { ...conflicting, type: 'error' }];
+    assert.equal((await verifyBatchArtifacts(batch, conflictingFiles, new AbortController().signal, original)).state, 'invalid-results');
+    await assert.rejects(planBatchRecovery({
+        wait: { ...batchWait, data: { batch, files: conflictingFiles } }, input, retryPath,
+    }));
+    await assert.rejects(readFile(retryPath), { code: 'ENOENT' });
     const plan = await planBatchRecovery({ wait: batchWait, input, retryPath });
     assert.equal(plan.submitted, false);
     assert.equal(plan.tally.returned, 1);
@@ -497,7 +506,10 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
     const pass = 'ORCHID-724';
     const noMatch = 'other code';
     const cases = [
-        { output: pass, status: 'completed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 0 },
+        { output: pass, status: 'completed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 0,
+            usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 }, usageState: 'verified' },
+        { output: pass, status: 'completed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 0,
+            usage: { input_tokens: 5, output_tokens: 2, total_tokens: 1 }, usageState: 'unverified' },
         { output: noMatch, status: 'comparison_failed', transportCompleted: true, expectedOutputsMatched: false, exitCode: 1 },
         { output: null, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
     ];
@@ -507,7 +519,7 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             process.exitCode = 0;
             function terminal(id) {
                 if (expected.output === null) return { type: 'response.incomplete', response: { id, object: 'response', status: 'incomplete' } };
-                return { type: 'response.completed', response: { id, object: 'response', status: 'completed', output: [
+                return { type: 'response.completed', response: { id, object: 'response', status: 'completed', usage: expected.usage, output: [
                     { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expected.output }] },
                 ] } };
             }
@@ -538,9 +550,59 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             assert.equal(data.transportCompleted, expected.transportCompleted);
             assert.equal(data.expectedOutputsMatched, expected.expectedOutputsMatched);
             assert.equal(data.comparisonAvailable, expected.expectedOutputsMatched === true);
+            assert.equal(data.usageState, expected.usageState ?? 'incomplete');
+            if (expected.usageState === 'unverified') {
+                for (const arm of Object.values(data.arms)) {
+                    assert.equal(arm.totals.usage.total, null);
+                    assert.equal(arm.turns[0].usageVerification.reason, 'token-total');
+                }
+            }
             assert.equal(process.exitCode, expected.exitCode);
         }
     } finally {
         process.exitCode = originalExitCode;
     }
+});
+
+test('workbench discovery and MCP share policy, Unicode length and remote work metadata', () => fixture(dir => {
+    const pilot = operationCatalog()['responses.pilot'];
+    assert.equal(pilot.startsRemoteWork, true);
+    assert.equal(pilot.startsJob, true);
+    assert.equal(discover('responses.pilot').matches[0].startsRemoteWork, pilot.startsRemoteWork);
+    assert.equal(discover('responses.pilot').matches[0].startsJob, pilot.startsJob);
+    const accepted = ['delete a session without deleting artifacts', 'smaž relaci bez mazání artefaktů',
+        'find models ' + 'x'.repeat(500), 'find models ' + '🍎'.repeat(500)];
+    const notAccepted = [' ', 'find models ' + '🍎'.repeat(501)];
+    const [, listed, ...replies] = mcpReplies(dir, [['tools/list'],
+        ...[...accepted, ...notAccepted].map(query => ['tools/call', { name: 'find_action', arguments: { query } }])]);
+    const query = listed.tools.find(tool => tool.name === 'find_action').inputSchema.properties.query;
+    assert.equal(query.maxLength, 512);
+    assert.equal(query.minLength, 1);
+    for (const [index, input] of accepted.entries()) {
+        const direct = discover(input);
+        assert.deepEqual(JSON.parse(replies[index].content[0].text), JSON.parse(JSON.stringify(direct)));
+        if (index < 2) {
+            assert.deepEqual(direct.matches, []);
+            assert.match(direct.guidance, /preservation constraints/);
+        }
+    }
+    for (const [index, input] of notAccepted.entries()) {
+        assert.equal(replies[accepted.length + index].isError, true);
+        assert.throws(() => discover(input));
+    }
+}));
+
+test('recorded Response counts do not become observed costs or benchmark measurements when inconsistent', () => {
+    const usage = { input_tokens: 5, output_tokens: 3, total_tokens: 7 };
+    const forecast = { inputTokens: 5, outputTokens: 3 };
+    const pricing = { model: 'fixture', mode: 'standard', currency: 'USD', source: 'fixture',
+        checkedAt: '2026-11-24', perMillion: { input: 1, output: 1 } };
+    const estimate = estimateWork({ model: 'fixture', mode: 'standard', pricing, forecast, usage });
+    assert.equal(estimate.observedTokenCostAtGivenRates, null);
+    assert.equal(estimate.observedUsageVerification.reason, 'token-total');
+    const report = { findings: [] };
+    const measured = benchmark({ cases: [{ id: 'A', expected: [] }],
+        runs: [{ caseId: 'A', profile: 'fixture', report, usage }] });
+    assert.equal(measured.samples[0].usageVerification.reason, 'token-total');
+    assert.equal(measured.profiles[0].inputTokens, null);
 });

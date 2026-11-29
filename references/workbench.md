@@ -228,7 +228,11 @@ server. Save checkpoints and results you want it to read in the corresponding
 directory.
 
 It offers `find_action`, `list_jobs` when a checkpoint directory is configured,
-and `read_result` when a result directory is configured. Choose dedicated
+and `read_result` when a result directory is configured. Both CLI discovery
+and `find_action` accept a nonblank query up to 512 Unicode code points.
+For a constrained mutation, discovery can ask for clarification. An exact
+action name shows its contract. Use the provider documentation to check
+preservation constraints before execution. Choose dedicated
 directories that hold only outputs you want the MCP client to be able to
 read and whose writers you trust. Use ordinary filesystem permissions to
 enforce this boundary. Result access is one regular file by basename up to 32 KiB.
@@ -281,8 +285,11 @@ confirmed response ID with each new input. A lost connection or unknown
 result stops that run. Examine the checkpoint before considering a fresh
 trial. Reversing order with `order = 'websocket-first'` helps check warmup.
 
-Compare application JSON bytes, local latency including separate connection
-setup, matched outputs and API-reported input, cached and output tokens.
+Both catalog and discovery mark the pilot as starting metered remote work.
+Its trials are synchronous and use unstored Responses. Compare application JSON
+bytes, local latency including connection setup, matched outputs and
+API-reported token counts. A turn with contradictory counts reports
+`usageVerification` and contributes no token measurements.
 Application bytes exclude transport framing and compression. See the
 response usage and actual billing before attributing savings. The regular
 Responses launcher retains its existing transport.

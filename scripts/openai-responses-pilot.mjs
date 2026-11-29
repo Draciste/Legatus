@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
+import { responseUsageIssue } from './openai-response-usage.mjs';
 import { responseOutputIssue } from './openai-stream-integrity.mjs';
 
 const websocketUrl = 'wss://api.openai.com/v1/responses';
@@ -119,10 +120,11 @@ function replayItems(items) {
 function totals(arm, expectedTurns) {
     const rows = arm.turns;
     const sum = field => rows.reduce((total, row) => total + (row[field] ?? 0), 0);
-    const usage = Object.fromEntries(Object.keys(tokenUsage()).map(key => [key,
-        rows.length === expectedTurns && rows.every(row => row.usage?.[key] != null)
-            ? rows.reduce((total, row) => total + row.usage[key], 0) : null,
-    ]));
+    const usage = Object.fromEntries(Object.keys(tokenUsage()).map(key => {
+        const total = rows.length === expectedTurns && rows.every(row => row.usage?.[key] != null)
+            ? rows.reduce((sum, row) => sum + row.usage[key], 0) : null;
+        return [key, Number.isSafeInteger(total) ? total : null];
+    }));
     return { requestJsonBytes: sum('requestJsonBytes'), eventJsonBytes: sum('eventJsonBytes'),
         elapsedTurnMs: Math.round(sum('elapsedMs')), usage };
 }
@@ -260,7 +262,9 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                             if (response.status !== terminal) throw pilotError('response_status_mismatch');
                             row.elapsedMs = Math.round(performance.now() - startedAt);
                             row.resourceStatus = terminal;
-                            row.usage = tokenUsage(response.usage);
+                            const issue = responseUsageIssue(response.usage);
+                            row.usage = tokenUsage(issue ? undefined : response.usage);
+                            if (issue) row.usageVerification = { state: 'unverified', reason: issue };
                         }
                         if (firstId) await record('response_observed', row);
                         if (!terminal) continue;
@@ -326,6 +330,8 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
     data.transportCompleted = arms.every(arm => arm.status === 'completed');
     data.expectedOutputsMatched = data.transportCompleted ? arms.every(arm => arm.turns.every(row => row.expectedOutput)) : null;
     data.comparisonAvailable = data.expectedOutputsMatched === true;
+    data.usageState = arms.some(arm => arm.turns.some(row => row.usageVerification?.state === 'unverified')) ? 'unverified'
+        : arms.every(arm => arm.totals.usage.total !== null) ? 'verified' : 'incomplete';
     if (!data.transportCompleted || data.checkpointWriteFailed) data.status = 'partial';
     else data.status = data.comparisonAvailable ? 'completed' : 'comparison_failed';
     receipt.outcomeUnconfirmed = arms.some(arm => arm.turns.some(row => row.outcomeUnconfirmed));

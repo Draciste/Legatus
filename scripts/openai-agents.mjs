@@ -9,11 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkCompletedFile, checkUpload, checkUploadedFile, checkUploadMetadata, transferUpload, uploadPartBytes } from './openai-multipart.mjs';
 import { checkSvgParser, verifyImageStructure } from './openai-image-structure.mjs';
+import { responseUsageIssue } from './openai-response-usage.mjs';
+import { verifyWave } from './openai-wave.mjs';
 import { verifySpeech } from './openai-speech-structure.mjs';
 import { runLiveAudio } from './openai-live.mjs';
 import { runResponsesPilot } from './openai-responses-pilot.mjs';
 import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } from './openai-responses-steer.mjs';
-import { publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
+import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { responseOutputIssue, trackResponseStream } from './openai-stream-integrity.mjs';
@@ -200,7 +202,12 @@ for (const [action, field] of Object.entries({
 })) operations.get(action).result.parentArgument = field;
 operations.get('vectorstores.files.create').result.parents.id = 'file_id';
 operations.get('conversations.items.delete').result = { object: 'conversation', parents: { id: 'conversation_id' } };
-operations.get('responses.delete').result = { identity: 'id', parents: {} };
+for (const [action, object] of [['responses.delete', 'response.deleted'], ['containers.delete', 'container.deleted']]) {
+    operations.get(action).result = { object, identity: 'id', parents: {}, deleted: true };
+}
+for (const action of ['containers.create', 'containers.retrieve']) {
+    operations.get(action).result = { object: 'container', identity: action.endsWith('.retrieve') ? 'id' : undefined, parents: {} };
+}
 
 const uploadFields = new Map([
     ['files.create', 'file'], ['audio.transcriptions.create', 'file'], ['images.edit', 'image'],
@@ -356,6 +363,13 @@ function parseInvocation(invocation) {
     if ((stopOnTurn || turnId) && (!streaming || responseStream)) throw Error('Turn stopping options apply only to Agents API event streams.');
     if (turnId && (!stopOnTurn || !idPattern.test(turnId))) throw Error('-TurnId requires -StopOnTurn and a valid turn ID.');
     const params = { ...request };
+    if (action === 'environments.files.create') {
+        if (!absoluteWorkspacePath(params.path) || !path.posix.normalize(params.path).startsWith('/workspace/') ||
+            params.path.endsWith('/')) throw Error('Expected an absolute file path inside /workspace.');
+        if (params.type === 'inline' || Object.hasOwn(params, 'data')) {
+            if (params.data !== '' && !base64Length(params.data)) throw Error('Expected standard base64 for the inline file.');
+        }
+    }
     if (action === 'environments.files.list' && params.path != null &&
         (typeof params.path !== 'string' || !params.path.startsWith('/') || params.path.includes('\0'))) {
         throw Error('Expected an absolute workspace directory for the file listing.');
@@ -539,14 +553,13 @@ async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warni
             const file = await open(target, 'wx', 0o600);
             reserved.push({ target, file });
         }
-        const parents = new Set(), destinations = new Set();
+        const parents = new Map(), destinations = new Set(), targets = new Map();
         for (const target of artifacts.filter(Boolean)) {
             requireOrdinaryWindowsPath(target);
-            // Preserve native path resolution for the parent, including symlink/.. on POSIX.
-            const parent = await realpath(path.dirname(target));
-            const identity = path.join(parent, path.basename(target));
-            if (destinations.has(identity)) throw outputConflict();
-            destinations.add(identity);
+            const admitted = await pinPublicationTarget(target);
+            if (destinations.has(admitted.destination)) throw outputConflict();
+            destinations.add(admitted.destination);
+            targets.set(target, admitted);
             try {
                 await lstat(target);
                 throw outputConflict();
@@ -554,13 +567,15 @@ async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warni
                 if (error.code !== 'ENOENT') throw error;
             }
             // The sole multi-artifact route supplies distinct fixed filenames.
-            parents.add(parent);
+            parents.set(admitted.parent, admitted);
         }
-        for (const parent of parents) {
-            const probe = path.join(parent, '.legatus-probe-' + randomUUID());
+        for (const admitted of parents.values()) {
+            await checkPublicationTarget(admitted);
+            const probe = path.join(admitted.parent, '.legatus-probe-' + randomUUID());
             const file = await open(probe, 'wx', 0o600);
             const entry = { target: probe, file };
             try {
+                await checkPublicationTarget(admitted);
                 await discardReservation(entry);
             } catch (error) {
                 await file.close().catch(() => {});
@@ -568,7 +583,7 @@ async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warni
                 throw error;
             }
         }
-        return [reserved[0]?.file, reserved[1]?.file];
+        return [reserved[0]?.file, reserved[1]?.file, targets];
     } catch (error) {
         for (const entry of reserved.filter(entry => entry && !entry.removed)) {
             try { await discardReservation(entry); }
@@ -595,16 +610,18 @@ function speechOutput(response, params) {
     return { kind: 'speech-audio', format: params.response_format ?? 'mp3' };
 }
 
-async function saveDownload(response, destination, signal, speech) {
+async function saveDownload(response, destination, signal, { speech, recording, target } = {}) {
     if (!response.body) throw Error('API returned no downloadable body.');
     if (response.status === 206 || response.headers.has('content-range')) throw Error('API returned only part of the requested file.');
-    const parent = await realpath(path.dirname(destination));
-    const temporary = path.join(parent, '.legatus-part-' + randomUUID());
-    const file = await open(temporary, speech ? 'wx+' : 'wx', 0o600);
+    if (target) await checkPublicationTarget(target);
+    else target = await pinPublicationTarget(destination);
+    const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
+    const file = await open(temporary, speech || recording ? 'wx+' : 'wx', 0o600);
     const checksum = createHash('sha256');
-    let bytes = 0, media;
+    let bytes = 0, media, staged;
     try {
         try {
+            staged = await file.stat({ bigint: true });
             for await (const chunk of Readable.fromWeb(response.body, { signal })) {
                 bytes += chunk.length;
                 if (bytes > maxDownloadBytes) throw Error('File exceeded the 1 GiB local download budget.');
@@ -615,19 +632,24 @@ async function saveDownload(response, destination, signal, speech) {
             if (!response.headers.has('content-encoding') && /^\d+$/.test(declaredLength ?? '') &&
                 bytes !== Number(declaredLength)) throw Error('Downloaded file length does not match the HTTP response.');
             if (speech) media = { ...speech, ...await verifySpeech(file, speech.format, bytes, signal) };
+            if (recording) {
+                const wave = await verifyWave(file, bytes, signal);
+                if (wave.channels !== 2) throw Error('Expected a stereo WAV recording.');
+                media = { kind: 'live-recording', format: 'wav', ...wave };
+            }
             await file.sync();
         } finally {
             await file.close();
         }
         const sha256 = checksum.digest('hex');
-        const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, signal });
+        const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, signal, target });
         return { path: destination, bytes, sha256, publication, ...(media ? { media } : {}) };
     } finally {
-        await unlink(temporary).catch(() => {});
+        await discardStagedArtifact(temporary, staged, target);
     }
 }
 
-async function saveImage(result, format, destination, signal, SaxesParser) {
+async function saveImage(result, format, destination, signal, SaxesParser, target) {
     const encoded = result.data.length === 1 && result.data[0].b64_json;
     if (!base64Length(encoded) ||
         (result.output_format != null && result.output_format !== format)) {
@@ -635,7 +657,7 @@ async function saveImage(result, format, destination, signal, SaxesParser) {
     }
     const bytes = Buffer.from(encoded, 'base64');
     const details = verifyImageStructure(bytes, format, SaxesParser);
-    return { ...await saveDownload(new Response(bytes), destination, signal),
+    return { ...await saveDownload(new Response(bytes), destination, signal, { target }),
         format, validation: format === 'svg' ? 'well-formed-svg-xml' : 'raster-container-structure', ...details };
 }
 
@@ -703,7 +725,7 @@ function batchDestinations(outputDirectory) {
     }));
 }
 
-async function waitForBatch(client, invocation, options, receipt, record, observeDispatch, warnings) {
+async function waitForBatch(client, invocation, options, receipt, record, observeDispatch, warnings, targets) {
     const { id, outputDirectory } = invocation;
     const destinations = batchDestinations(outputDirectory);
     if (outputDirectory) for (const file of destinations) await requireAvailable(file.path);
@@ -744,7 +766,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         let descriptor;
         try {
             const response = await client.files.content(fileId, options).asResponse();
-            const saved = await saveDownload(response, file.path, options.signal);
+            const saved = await saveDownload(response, file.path, options.signal, { target: targets.get(file.path) });
             descriptor = { ...saved, type: file.name, fileId, headers: headersOf(response.headers) };
             if (file.name === 'output' && batch.request_counts?.completed > 0 && saved.bytes === 0) {
                 descriptor.error = { category: 'empty_output_for_completed_requests' };
@@ -767,12 +789,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         let inputPath;
         try {
             if (typeof inputId !== 'string' || !/^file[-_][A-Za-z0-9_-]+$/.test(inputId)) throw Error('Missing input identity.');
-            try {
-                staging = await mkdtemp(path.join(await realpath(outputDirectory), '.legatus-batch-input-'));
-            } catch (error) {
-                if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
-                staging = await mkdtemp(path.join(tmpdir(), '.legatus-batch-input-'));
-            }
+            staging = await mkdtemp(path.join(tmpdir(), '.legatus-batch-input-'));
             inputPath = path.join(staging, 'input.jsonl');
             const response = await client.files.content(inputId, options).asResponse();
             const input = await saveDownload(response, inputPath, options.signal);
@@ -1100,6 +1117,59 @@ function provenanceIssue(data, mediaType) {
     if (expected && (seen.size !== expected.length || expected.some(type => !seen.has(type)))) return 'provenance-signal-coverage';
 }
 
+const exactCount = value => Number.isSafeInteger(value) && value >= 0;
+const finiteJsonNumber = value => Number.isFinite(value) ||
+    (JSON.isRawJSON(value) && Number.isFinite(Number(value.rawJSON)));
+
+function validAdminMetric(action, row, params) {
+    if (!plainObject(row) || (row.project_id != null &&
+        (!identifier(row.project_id) || (params.project_ids?.length && !params.project_ids.includes(row.project_id))))) return false;
+    if (action === 'admin.usage.costs') {
+        const amount = row.amount;
+        return row.object === 'organization.costs.result' &&
+            (amount === undefined || (plainObject(amount) &&
+                (amount.value === undefined || finiteJsonNumber(amount.value)) &&
+                (amount.currency === undefined || typeof amount.currency === 'string' && /^[a-z]{3}$/.test(amount.currency)))) &&
+            (row.quantity == null || finiteJsonNumber(row.quantity)) &&
+            (row.quantity_unit == null || safeToken(row.quantity_unit));
+    }
+    return row.object === 'organization.usage.completions.result' &&
+        ['input_tokens', 'output_tokens', 'num_model_requests'].every(field => exactCount(row[field])) &&
+        Object.entries(row).every(([field, value]) => !/^(?:input|output|scale_tier)_.*_tokens$/.test(field) ||
+            value == null || exactCount(value));
+}
+
+// Return undefined when the provider did not expose enough evidence to check a filter.
+function matchesVectorFilter(filter, attributes, depth = 0) {
+    if (!plainObject(filter) || depth > 32) return;
+    const type = filter.type ?? 'eq';
+    if (type === 'and' || type === 'or') {
+        if (!Array.isArray(filter.filters) || !filter.filters.length) return;
+        const results = filter.filters.map(part => matchesVectorFilter(part, attributes, depth + 1));
+        const isOr = type === 'or';
+        if (results.includes(isOr)) return isOr;
+        if (!results.includes(undefined)) return !isOr;
+        return;
+    }
+    if (typeof filter.key !== 'string' || !plainObject(attributes) || !Object.hasOwn(attributes, filter.key)) return;
+    const actual = attributes[filter.key];
+    const expected = filter.value;
+    if (!['string', 'number', 'boolean'].includes(typeof actual) || (typeof actual === 'number' && !Number.isFinite(actual))) return;
+    if (type === 'in' || type === 'nin') {
+        if (Array.isArray(expected)) return expected.includes(actual) === (type === 'in');
+        return;
+    }
+    if (!['string', 'number', 'boolean'].includes(typeof expected)) return;
+    if (type === 'eq' || type === 'ne') return (actual === expected) === (type === 'eq');
+    if (typeof actual !== typeof expected || typeof actual === 'boolean') return;
+    switch (type) {
+        case 'gt': return actual > expected;
+        case 'gte': return actual >= expected;
+        case 'lt': return actual < expected;
+        case 'lte': return actual <= expected;
+    }
+}
+
 function verifyResult(action, id, params, result, operation, receipt) {
     if (result === null) return; // The caller permits this only for the declared HTTP acknowledgement.
     if (adminActions.has(action)) {
@@ -1108,7 +1178,20 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 !Number.isSafeInteger(bucket.end_time) || bucket.end_time <= bucket.start_time || !Array.isArray(bucket.results))) {
             throw Error('Expected an Admin API usage or costs page with dated buckets.');
         }
+        if (result.data.some(bucket => bucket.results.some(row => !validAdminMetric(action, row, params)))) {
+            throw Error('Admin API page contains a metric inconsistent with the requested resource or project.');
+        }
         return tokenPagination(result.has_more, result.next_page, params.page);
+    }
+    if (action === 'environments.files.create') {
+        const bytes = typeof params.data === 'string' ? base64Length(params.data) : undefined;
+        if (result?.object !== 'agent.environment.file' || result.environment_id !== id ||
+            !absoluteWorkspacePath(result.path) || result.path.endsWith('/') ||
+            !absoluteWorkspacePath(params.path) || path.posix.normalize(result.path) !== path.posix.normalize(params.path) ||
+            !exactCount(result.size_bytes) || (bytes !== undefined && result.size_bytes !== bytes)) {
+            throw Error('Environment upload did not acknowledge the requested path, environment and known byte count.');
+        }
+        return;
     }
     if (action === 'environments.files.list') {
         if (result?.object !== 'page' || typeof result.has_more !== 'boolean' || !Array.isArray(result.data)) {
@@ -1129,6 +1212,18 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 typeof hit.filename !== 'string' || !probability(hit.score) || !Array.isArray(hit.content) ||
                 hit.content.some(part => part?.type !== 'text' || typeof part.text !== 'string'))) {
             throw Error('Expected a vector search page with scores and text excerpts.');
+        }
+        const scoreThreshold = params.ranking_options?.score_threshold;
+        const filterResults = params.filters == null ? [] : result.data.map(hit => matchesVectorFilter(params.filters, hit.attributes));
+        if ((Number.isInteger(params.max_num_results) && result.data.length > params.max_num_results) ||
+            (probability(scoreThreshold) && result.data.some(hit => hit.score < scoreThreshold)) ||
+            filterResults.includes(false)) {
+            receipt.searchVerification = { state: 'mismatch' };
+            throw Error('Vector search response conflicts with the requested result limit, score threshold or filter.');
+        }
+        if (filterResults.includes(undefined)) {
+            receipt.searchVerification = { state: 'unverified', reason: 'filter-evidence-unavailable' };
+            process.exitCode = 1;
         }
         return result.has_more ? { state: 'cursor-unavailable', hasMore: true, reason: 'route-does-not-expose-continuation' }
             : { state: 'complete', hasMore: false };
@@ -1243,6 +1338,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
         const word = value => withinAudio(value) && typeof value.word === 'string';
         if (typeof result?.text !== 'string' ||
             (params.response_format === 'verbose_json' && (typeof result.language !== 'string' || !duration(result.duration) ||
+                (params.timestamp_granularities?.includes('word') && !Array.isArray(result.words)) ||
+                (params.timestamp_granularities?.includes('segment') && !Array.isArray(result.segments)) ||
                 !optionalArray(result.segments, item => segment(item, id => id === undefined ||
                     (Number.isSafeInteger(id) && id >= 0))) || !optionalArray(result.words, word))) ||
             (params.response_format === 'diarized_json' && (!duration(result.duration) ||
@@ -1307,6 +1404,12 @@ function verifyResult(action, id, params, result, operation, receipt) {
         return;
     }
     if (action === 'embeddings.create') {
+        const requested = safeToken(params.model);
+        const reported = safeToken(result?.model);
+        if (requested && reported !== requested) {
+            receipt.embeddingModel = { requested, reported, verification: 'mismatch' };
+            throw Error('Embedding result does not identify the requested model.');
+        }
         const input = params.input;
         const count = Array.isArray(input) && typeof input[0] !== 'number' ? input.length : 1;
         let dimensions = params.dimensions;
@@ -1388,6 +1491,17 @@ function emitPreflight(action, error, emit) {
         localCode: safeToken(error.code) ?? 'local_check_failed', message: error.message });
 }
 
+function recordResponseUsage(receipt, response, required = false) {
+    const reason = responseUsageIssue(response.usage, { required });
+    if (reason) {
+        receipt.responseUsageVerification = { state: 'unverified', reason };
+        process.exitCode = 1;
+    } else if (response.usage != null) {
+        receipt.responseUsageVerification = { state: 'verified' };
+        receipt.usage = response.usage;
+    }
+}
+
 function recordCacheDiagnostics(receipt, result, requestedBaseline) {
     const diagnostic = result?.prompt_cache_diagnostics;
     if (!requestedBaseline && !diagnostic) return;
@@ -1397,8 +1511,8 @@ function recordCacheDiagnostics(receipt, result, requestedBaseline) {
         ...(reportedBaseline ? { reportedComparisonResponseId: reportedBaseline } : {}),
         state: requestedBaseline && reportedBaseline && requestedBaseline !== reportedBaseline ? 'baseline-mismatch'
             : safeToken(diagnostic?.type) ?? 'not-reported',
-        reason: safeToken(diagnostic?.reason), inputTokens: count(result?.usage?.input_tokens),
-        cachedInputTokens: count(result?.usage?.input_tokens_details?.cached_tokens),
+        reason: safeToken(diagnostic?.reason), inputTokens: receipt.usage?.input_tokens,
+        cachedInputTokens: receipt.usage?.input_tokens_details?.cached_tokens,
         estimatedMissedTokens: count(diagnostic?.cache_missed_tokens),
         comparisonReusableTokens: count(diagnostic?.comparison_reusable_tokens) };
 }
@@ -1606,7 +1720,7 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
 }
 
 export function operationCatalog() {
-    const startsJob = new Set([...responseCreates, 'responses.steer', 'batches.create', 'sessions.create', 'sessions.events.create',
+    const startsJob = new Set([...responseCreates, 'responses.pilot', 'responses.steer', 'batches.create', 'sessions.create', 'sessions.events.create',
         'automations.invocations.create', 'workspace.trigger']);
     const catalog = Object.fromEntries([...operations].map(([name, { kind, id, params, required, requiredArrays = [] }]) =>
             [name, { kind, id, parameters: params, required: [...required, ...requiredArrays],
@@ -1643,6 +1757,8 @@ export function operationCatalog() {
         Object.assign(catalog[action], { credential: 'openai-admin-api-key', required: ['start_time'], page: 'receipt.pagination.nextPage' });
     }
     catalog['environments.files.list'].page = 'receipt.pagination.nextPage';
+    catalog['environments.files.create'].required = ['path'];
+    catalog['environments.files.create'].input = 'Use inline base64 data or a Files API file_id with a destination inside /workspace.';
     for (const action of ['sessions.create', 'sessions.update', 'sessions.retrieve']) {
         catalog[action].spendControl = { unit: 'USD cents', receipt: 'sessionBudget',
             ...(action === 'sessions.retrieve' ? {} : { request: 'spend_control.limit' }) };
@@ -1672,6 +1788,7 @@ export function operationCatalog() {
         entry.usesNetwork ??= true;
         entry.mutatesRemoteState ??= name === 'workspace.trigger';
         entry.startsJob ??= startsJob.has(name);
+        entry.startsRemoteWork = entry.startsJob || [write, 'transfer', 'voice', 'render', 'pilot'].includes(entry.kind);
         entry.credential ??= 'openai-project-api-key';
         entry.credentialSources = entry.credential === 'workspace-access-token'
             ? { node: 'OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN', powershell: 'WorkspaceToken parameter, environment, or configured Windows store' }
@@ -1826,7 +1943,8 @@ async function runApiInvocation(client, invocation, emit) {
             }
         }
         if (invocation.markupFile) receipt.markup = await addImageMarkup(client, invocation.markupFile, params, signal);
-        [checkpoint, eventOutput] = await preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings);
+        let targets;
+        [checkpoint, eventOutput, targets] = await preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings);
         if (operation.kind === 'transfer') {
             const data = await transferUpload(client, inputHandle, inputFile, params, options, async (name, makeRequest) => {
                 stage = name;
@@ -1850,7 +1968,7 @@ async function runApiInvocation(client, invocation, emit) {
                     if (phase === 'live_connection_attempted') { dispatch = 'attempted'; return; }
                     if (phase === 'live_closed') return recordResult(phase, extra);
                     await record(phase, extra);
-                });
+                }, targets.get(outputFile));
             finalResult = { receipt, data };
             if (!data.sessionClosed) {
                 receipt.outcomeUnconfirmed = true;
@@ -1865,7 +1983,7 @@ async function runApiInvocation(client, invocation, emit) {
                 phase === 'downloaded' ? record(phase, fields) : recordResult(phase, fields), state => {
                 stage = 'batch-wait';
                 dispatch = state;
-            }, warnings);
+            }, warnings, targets);
             await recordResult('batch_wait_ended', { outcome: result.outcome, artifactVerification: result.artifactVerification?.state });
             finalResult = { receipt, data: result };
             if (result.outcome !== 'completed') process.exitCode = 1;
@@ -1888,7 +2006,9 @@ async function runApiInvocation(client, invocation, emit) {
         if ([download, render].includes(operation.kind)) {
             stage = 'download';
             const speech = action === 'audio.speech.create' ? speechOutput(response, params) : undefined;
-            const saved = await saveDownload(response, outputFile, signal, speech);
+            const saved = await saveDownload(response, outputFile, signal, {
+                speech, recording: action === 'live.sessions.downloadrecording', target: targets.get(outputFile),
+            });
             if (saved.media?.format === 'opus') {
                 receipt.mediaCompletion = saved.media.completion;
                 if (saved.media.completion !== 'ogg-eos-verified') process.exitCode = 1;
@@ -1943,6 +2063,9 @@ async function runApiInvocation(client, invocation, emit) {
                         { filename: path.basename(inputFile), purpose: params.purpose });
                     Object.assign(receipt, safeState(result));
                 }
+            }
+            if (result?.object === 'response' || action === 'responses.compact') {
+                recordResponseUsage(receipt, result, action === 'responses.compact');
             }
             if (responseStream) recordCacheDiagnostics(receipt, result, params.prompt_cache_options?.comparison_response_id);
             if (['sessions.create', 'sessions.update', 'sessions.retrieve'].includes(action)) {
@@ -2013,7 +2136,7 @@ async function runApiInvocation(client, invocation, emit) {
             if (action === 'containers.files.create') receipt.containerFileId = identifier(result?.id);
             stage = 'output';
             if (imageActions.has(action) && outputFile) {
-                const image = await saveImage(result, params.output_format, outputFile, signal, client.SaxesParser);
+                const image = await saveImage(result, params.output_format, outputFile, signal, client.SaxesParser, targets.get(outputFile));
                 receipt.imageOutput.formatVerification = 'verified';
                 await recordResult('image_saved', { bytes: image.bytes, format: image.format, sha256: image.sha256 });
                 finalResult = { receipt, data: { image, usage: result.usage, svg_usage: result.svg_usage } };
@@ -2077,6 +2200,7 @@ async function runApiInvocation(client, invocation, emit) {
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
                     const reason = responseOutputIssue(event.response);
                     if (reason) receipt.responseOutputVerification = { state: 'unverified', reason };
+                    recordResponseUsage(receipt, event.response);
                     recordCacheDiagnostics(receipt, event.response, params.prompt_cache_options?.comparison_response_id);
                     observeDaybreak(receipt, event.response, 'response-terminal-event');
                     const safetyOutcome = responseSafetyOutcome(event.response);
@@ -2098,7 +2222,6 @@ async function runApiInvocation(client, invocation, emit) {
                     await recordResult('terminal_event', state);
                     outcome = event.type;
                     end = 'terminal-event';
-                    if (event.response?.usage) receipt.usage = event.response.usage;
                     if (safeToken(event.response?.model)) receipt.reportedModel = event.response.model;
                     if (safeToken(event.response?.reasoning?.effort)) receipt.reportedEffort = event.response.reasoning.effort;
                     break;
@@ -2189,8 +2312,10 @@ async function runApiInvocation(client, invocation, emit) {
         if (transcript) receipt.streamIntegrity = transcript.snapshot();
         await recordResult('stream_ended', { end, outcome });
         if (receipt.responseOutputVerification?.state === 'unverified') receipt.observedResponseOutcome = outcome;
-        finalResult = { kind: 'result', receipt, end, outcome: receipt.observedResponseOutcome
-            ? 'response-output-unverified' : outcome ?? 'unconfirmed',
+        const usageUnverified = receipt.responseUsageVerification?.state === 'unverified';
+        if (usageUnverified) receipt.observedResponseOutcome = outcome;
+        finalResult = { kind: 'result', receipt, end, outcome: receipt.responseOutputVerification?.state === 'unverified'
+            ? 'response-output-unverified' : usageUnverified ? 'response-usage-unverified' : outcome ?? 'unconfirmed',
             lastTerminalTurn, eventFile: eventFile || undefined,
             ...(eventOutput ? { observedEventsSaved: !eventOutputFailed } : {}) };
         if (eventOutputFailed || receipt.responseOutputVerification?.state === 'unverified' ||
@@ -2242,7 +2367,7 @@ async function runApiInvocation(client, invocation, emit) {
             ...(streaming && dispatch !== 'not-attempted'
                 ? { [responseStream ? 'responseOutcome' : 'turnOutcome']: 'unconfirmed' } : {}), ...details };
         const localCode = safeToken(error.code);
-        if (localCode === 'daybreak_correlation_mismatch') failure.localCode = localCode;
+        if (localCode === 'daybreak_correlation_mismatch' || localCode?.startsWith('ARTIFACT_')) failure.localCode = localCode;
         else if (stage === 'prepare' || (stage === 'stream' && error.message === 'Event session identity changed.')) {
             failure.localCode = localCode ?? 'local_check_failed';
         }

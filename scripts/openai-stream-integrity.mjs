@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import { parseApiJson } from './openai-json.mjs';
 
 const historySize = 256;
 
@@ -92,10 +93,24 @@ export function responseOutputIssue(response) {
     if (!Array.isArray(response.output)) return 'output-array';
     const typed = item => item !== null && typeof item === 'object' && !Array.isArray(item) &&
         typeof item.type === 'string' && item.type.trim().length > 0;
+    const callIds = new Set();
     for (const item of response.output) {
         if (!typed(item)) return 'output-item';
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (part.type === 'output_text' && typeof part.text !== 'string') ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
+        if (item.type === 'function_call') {
+            if (typeof item.call_id !== 'string' || !item.call_id.trim() ||
+                typeof item.name !== 'string' || !item.name.trim() ||
+                typeof item.arguments !== 'string') return 'output-function-call-fields';
+            if (callIds.has(item.call_id)) return 'output-duplicate-call-id';
+            callIds.add(item.call_id);
+            // In-progress output can contain unfinished argument text.
+            if (response.status !== 'completed' && item.status !== 'completed') continue;
+            try {
+                const args = parseApiJson(item.arguments, { preserveNumbers: true });
+                if (!args || typeof args !== 'object' || Array.isArray(args)) return 'output-function-call-arguments';
+            } catch { return 'output-function-call-arguments'; }
+        }
     }
 }

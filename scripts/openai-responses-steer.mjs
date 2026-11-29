@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { connectWebSocket } from './openai-responses-pilot.mjs';
+import { responseUsageIssue } from './openai-response-usage.mjs';
 import { responseOutputIssue } from './openai-stream-integrity.mjs';
 
 const control = Symbol('local-steer-input');
@@ -126,6 +127,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
             original = responseResult;
             receipt.originalStatus = original.status;
             receipt.originalOutputIssue = responseOutputIssue(original);
+            receipt.originalUsageIssue = responseUsageIssue(original.usage);
             await record('original_terminal');
         };
         if (response.conversation != null || (response.context_management != null &&
@@ -268,6 +270,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                     continuation = responseResult;
                     receipt.continuationStatus = continuation.status;
                     receipt.continuationOutputIssue = responseOutputIssue(continuation);
+                    receipt.continuationUsageIssue = responseUsageIssue(continuation.usage);
                     await record('continuation_terminal');
                     result = { outcome: receipt.continuationOutputIssue ? 'continuation-output-unverified' :
                         receipt.originalOutputIssue ? 'original-output-unverified' :
@@ -299,7 +302,8 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
         try { await checkpoint?.close(); }
         catch { warnings.push({ phase: 'close', code: 'checkpoint_close_failed' }); }
     }
-    if (result?.outcome !== 'continuation-completed' || receipt.originalOutputIssue) process.exitCode = 1;
+    if (result?.outcome !== 'continuation-completed' || receipt.originalOutputIssue ||
+        receipt.originalUsageIssue || receipt.continuationUsageIssue) process.exitCode = 1;
     await emit({ kind: 'result', ...result, receipt, original, continuation,
         ...(warnings.length ? { localWarnings: warnings } : {}) });
 }

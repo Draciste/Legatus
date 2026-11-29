@@ -5,13 +5,13 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { publishFile } from '../publish-openai-file.mjs';
+import { pinPublicationTarget, publishFile } from '../publish-openai-file.mjs';
 
 const content = Buffer.from('test artifact – žluťoučký kůň\n');
 const expected = { expectedBytes: content.length, expectedSha256: createHash('sha256').update(content).digest('hex') };
 
 async function fixture(t) {
-    const root = await fs.mkdtemp(join(tmpdir(), 'legatus-publication-'));
+    const root = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'legatus-publication-'));
     const temporary = join(root, '.legatus-part-fixture');
     const destination = join(root, 'artifact');
     const replacement = join(root, 'another-artifact');
@@ -176,4 +176,20 @@ test('fallback never cleans a different identity observed at the output name', a
         return true;
     });
     assert.equal(await fs.readFile(destination, 'utf8'), 'another process result');
+});
+
+test('publication refuses to commit when the admitted directory identity cannot be confirmed', async t => {
+    const { temporary, destination } = await fixture(t);
+    const target = await pinPublicationTarget(destination);
+    const actualStat = fs.lstat;
+    const commit = t.mock.method(fs, 'link');
+    t.mock.method(fs, 'lstat', async (name, ...options) => {
+        const stat = await actualStat(name, ...options);
+        if (name === target.parent) stat.ino += 1n;
+        return stat;
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(publishFile(temporary, destination, { ...expected, target }), { code: 'ARTIFACT_DIRECTORY_UNVERIFIED' });
+    assert.equal(commit.mock.callCount(), 0);
+    await assert.rejects(fs.lstat(destination), { code: 'ENOENT' });
 });

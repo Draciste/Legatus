@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { parseApiJson } from './openai-json.mjs';
-import { discover, LocalTextError, localText } from './openai-workbench.mjs';
+import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, localText } from './openai-workbench.mjs';
 
 const exec = promisify(execFile);
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -42,7 +42,7 @@ function emit(message) {
 async function serve(checkpoints, results, powerShell) {
     const tools = [{
         name: 'find_action', description: 'Find a few local API operations by task intent.',
-        inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 12 } },
+        inputSchema: { type: 'object', properties: { query: discoveryQuerySchema, limit: { type: 'integer', minimum: 1, maximum: 12 } },
             required: ['query'], additionalProperties: false },
         annotations: { readOnlyHint: true, openWorldHint: false },
     }];
@@ -63,9 +63,9 @@ async function serve(checkpoints, results, powerShell) {
         switch (name) {
             case 'find_action': {
                 if (Object.keys(args).some(key => !['query', 'limit'].includes(key))) throw new ToolInputError('Use query and optional limit.');
-                if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 512 ||
+                if (!validDiscoveryQuery(args.query) ||
                     (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 12))) {
-                    throw new ToolInputError('Supply a nonempty query of at most 512 characters and optional integer limit from 1 to 12.');
+                    throw new ToolInputError('Supply a nonempty query of at most 512 Unicode code points and optional integer limit from 1 to 12.');
                 }
                 return discover(args.query, args.limit);
             }
