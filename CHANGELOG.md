@@ -1,0 +1,32 @@
+# Legatus changelog
+
+The [first GitHub source import](https://github.com/Draciste/Legatus/commit/7ca67c1df9d02b63a71c7c64b1eabce37c3afa1a)
+was committed on 24 November 2026. That snapshot did not declare a Legatus
+product version. Its `1.0.0` referred to the private SDK transport package.
+The first numbered product release was [v0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0)
+on 29 November 2026. The documented checkpoints below cover development
+before that tag.
+
+## Tagged releases
+
+| Version | Published (UTC) | Main changes |
+| --- | --- | --- |
+| [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
+| [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
+| [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Development before 0.1.0
+
+Dates identify documented milestones. These snapshots did not declare product
+version numbers.
+
+| Date | Milestone | Main changes |
+| --- | --- | --- |
+| 2026-11-19–20 | Local OpenAI API helper | Buffered OpenAI API calls, optional CLI access, and local receipts for inspecting a result after interruption. |
+| 2026-11-22 | Local Legatus hardening | Bind each delegation attempt to its input and project. Keep evidence of uncertain delivery and conflicting observations, and validate destinations and returned identities. |
+| 2026-11-23 | Local portability work | Qualify the Node SDK route on Windows, Linux and macOS, with PowerShell dispatch and recovery checks. |
+| 2026-11-24 | [Initial source import](https://github.com/Draciste/Legatus/commit/7ca67c1df9d02b63a71c7c64b1eabce37c3afa1a) | Import the skill, locked OpenAI SDK, Node and PowerShell launchers, recovery tools, and portability tests. |
+| 2026-11-24 | [Live audio limits](https://github.com/Draciste/Legatus/commit/f6252d4) and [MCP setup](https://github.com/Draciste/Legatus/commit/749cbf9) | Bound audio buffering and event intake. Include the read-only MCP route in standard Codex setup and explain the role of the companion tools. |
+| 2026-11-25 | [Workflow guides and setup](https://github.com/Draciste/Legatus/compare/749cbf9...913e39b) | Document completed workflows, voice and billing observations, Daybreak access, and Responses as a remote workspace. Publish MIT terms and remove Promptfoo from integration guidance. |
+| 2026-11-28 | [Compatibility and usage guidance](https://github.com/Draciste/Legatus/compare/913e39b...0e5b8f7) | Record verified Claude compatibility. Clarify independent lab use and the optional sandbox internet recommendation. |
+| 2026-11-29 | [Result validation and recovery](https://github.com/Draciste/Legatus/compare/5092f53...6c556da) | Verify API result contracts and effects. Preserve response evidence through recovery, distinguish remote work from remote mutations, and identify the loaded catalogue. |

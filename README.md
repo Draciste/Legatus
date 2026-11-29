@@ -14,7 +14,8 @@ an OpenAI project API key. This has been verified with Anthropic’s Claude. �
 
 **Current release** — See the [version in this checkout](scripts/RELEASE.json),
 the [latest tagged release](https://github.com/Draciste/Legatus/releases/latest),
-and the [version history](https://github.com/Draciste/Legatus/releases).
+the [GitHub Releases](https://github.com/Draciste/Legatus/releases), and the
+[full version history and changelog](CHANGELOG.md).
 The documentation is still in progress.
 
 **OpenAI setup** — In the OpenAI dashboard, select the API organization that
