@@ -232,8 +232,12 @@ Omit both directory arguments for action discovery alone. To verify the full
 registration, check `codex mcp list` and start a new Codex session to load the
 server. After an update, finish or reconcile work on the old connection and
 reconnect using the same registration. Compare `catalogueRevision` from a
-`find_action` call with `node scripts/openai-agents.mjs catalog` in the installed
-copy. The MCP handshake includes the same fingerprint in `serverInfo.version`.
+`find_action` call with the local catalogue. In a checkout with the SDK
+installed, run `node scripts/openai-agents.mjs catalog`. For an installation
+using the versioned PowerShell runtime, run
+`pwsh -NoProfile -File scripts/openai-agents.ps1 catalog` from the installed
+skill directory. The MCP handshake includes the same fingerprint in
+`serverInfo.version`.
 The fingerprint identifies the SDK action catalogue, and checking it stays
 offline. An older server may omit it. Save checkpoints and results you want
 the MCP tools to read in the corresponding directory.
