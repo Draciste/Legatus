@@ -615,7 +615,12 @@ test('catalogue and installed protocol separate provider work, mutations, and ne
     assert.match(expectedRelease.version, /^\d+\.\d+\.\d+$/);
     assert.equal(published.version, expectedRelease.version);
     assert.equal(published.catalogueRevision, digest);
-    assert.equal(initialized.serverInfo.version, expectedRelease.version + '+catalog.' + digest);
+    assert.equal(initialized.serverInfo.version, expectedRelease.version);
+    const bundle = JSON.parse(readFileSync(new URL('../agents-sdk/package.json', import.meta.url), 'utf8'));
+    const lock = JSON.parse(readFileSync(new URL('../agents-sdk/package-lock.json', import.meta.url), 'utf8'));
+    assert.equal(bundle.version, expectedRelease.version);
+    assert.equal(lock.version, expectedRelease.version);
+    assert.equal(lock.packages[''].version, expectedRelease.version);
     for (const [i, [action, startsRemoteWork, startsJob, mutatesRemoteState]] of cases.entries()) {
         const result = JSON.parse(replies[i].content[0].text);
         assert.equal(result.version, expectedRelease.version);

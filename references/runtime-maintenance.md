@@ -10,10 +10,12 @@ launcher or a second dependency stack.
 ## Identify the installed release
 
 [`scripts/RELEASE.json`](../scripts/RELEASE.json) carries the Legatus release
-version. The version command, local catalogue and MCP use this number.
-Tag the matching source as `v<VERSION>` on GitHub. The OpenAI SDK revision
-appears separately as `sdk` in readiness and qualification output. The private
-npm manifest under `scripts/agents-sdk` describes the dependency bundle.
+version. Use the same number in the private runtime bundle manifest and the
+bundle's own lockfile metadata. The version command, local catalogue and
+MCP use the release number. GitHub tags use `v<VERSION>`. The Portability
+workflow checks tag and manifest agreement and exercises the local entry points.
+Dependency versions follow their own upstream releases. Readiness and
+qualification output list the OpenAI SDK version separately as `sdk`.
 
 ## Update the SDK and its dependencies
 

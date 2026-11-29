@@ -236,12 +236,11 @@ reconnect using the same registration. Compare `catalogueRevision` from a
 installed, run `node scripts/openai-agents.mjs catalog`. For an installation
 using the versioned PowerShell runtime, run
 `pwsh -NoProfile -File scripts/openai-agents.ps1 catalog` from the installed
-skill directory. The MCP handshake uses the Legatus release version with a
-`+catalog.<fingerprint>` suffix in `serverInfo.version`. The release version
-matches the GitHub tag without its `v` prefix. The fingerprint identifies the
-SDK action catalogue, and checking it stays offline. Compare the `version`
-and `catalogueRevision` fields in `find_action` when a host hides the
-handshake. An older server may omit these fields. Save checkpoints and results you want
+skill directory. The MCP handshake reports the Legatus release in
+`serverInfo.version`, matching the GitHub tag without the `v` prefix.
+`find_action` reports the same version and a separate `catalogueRevision`
+fingerprint for the SDK action catalogue. These checks stay offline.
+An older server may omit the discovery fields. Save checkpoints and results you want
 the MCP tools to read in the corresponding directory.
 
 It offers `find_action`, `list_jobs` when a checkpoint directory is configured,

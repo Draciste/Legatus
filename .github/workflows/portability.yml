@@ -26,6 +26,20 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.0.0'
+      - name: Check release version
+        shell: pwsh
+        env:
+          LEGATUS_REF_TYPE: ${{ github.ref_type }}
+          LEGATUS_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $release = Get-Content scripts/RELEASE.json -Raw | ConvertFrom-Json
+          $cli = ./scripts/openai-agents.ps1 version | ConvertFrom-Json
+          if ($release.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $cli.version -cne $release.version) {
+            throw 'PowerShell version differs from the Legatus release.'
+          }
+          if ($env:LEGATUS_REF_TYPE -eq 'tag' -and $env:LEGATUS_REF_NAME -cne ('v' + $release.version)) {
+            throw 'Git tag differs from the Legatus release version.'
+          }
       - name: Install and qualify the pinned Node runtime
         shell: pwsh
         env:
