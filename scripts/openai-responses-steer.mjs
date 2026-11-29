@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { connectWebSocket } from './openai-responses-pilot.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
-import { responseOutputIssue } from './openai-stream-integrity.mjs';
+import { hasInvalidCompactionInput, responseOutputIssue } from './openai-stream-integrity.mjs';
 
 const control = Symbol('local-steer-input');
 const endpoint = 'https://api.openai.com/v1';
@@ -108,6 +108,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
         }
         if (!object(response) || !token(response.model) ||
             !(typeof response.input === 'string' || (Array.isArray(response.input) && response.input.every(object))) ||
+            hasInvalidCompactionInput(response.input) ||
             (response.store != null && typeof response.store !== 'boolean') ||
             (Object.hasOwn(response, 'stream_id') && !nonempty(response.stream_id)) ||
             steeringUnsupportedFields.some(key => Object.hasOwn(response, key)) ||

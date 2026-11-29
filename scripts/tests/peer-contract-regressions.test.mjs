@@ -66,6 +66,88 @@ test('scoped pages reject wrong or absent owners throughout the page and preserv
     }
 });
 
+test('exact list selectors distinguish matches, conflicts, and missing observations', async () => {
+    let page, query;
+    const client = await buildClient(apiKey, runtime, async input => {
+        query = new URL(typeof input === 'string' ? input : input.url).searchParams;
+        return Response.json(page);
+    });
+    for (const [action, id, request, queryField, expected, row, wrong, absent] of [
+        ['files.list', undefined, { purpose: 'user_data' }, 'purpose', 'user_data',
+            { id: 'file_fixture', object: 'file', purpose: 'user_data' }, { purpose: 'batch' }, { purpose: undefined }],
+        ['vectorstores.files.list', 'vs_fixture', { filter: 'completed' }, 'filter', 'completed',
+            { id: 'file_fixture', object: 'vector_store.file', vector_store_id: 'vs_fixture', status: 'completed' },
+            { status: 'in_progress' }, { status: undefined }],
+        ['sessions.list', undefined, { metadata: { job_ref: 'job-a', scope: 'audit' }, agent_id: 'agent_a' },
+            'metadata[job_ref]', 'job-a',
+            { id: 'sess_fixture', object: 'agent.session', metadata: { job_ref: 'job-a', scope: 'audit' }, agent: { id: 'agent_a' } },
+            { metadata: { job_ref: 'job-a', scope: 'other' } }, { metadata: undefined }],
+        ['sessions.list', undefined, { agent_id: 'agent_b' }, 'agent_id', 'agent_b',
+            { id: 'sess_fixture', object: 'agent.session', agent: { id: 'agent_b' } },
+            { agent: { id: 'agent_a' } }, { agent: undefined }],
+    ]) {
+        for (const [data, state] of [[[row], 'verified'], [[], 'verified'],
+            [[{ ...row, ...wrong }], 'mismatch'], [[{ ...row, ...absent }], 'unverified']]) {
+            page = { object: 'list', data, has_more: false };
+            const { exit, last } = await invoke(client, { action, id, request });
+            assert.equal(query.get(queryField), expected, action);
+            assert.equal(exit, state === 'verified' ? 0 : 1, action);
+            assert.equal(last.receipt.listFilterVerification.state, state, action);
+            if (state !== 'mismatch') assert.deepEqual(last.data, JSON.parse(JSON.stringify(page)));
+        }
+    }
+});
+
+test('same-resource acknowledgements distinguish confirmed, pending, and unconfirmed effects', async () => {
+    let body, method;
+    const client = await buildClient(apiKey, runtime, async (input, init) => {
+        method = init?.method ?? input.method;
+        return Response.json(body);
+    });
+    for (const [action, object, id, statuses] of [
+        ['automations.pause', 'agent.automation', 'auto_fixture', { paused: 'confirmed', active: 'unconfirmed' }],
+        ['automations.resume', 'agent.automation', 'auto_fixture', { active: 'confirmed', paused: 'unconfirmed' }],
+        ['responses.cancel', 'response', 'resp_fixture',
+            { cancelled: 'confirmed', completed: 'ended-without-confirmed-effect', in_progress: 'unconfirmed' }],
+        ['batches.cancel', 'batch', 'batch_fixture',
+            { cancelled: 'confirmed', cancelling: 'pending', in_progress: 'unconfirmed', completed: 'ended-without-confirmed-effect' }],
+    ]) {
+        for (const [status, effect] of Object.entries(statuses)) {
+            body = { id, object, status, ...(object === 'response' ? { output: [] } : {}) };
+            const { exit, last } = await invoke(client, { action, id });
+            assert.equal(method, 'POST', action);
+            assert.equal(last.receipt.resourceId, id, action);
+            assert.equal(last.receipt.resourceStatus, status, action);
+            assert.equal(last.receipt.actionEffect.state, effect, action);
+            assert.equal(exit, ['confirmed', 'pending'].includes(effect) ? 0 : 1, action);
+            assert.deepEqual(last.data, body);
+        }
+    }
+});
+
+test('Admin grouped usage checks reported filters and cache subtotals while allowing aggregation', async () => {
+    let row;
+    const client = await buildClient(null, runtime, async () => Response.json({ object: 'page', has_more: false,
+        data: [{ object: 'bucket', start_time: 1, end_time: 2, results: [row] }] }), 'fixture-admin-credential');
+    const request = { start_time: 1, group_by: ['model', 'batch'], models: ['fixture'], batch: false,
+        project_ids: ['proj_fixture'], user_ids: ['user_fixture'], api_key_ids: ['key_fixture'] };
+    const good = { object: 'organization.usage.completions.result', input_tokens: 10, output_tokens: 2, num_model_requests: 1,
+        model: 'fixture', batch: false, project_id: 'proj_fixture', user_id: 'user_fixture', api_key_id: 'key_fixture',
+        input_cache_write_tokens: 6, input_cache_write_30m_tokens: 4, input_cache_write_12h_tokens: 2 };
+    for (const [patch, reason] of [
+        [{}, undefined], [{ batch: null, model: null, input_cache_write_30m_tokens: null }, undefined],
+        [{ input_cache_write_30m_tokens: 2 }, undefined],
+        [{ model: 'other' }, 'model-filter'], [{ batch: true }, 'batch-filter'],
+        [{ user_id: 'other' }, 'user_id-filter'], [{ api_key_id: 'other' }, 'api_key_id-filter'],
+        [{ input_cache_write_tokens: 5 }, 'cache-write-subtotal'],
+    ]) {
+        row = { ...good, ...patch };
+        const { exit, last } = await invoke(client, { action: 'admin.usage.completions', request });
+        assert.equal(exit, reason ? 1 : 0, JSON.stringify(patch));
+        assert.equal(last.receipt.adminMetricVerification?.reason, reason);
+    }
+});
+
 test('opaque pagination validates environment paths and stops repeated cursors', async () => {
     const directory = '/workspace/výstupy', id = 'env_known';
     const file = { object: 'agent.environment.file', environment_id: id, path: directory + '/část/prázdný', size_bytes: 0 };
@@ -237,6 +319,11 @@ test('discovery selects explicit content, scoped traces and Unicode Multi-agent 
         assert.equal(first?.action, action, query);
         assert.equal(Boolean(first.outputFile), Boolean(needsOutput), query);
     }
+    for (const query of ['delete the session but leave the artifacts', 'delete the session while retaining artifacts',
+        'delete session and save the artifacts', 'smaž relaci, artefakty nech']) {
+        assert.deepEqual(discover(query).matches, [], query);
+    }
+    assert.equal(discover('delete the session').matches[0]?.action, 'sessions.delete');
     assert.deepEqual(discover('list remote jobs').matches, []);
     assert.deepEqual(discover('list API jobs').matches, []);
     assert.deepEqual(discover('list Jobs').matches, []);

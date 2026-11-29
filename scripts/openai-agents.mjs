@@ -18,7 +18,7 @@ import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } fr
 import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
-import { responseOutputIssue, trackResponseStream } from './openai-stream-integrity.mjs';
+import { hasInvalidCompactionInput, responseOutputIssue, trackResponseStream } from './openai-stream-integrity.mjs';
 import { compareJsonArguments, parseApiJson } from './openai-json.mjs';
 import { verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
@@ -373,6 +373,10 @@ function parseInvocation(invocation) {
     if (action === 'environments.files.list' && params.path != null &&
         (typeof params.path !== 'string' || !params.path.startsWith('/') || params.path.includes('\0'))) {
         throw Error('Expected an absolute workspace directory for the file listing.');
+    }
+    if ((responseCreates.has(action) || ['responses.compact', 'responses.inputtokens'].includes(action)) &&
+        hasInvalidCompactionInput(params.input)) {
+        throw Error('A compaction input item requires nonempty encrypted_content.');
     }
     if (stableInstructions) {
         if ((!responseCreates.has(action) && action !== 'responses.inputtokens') ||
@@ -1121,22 +1125,39 @@ const exactCount = value => Number.isSafeInteger(value) && value >= 0;
 const finiteJsonNumber = value => Number.isFinite(value) ||
     (JSON.isRawJSON(value) && Number.isFinite(Number(value.rawJSON)));
 
-function validAdminMetric(action, row, params) {
-    if (!plainObject(row) || (row.project_id != null &&
-        (!identifier(row.project_id) || (params.project_ids?.length && !params.project_ids.includes(row.project_id))))) return false;
+function matchesReportedFilter(actual, selection) {
+    return actual == null || !Array.isArray(selection) || !selection.length || selection.includes(actual);
+}
+
+function adminMetricIssue(action, row, params) {
+    if (!plainObject(row)) return 'metric-shape';
+    if (row.project_id != null && (!identifier(row.project_id) ||
+        !matchesReportedFilter(row.project_id, params.project_ids))) return 'project-filter';
     if (action === 'admin.usage.costs') {
         const amount = row.amount;
-        return row.object === 'organization.costs.result' &&
+        if (!matchesReportedFilter(row.line_item, params.line_items)) return 'line-item-filter';
+        if (!(row.object === 'organization.costs.result' &&
             (amount === undefined || (plainObject(amount) &&
                 (amount.value === undefined || finiteJsonNumber(amount.value)) &&
                 (amount.currency === undefined || typeof amount.currency === 'string' && /^[a-z]{3}$/.test(amount.currency)))) &&
             (row.quantity == null || finiteJsonNumber(row.quantity)) &&
-            (row.quantity_unit == null || safeToken(row.quantity_unit));
+            (row.quantity_unit == null || safeToken(row.quantity_unit)))) return 'cost-metric';
+        return;
     }
-    return row.object === 'organization.usage.completions.result' &&
-        ['input_tokens', 'output_tokens', 'num_model_requests'].every(field => exactCount(row[field])) &&
-        Object.entries(row).every(([field, value]) => !/^(?:input|output|scale_tier)_.*_tokens$/.test(field) ||
-            value == null || exactCount(value));
+    for (const [field, selection] of [['model', params.models], ['user_id', params.user_ids], ['api_key_id', params.api_key_ids]]) {
+        if (!matchesReportedFilter(row[field], selection)) return field + '-filter';
+    }
+    if (row.batch != null && (typeof row.batch !== 'boolean' ||
+        (typeof params.batch === 'boolean' && row.batch !== params.batch))) return 'batch-filter';
+    const cacheWrites = row.input_cache_write_tokens;
+    // Reported retention buckets are disjoint subsets. Older rows may omit a subset.
+    const shortWrites = row.input_cache_write_30m_tokens ?? 0;
+    const longWrites = row.input_cache_write_12h_tokens ?? 0;
+    if (row.object !== 'organization.usage.completions.result' ||
+        ['input_tokens', 'output_tokens', 'num_model_requests'].some(field => !exactCount(row[field])) ||
+        Object.entries(row).some(([field, value]) => /^(?:input|output|scale_tier)_.*_tokens$/.test(field) &&
+            value != null && !exactCount(value))) return 'usage-metric';
+    if (cacheWrites != null && shortWrites > cacheWrites - longWrites) return 'cache-write-subtotal';
 }
 
 // Return undefined when the provider did not expose enough evidence to check a filter.
@@ -1170,6 +1191,43 @@ function matchesVectorFilter(filter, attributes, depth = 0) {
     }
 }
 
+function verifyListSelection(receipt, items, selectors) {
+    const requested = Object.keys(selectors);
+    if (!requested.length) return;
+    let observedAll = true;
+    for (const item of items) {
+        for (const field of requested) {
+            const [actual, expected] = selectors[field](item);
+            if (actual == null) {
+                observedAll = false;
+            } else if (actual !== expected) {
+                receipt.listFilterVerification = { state: 'mismatch', field };
+                throw Error('API page contains a result that conflicts with a requested filter.');
+            }
+        }
+    }
+    receipt.listFilterVerification = observedAll ? { state: 'verified' }
+        : { state: 'unverified', reason: 'filter-evidence-unavailable' };
+    if (!observedAll) process.exitCode = 1;
+}
+
+function recordActionEffect(action, result, receipt) {
+    const { status } = result ?? {};
+    let state;
+    if (action === 'automations.pause' || action === 'automations.resume') {
+        const expected = action === 'automations.pause' ? 'paused' : 'active';
+        state = status === expected ? 'confirmed' : 'unconfirmed';
+    } else if (action === 'responses.cancel' || action === 'batches.cancel') {
+        if (status === 'cancelled') state = 'confirmed';
+        else if (action === 'batches.cancel' && status === 'cancelling') state = 'pending';
+        else if (['completed', 'failed', 'expired', 'incomplete'].includes(status)) state = 'ended-without-confirmed-effect';
+        else state = 'unconfirmed';
+    }
+    if (!state) return;
+    receipt.actionEffect = { state };
+    if (!['confirmed', 'pending'].includes(state)) process.exitCode = 1;
+}
+
 function verifyResult(action, id, params, result, operation, receipt) {
     if (result === null) return; // The caller permits this only for the declared HTTP acknowledgement.
     if (adminActions.has(action)) {
@@ -1178,8 +1236,12 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 !Number.isSafeInteger(bucket.end_time) || bucket.end_time <= bucket.start_time || !Array.isArray(bucket.results))) {
             throw Error('Expected an Admin API usage or costs page with dated buckets.');
         }
-        if (result.data.some(bucket => bucket.results.some(row => !validAdminMetric(action, row, params)))) {
-            throw Error('Admin API page contains a metric inconsistent with the requested resource or project.');
+        for (const bucket of result.data) for (const row of bucket.results) {
+            const reason = adminMetricIssue(action, row, params);
+            if (reason) {
+                receipt.adminMetricVerification = { state: 'mismatch', reason };
+                throw Error('Admin API page contains a metric inconsistent with its request or reported totals.');
+            }
         }
         return tokenPagination(result.has_more, result.next_page, params.page);
     }
@@ -1290,6 +1352,21 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 ((identifiedPages.has(action) || item.id != null) && !identifier(item.id)) ||
                 (identifiedPages.has(action) && item.object !== expectedObject) ||
                 (turnScoped && item.turn_id !== id))) throw Error('Expected items in the requested list scope.');
+            const selectors = Object.create(null);
+            if (action === 'files.list' && typeof params.purpose === 'string') {
+                selectors.purpose = item => [item.purpose, params.purpose];
+            }
+            if (action === 'sessions.list') {
+                if (typeof params.agent_id === 'string') selectors.agent_id = item => [item.agent?.id, params.agent_id];
+                if (plainObject(params.metadata)) {
+                    for (const [key, value] of Object.entries(params.metadata)) {
+                        if (typeof value !== 'string') continue;
+                        selectors['metadata.' + key] = item =>
+                            [plainObject(item.metadata) && Object.hasOwn(item.metadata, key) ? item.metadata[key] : undefined, value];
+                    }
+                }
+            }
+            verifyListSelection(receipt, result.data, selectors);
             return verifyAnchors(result, params);
         }
         const scope = Object.hasOwn(listOwners, action) && listOwners[action];
@@ -1305,6 +1382,9 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 throw Error('API page contains a resource outside the requested result scope.');
             }
             if (result.object !== undefined && result.object !== 'list') throw Error('Expected a list envelope for this API page.');
+            if (action === 'vectorstores.files.list' && typeof params.filter === 'string') {
+                verifyListSelection(receipt, result.data, { status: item => [item.status, params.filter] });
+            }
             return verifyAnchors(result, params);
         }
         // The server can return a valid page with has_more=true and no next cursor.
@@ -1321,6 +1401,10 @@ function verifyResult(action, id, params, result, operation, receipt) {
             !Array.isArray(result.output) || result.output.some(item => !plainObject(item) || typeof item.type !== 'string')) {
             throw Error('Expected a compacted Response and its output items.');
         }
+        const compactionIndex = result.output.findIndex(item => item.type === 'compaction');
+        const reason = compactionIndex < 0 || compactionIndex !== result.output.length - 1
+            ? 'output-compaction-sequence' : responseOutputIssue({ status: 'completed', output: result.output });
+        recordResponseOutputVerification(receipt, reason);
         return;
     }
     if (action === 'audio.transcriptions.create') {
@@ -1489,6 +1573,16 @@ function emitPreflight(action, error, emit) {
     return emit({ kind: 'error', stage: 'preflight', dispatch: 'not-attempted', outcomeUnconfirmed: false,
         ...(safeToken(action) ? { receipt: { action } } : {}),
         localCode: safeToken(error.code) ?? 'local_check_failed', message: error.message });
+}
+
+function recordResponseOutputVerification(receipt, reason) {
+    receipt.responseOutputVerification = reason ? { state: 'unverified', reason } : { state: 'verified' };
+    if (reason) process.exitCode = 1;
+}
+
+function recordResponseOutput(receipt, response) {
+    const reason = responseOutputIssue(response);
+    if (reason || response.status === 'completed') recordResponseOutputVerification(receipt, reason);
 }
 
 function recordResponseUsage(receipt, response, required = false) {
@@ -1750,6 +1844,15 @@ export function operationCatalog() {
     for (const action of ['responses.create', 'responses.multiagent.create']) {
         catalog[action].cacheDiagnostics = { request: 'prompt_cache_options.comparison_response_id', receipt: 'promptCache' };
     }
+    for (const action of responseRetrieves) {
+        catalog[action].streamContinuation = { request: 'starting_after', requires: { stream: true } };
+    }
+    for (const action of ['automations.pause', 'automations.resume', 'responses.cancel', 'batches.cancel']) {
+        catalog[action].effectReceipt = 'receipt.actionEffect.state';
+    }
+    for (const action of ['files.list', 'sessions.list', 'vectorstores.files.list']) {
+        catalog[action].filterReceipt = 'receipt.listFilterVerification';
+    }
     for (const action of ['responses.multiagent.create', 'responses.multiagent.retrieve']) {
         catalog[action].beta = 'responses_multi_agent=v1';
     }
@@ -1813,7 +1916,7 @@ async function runApiInvocation(client, invocation, emit) {
     const startingAfter = params.starting_after;
     if (responseStream && startingAfter !== undefined && (!responseRetrieves.has(action) || !streaming ||
         !Number.isSafeInteger(startingAfter) || startingAfter < 0)) {
-        return emitPreflight(action, Error('starting_after requires streamed responses.retrieve and a nonnegative sequence number.'), emit);
+        return emitPreflight(action, Error('starting_after requires streamed responses.retrieve or responses.multiagent.retrieve and a nonnegative sequence number.'), emit);
     }
     const transcript = responseStream && streaming ? trackResponseStream(startingAfter) : null;
     const suppliedClientId = invocation.clientRequestId;
@@ -2039,11 +2142,8 @@ async function runApiInvocation(client, invocation, emit) {
             if (trackedCreation) verifyDaybreakSession(daybreak, result);
             if (action !== 'files.create') Object.assign(receipt, safeState(result));
             if (receipt.resourceStatusClassification === 'unknown') process.exitCode = 1;
-            const outputIssue = result?.object === 'response' ? responseOutputIssue(result) : undefined;
-            if (outputIssue) {
-                receipt.responseOutputVerification = { state: 'unverified', reason: outputIssue };
-                process.exitCode = 1;
-            }
+            recordActionEffect(action, result, receipt);
+            if (result?.object === 'response') recordResponseOutput(receipt, result);
             if (['sessions.create', 'sessions.retrieve'].includes(action) || responseStream) {
                 observeDaybreak(receipt, result, 'api-resource');
                 if (receipt.daybreak && action.startsWith('sessions.')) {
@@ -2198,8 +2298,7 @@ async function runApiInvocation(client, invocation, emit) {
                 }
                 if (state.resourceStatus) receipt.resourceStatus = state.resourceStatus;
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
-                    const reason = responseOutputIssue(event.response);
-                    if (reason) receipt.responseOutputVerification = { state: 'unverified', reason };
+                    recordResponseOutput(receipt, event.response);
                     recordResponseUsage(receipt, event.response);
                     recordCacheDiagnostics(receipt, event.response, params.prompt_cache_options?.comparison_response_id);
                     observeDaybreak(receipt, event.response, 'response-terminal-event');

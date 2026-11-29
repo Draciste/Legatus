@@ -31,7 +31,8 @@ reads. Discovery only suggests operations.
 
 `-WithNext` adds read-only follow-up hints to checkpoint inventory. It
 distinguishes recorded pending or terminal Batch states from unknown and
-mixed attempts. Recheck the actual remote state before acting on a hint.
+mixed attempts. When present, recorded output, usage and action-effect
+verdicts inform the hint. Recheck the actual remote state before acting on it.
 A missing response can occur when `store=false` and does not establish
 that a request never ran. Pilot checkpoints contain multiple scoped
 attempts. Open the raw checkpoint to inspect their individual IDs.

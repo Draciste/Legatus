@@ -27,9 +27,9 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $definitions = $ast.FindAll({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in 'Get-LocalResponseOutputIssue', 'Get-LocalResponseUsageIssue', 'Write-LocalApiResult', 'Stop-LocalApiCall'
+            $node.Name -in 'Test-LocalCompactionContent', 'Get-LocalResponseOutputIssue', 'Get-LocalResponseUsageIssue', 'Write-LocalApiResult', 'Stop-LocalApiCall'
     }, $false)
-    Assert-Equal $definitions.Count 4 'Missing result handling functions.'
+    Assert-Equal $definitions.Count 5 'Missing result handling functions.'
     . ([scriptblock]::Create(($definitions | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
     function Write-LocalApiCheckpoint {}
     $Transport = 'Http'
@@ -52,7 +52,13 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $usage = '{"input_tokens":10,"output_tokens":6,"total_tokens":16,"input_tokens_details":{"cached_tokens":5,"cache_write_tokens":5,"cache_write_tokens_details":{"ttl_30m_tokens":2,"ttl_12h_tokens":3}},"output_tokens_details":{"reasoning_tokens":1}}'
     $checked = $known.Replace('[]', "[$arguments]").TrimEnd('}') + ',"usage":' + $usage + '}'
     Assert-Equal (Write-LocalApiResult $checked @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid usage and function call were rejected.'
+    $customCall = '{"type":"custom_tool_call","call_id":"call_custom","name":"fixture","input":""}'
+    $withCustomCall = $checked.Replace($arguments, $customCall)
+    Assert-Equal (Write-LocalApiResult $withCustomCall @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid opaque custom input was rejected.'
     foreach ($case in @(
+        @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace(',"input":""','') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace('"call_id":"call_custom",','') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-compaction-content'; Body = $checked.Replace($arguments, '{"type":"compaction","encrypted_content":42}') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-function-call-fields'; Body = $checked.Replace('"call_id":"call_fixture",','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-function-call-arguments'; Body = $checked.Replace('"arguments":"{}"','"arguments":"[]"') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-duplicate-call-id'; Body = $checked.Replace("[$arguments]", "[$arguments,$arguments]") },
@@ -79,6 +85,27 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal ($null -ne $failure) $true 'Inconsistent Batch result was accepted.'
         Assert-Equal $failure.Data['OpenAiLocalApi'].batchId 'batch_fixture' 'The Batch recovery ID was lost.'
     }
+    $BatchAction = 'Cancel'
+    $BatchTarget = 'batch_fixture'
+    foreach ($status in 'cancelled','cancelling','in_progress','completed') {
+        $body = $good.Replace('validating', $status)
+        $failure = $null
+        $effect = $null
+        try { $effect = (Write-LocalApiResult $body @{} 'application/json' $null).receipt.actionEffect.state }
+        catch {
+            $failure = $_.Exception
+            $effect = $failure.Data['OpenAiLocalApi'].actionEffect.state
+            Assert-Equal $failure.Data['OpenAiLocalApiResult'] $body 'Retain the rejected effect receipt body.'
+        }
+        $expected = @{ cancelled='confirmed'; cancelling='pending'; in_progress='unconfirmed'; completed='ended-without-confirmed-effect' }
+        Assert-Equal $effect $expected[$status] 'Batch Cancel did not classify the effect.'
+        Assert-Equal ($null -eq $failure) ($status -in 'cancelled','cancelling') 'Batch Cancel status returned the wrong exit behavior.'
+    }
+}
+foreach ($operation in 'Responses','InputTokens') {
+    Assert-LocalApiFailure {
+        & $helper -Operation $operation -Json '{"model":"fixture","input":[{"type":"compaction","encrypted_content":null}]}'
+    } 'validation'
 }
 $doctorFields = 'powershell,transportSource,agentsEntry,cli,codexSecurity,wslExecutable,tokenizer'
 if ($IsWindows) {

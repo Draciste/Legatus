@@ -282,8 +282,9 @@ export function discover(query, limit = 5) {
     const negated = words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
-        words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'keep', 'unless',
-            'bez', 'krome', 'mimo', 'ponech', 'ponechat', 'zachovej', 'zachovat'].includes(word));
+        words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
+            'leave', 'leaving', 'retain', 'retaining', 'save', 'saving',
+            'bez', 'krome', 'mimo', 'nech', 'nechat', 'ponech', 'ponechat', 'zachovej', 'zachovat'].includes(word));
     const ambiguous = intents.length > 1 || subjects.length > 1 || negated || constrainedMutation;
     const combined = !ambiguous && !listRequested && (!intents.length || intents[0] === 'read') &&
         contentRequested && metadataRequested && contentActions[subjects[0]];

@@ -62,7 +62,7 @@ if ($Action -eq 'responses.create') {
     }
 }
 $status = if ($mode -in 'fail','billing-terminal') { 'failed' }
-    elseif ($mode -in 'complete','late','publish-blocked') { 'completed' }
+    elseif ($mode -in 'complete','late','publish-blocked','unverified-output') { 'completed' }
     elseif ($Action -eq 'responses.create') { 'queued' } else { 'in_progress' }
 $envelope = @{
     receipt = @{ action = $Action; clientRequestId = $ClientRequestId; headers = @{ 'x-request-id' = 'req_fixture' }; resourceId = $Id;
@@ -72,8 +72,12 @@ $envelope = @{
 }
 if ($status -eq 'failed') { $envelope.data.error = @{ code = 'rate_limit_exceeded' } }
 if ($mode -eq 'billing-terminal') { $envelope.data.error.code = 'credit_balance_exhausted' }
+if ($mode -eq 'unverified-output') {
+    $envelope.receipt.responseOutputVerification = @{ state='unverified'; reason='output-custom-tool-call-fields' }
+    $envelope.receipt.responseUsageVerification = @{ state='verified' }
+}
 $payload = $envelope | ConvertTo-Json -Depth 8 -Compress
-if ($mode -eq 'late') {
+if ($mode -in 'late','unverified-output') {
     $exception = [InvalidOperationException]::new('Fixture late exit')
     $exception.Data['OpenAiLocalApiResult'] = $payload
     throw $exception
@@ -384,6 +388,47 @@ $payload
     Assert-Equals $nativeInventory.localIoSettled $false 'Incomplete cleanup remains distinct from confirmed exit'
     Assert-Equals $nativeInventory.recoveryConflictFields[0] 'batch_id' 'Receipt conflict is carried into inventory'
     Assert-Equals $nativeInventory.next.action $null 'Receipt conflict provides no automatic recovery hint'
+
+    $semanticDirectory = Join-Path $root 'semantic-queue'
+    Set-Content -LiteralPath $fixtureState -Value 'unverified-output'
+    $semanticSubmit = & $delegate Submit -Directory $semanticDirectory -Request $request -WorkId 'semantic-fixture'
+    Set-Content -LiteralPath $fixtureState -Value 'complete'
+    $retained = & $delegate Status -Directory $semanticDirectory -WorkId 'semantic-fixture'
+    $clean = & $delegate Submit -Directory $semanticDirectory -Request $request -WorkId 'later-fixture'
+    Assert-Equals $clean.responseOutputVerification $null 'Legacy envelopes do not imply semantic verification'
+    $semanticArchive = & $delegate Status -Directory $semanticDirectory -WorkId 'semantic-fixture'
+    foreach ($result in $semanticSubmit,$retained,$semanticArchive) {
+        Assert-Equals $result.resultState 'verified' 'The saved file still matches its expected identity'
+        Assert-Equals $result.responseOutputVerification.reason 'output-custom-tool-call-fields' 'Semantic output reason survived'
+        Assert-Equals $result.responseUsageVerification.state 'verified' 'An independent usage check survived'
+        Assert-Equals $result.responseId $semanticSubmit.responseId 'The original Response ID survived'
+    }
+
+    $semanticJournal = Join-Path $conflictDirectory 'semantic.jsonl'
+    @{ action='responses.retrieve'; phase='response_received'; clientRequestId='fixture_semantic'; resourceId='resp_fixture';
+        resourceStatus='completed'; responseOutputVerification=@{state='unverified'; reason='output-custom-tool-call-fields'};
+        responseUsageVerification=@{state='verified'} } |
+        ConvertTo-Json -Compress -Depth 5 | Set-Content -LiteralPath $semanticJournal
+    $bufferedJournal = Join-Path $conflictDirectory 'buffered-semantic.jsonl'
+    @{ version=2; operation='RetrieveResponse'; state='error'; attemptId='fixture_buffered'; responseId='resp_other';
+        responseStatus='completed'; responseUsageIssue='token-total' } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath $bufferedJournal
+    $effectJournal = Join-Path $conflictDirectory 'automation.jsonl'
+    @{ action='automations.pause'; phase='response_received'; clientRequestId='fixture_pause'; requestedId='auto_fixture';
+        resourceId='auto_fixture'; resourceStatus='active'; actionEffect=@{state='unconfirmed'} } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath $effectJournal
+    $checkpointSummaries = & (Join-Path $root 'openai-jobs.ps1') -Directory $conflictDirectory -WithNext | ConvertFrom-Json
+    $summary = $checkpointSummaries | Where-Object checkpoint -EQ $semanticJournal
+    $bufferedSummary = $checkpointSummaries | Where-Object checkpoint -EQ $bufferedJournal
+    Assert-Equals $summary.next.category 'review_response' 'Checkpoint hint distinguishes unverified content'
+    Assert-Equals $summary.responseOutputVerification.reason 'output-custom-tool-call-fields' 'SDK journal reason survived'
+    Assert-Equals $summary.responseUsageVerification.state 'verified' 'SDK journal usage state survived'
+    Assert-Equals $summary.serverStateVerified $false 'Inventory does not claim provider state verification'
+    Assert-Equals $bufferedSummary.responseUsageVerification.reason 'token-total' 'Buffered journal reason survived'
+    $effectSummary = $checkpointSummaries | Where-Object checkpoint -EQ $effectJournal
+    Assert-Equals $effectSummary.next.category 'review_action_effect' 'Checkpoint hint distinguishes unconfirmed effect'
+    Assert-Equals $effectSummary.next.action 'automations.retrieve' 'Unconfirmed effect suggests a read'
+    Assert-Equals $effectSummary.next.id 'auto_fixture' 'Automation follow-up preserves the original ID'
 
     . (Join-Path $scripts 'OpenAiChildEnvironment.ps1')
     $child = [Diagnostics.ProcessStartInfo]::new()

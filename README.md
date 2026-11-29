@@ -151,8 +151,9 @@ Misspelled outer fields fail before dispatch. API parameters stay inside
 serialized JSON body and may coexist only with an absent, null or empty
 `request`. For example, a Workspace idempotency key belongs in the outer
 invocation and uses `-IdempotencyKey` in PowerShell.
-Only a streamed `responses.retrieve` accepts `starting_after` as a continuation
-cursor. A new Responses request establishes its own stream history.
+`responses.retrieve` and `responses.multiagent.retrieve` accept `starting_after`
+when `stream` is true. A new Responses request establishes its own stream
+history. Use the same route that owns the stored response.
 
 The PowerShell launchers, buffered API helper, queue and checkpoint inventory
 are also available. Use PowerShell 7.4+ on macOS/Linux or 7.2+ on Windows.

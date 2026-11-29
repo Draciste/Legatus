@@ -88,6 +88,14 @@ export function trackResponseStream(startingAfter) {
         },
     };
 }
+export function validCompactionItem(item) {
+    return typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0;
+}
+
+export function hasInvalidCompactionInput(input) {
+    return Array.isArray(input) && input.some(item => item?.type === 'compaction' && !validCompactionItem(item));
+}
+
 export function responseOutputIssue(response) {
     if (!response || (response.status !== 'completed' && response.output === undefined)) return;
     if (!Array.isArray(response.output)) return 'output-array';
@@ -99,12 +107,17 @@ export function responseOutputIssue(response) {
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (part.type === 'output_text' && typeof part.text !== 'string') ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
-        if (item.type === 'function_call') {
+        if (item.type === 'compaction' && !validCompactionItem(item)) return 'output-compaction-content';
+        if (item.type === 'function_call' || item.type === 'custom_tool_call') {
+            const custom = item.type === 'custom_tool_call';
             if (typeof item.call_id !== 'string' || !item.call_id.trim() ||
                 typeof item.name !== 'string' || !item.name.trim() ||
-                typeof item.arguments !== 'string') return 'output-function-call-fields';
+                typeof item[custom ? 'input' : 'arguments'] !== 'string') {
+                return custom ? 'output-custom-tool-call-fields' : 'output-function-call-fields';
+            }
             if (callIds.has(item.call_id)) return 'output-duplicate-call-id';
             callIds.add(item.call_id);
+            if (custom) continue;
             // In-progress output can contain unfinished argument text.
             if (response.status !== 'completed' && item.status !== 'completed') continue;
             try {

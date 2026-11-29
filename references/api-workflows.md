@@ -73,7 +73,16 @@ total and breakdown. Response compaction requires usage. Workbench estimates
 and the pilot omit contradictory measurements. For deletion, a JSON
 acknowledgement must confirm the route's resource type, ID and deletion flag.
 The supported empty HTTP 204 acknowledgement remains available on declared
-routes.
+routes. For automation pause/resume and Response or Batch cancellation,
+`actionEffect.state` describes the requested effect separately from the
+observed resource status. `pending` means that Batch entered `cancelling`.
+An unconfirmed effect or an independently terminal resource calls for
+review with the retained ID. Read its state before considering another write.
+Filtered File, vector-store File and Agent session lists report
+`listFilterVerification` when Legatus has a comparable selector. A missing
+field on a returned row leaves the filter unverified. An empty valid page
+passes. Admin usage rejects demonstrable conflicts with group filters and
+reported subtotals while allowing unreported aggregation dimensions.
 
 Use `-IncludeApiMessage` for a bounded error message from the API when the
 status and error code are insufficient. This setting is opt-in because a
@@ -161,7 +170,8 @@ highest observed sequence is diagnostic. For supported recovery use the last
 sequence actually consumed, or `streamIntegrity.lastDurableContiguousSequence`
 when relying on a synchronized event file. A durable cursor requires a
 matching sequence from `starting_after` or an observed initial creation
-event. `origin=unconfirmed` can still accompany a known remote completion.
+event. Use the same streamed retrieve action for normal and Multi-agent
+Responses respectively. `origin=unconfirmed` can still accompany a known remote completion.
 When continuity is uncertain,
 retrieve the saved response by ID. Unknown writes require reconciliation
 in the same project. Keep prompt/session metadata and original task identity
@@ -295,6 +305,9 @@ select the documented beta automatically.
   [File inputs](https://developers.openai.com/api/docs/guides/pdf-files) · [File Search](https://developers.openai.com/api/docs/guides/tools-file-search)
 - Treat the SDK download path as ready after the successful publication
   receipt. It includes the transferred SHA-256 and publication evidence.
+  Choose an output directory whose path components stay under trusted write
+  control. Portable path checks compare directory identity before and after
+  publication. They do not make the check and filesystem operation atomic.
   On file systems requiring an exclusive-copy fallback, the destination can
   be visible while provisional. After interruption reconcile the destination
   before retrying. A result with `atomic=false` identifies this fallback.
@@ -384,7 +397,10 @@ is returned with partial correlation and a nonzero exit. A mismatch leaves the w
 unconfirmed. Re-read the conversation before retrying. A returned function
 output without a `call_id` remains available with partial verification.
 
-Use Conversations or compaction for sustained context. Previous response IDs
+Use Conversations or compaction for sustained context. Before reusing a
+`responses.compact` result, check `responseOutputVerification` and retain its
+output items in order. The compacted list ends with a single compaction item.
+Keep its `encrypted_content` as opaque provider data. Previous response IDs
 save transmission, and prior input can still be billable. Consider WebSocket,
 approved tool adapters, or Responses Multi-agent when the work needs their
 specific latency or orchestration features. Use [Agents API](agents-api.md) for

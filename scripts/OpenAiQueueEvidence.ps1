@@ -24,6 +24,23 @@ function ConvertTo-OpenAiDelegationRequest([Collections.IDictionary]$Request) {
     $wire
 }
 
+function Get-OpenAiResponseVerification([Collections.IDictionary]$Receipt, [string]$Facet) {
+    $verification = $Receipt['response' + $Facet + 'Verification']
+    $legacyIssue = $Receipt['response' + $Facet + 'Issue']
+    if ($verification -is [Collections.IDictionary] -and $verification['state'] -ceq 'verified') {
+        return @{ state = 'verified' }
+    }
+    $reason = if ($verification -is [Collections.IDictionary] -and $verification['state'] -ceq 'unverified') {
+        $verification['reason']
+    } else { $legacyIssue }
+    if ($reason -is [string] -and $reason -cmatch '\A[a-z][a-z0-9_-]{0,119}\z') {
+        return @{ state = 'unverified'; reason = $reason }
+    }
+    if ($verification -is [Collections.IDictionary] -and $verification['state'] -ceq 'unverified') {
+        return @{ state = 'unverified' }
+    }
+}
+
 function Get-OpenAiResponseObservation([string]$Wire) {
     $document = [Text.Json.JsonDocument]::Parse($Wire, [Text.Json.JsonDocumentOptions]@{MaxDepth=128})
     try {

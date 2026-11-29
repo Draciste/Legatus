@@ -252,6 +252,7 @@ function Assert-LocalRecord($Record) {
 
 function Show-Current([string]$State, $Submitted = $false) {
     $verifiedPath = $null
+    $fileResult = $null
     $resultState = 'missing'
     if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
         try {
@@ -271,6 +272,8 @@ function Show-Current([string]$State, $Submitted = $false) {
     if ($resultState -eq 'missing' -and $current.state -eq 'terminal' -and $current['resultPublicationError']) {
         $State = 'local_result_pending'
     }
+    $outputVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Output' }
+    $usageVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Usage' }
     [pscustomobject]@{
         pool = $Pool; state = $State; submitted = $Submitted
         attempt = $current.attempt; responseId = $current.responseId
@@ -290,9 +293,15 @@ function Show-Current([string]$State, $Submitted = $false) {
         resultPublicationError = $current['resultPublicationError']; observationPersistence = $current['observationPersistence']
         resultSha256 = if ($resultState -eq 'verified') { $current['resultSha256'] }
         resultIntegrity = if ($resultState -eq 'verified') { if ($current['resultSha256']) { 'sha256' } else { 'identity-only' } }
+        responseOutputVerification = $outputVerification
+        responseUsageVerification = $usageVerification
         retrievalFailure = $current['retrievalFailure']
         next = if ($State -eq 'local_result_pending') { 'Recover the saved Response by ID using Status after resolving the local destination.' }
             elseif ($State -eq 'review_retrieval') { 'Review the effective project, authorization and Response availability, then use Status on the same attempt.' }
+            elseif (($outputVerification -and $outputVerification.state -eq 'unverified') -or
+                ($usageVerification -and $usageVerification.state -eq 'unverified')) {
+                'Review the saved output and usage verification before relying on the result. Retain the recorded Response ID.'
+            }
         unverifiedResultPath = if ($resultState -eq 'invalid') { $resultPath }
         conflictingObservationPath = if ($State -eq 'terminal_observation_conflict') { $resultPath + '.conflict.json' }
     }

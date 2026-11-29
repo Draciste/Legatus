@@ -307,9 +307,15 @@ test('JSON and SSE keep unusable outputs and usage visible without certifying th
         input_tokens_details: { cached_tokens: 3, cache_write_tokens: 6,
             cache_write_tokens_details: { ttl_30m_tokens: 2, ttl_12h_tokens: 4 } },
         output_tokens_details: { reasoning_tokens: 1 } };
+    const custom = { type: 'custom_tool_call', call_id: 'call_custom', name: 'fixture', input: 'ordinary text, not JSON' };
     const base = { id: 'resp_fixture', object: 'response', status: 'completed', output: [call], usage };
     const cases = [
         [base],
+        [{ ...base, output: [custom] }],
+        [{ ...base, output: [{ ...custom, input: '' }] }],
+        [{ ...base, output: [{ ...custom, input: undefined }] }, 'responseOutputVerification', 'output-custom-tool-call-fields'],
+        [{ ...base, output: [{ ...custom, call_id: undefined }] }, 'responseOutputVerification', 'output-custom-tool-call-fields'],
+        [{ ...base, output: [call, { ...custom, call_id: call.call_id }] }, 'responseOutputVerification', 'output-duplicate-call-id'],
         [{ ...base, output: [{ ...call, call_id: null }] }, 'responseOutputVerification', 'output-function-call-fields'],
         [{ ...base, output: [{ ...call, arguments: '[]' }] }, 'responseOutputVerification', 'output-function-call-arguments'],
         [{ ...base, output: [call, call] }, 'responseOutputVerification', 'output-duplicate-call-id'],
@@ -327,18 +333,38 @@ test('JSON and SSE keep unusable outputs and usage visible without certifying th
         const sse = new Response(events.map(event => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join(''),
             { headers: { 'content-type': 'text/event-stream' } });
         const streamed = await run('responses.create', sse, { request: { model: 'fixture', input: 'fixture', stream: true } });
-        for (const result of [direct, streamed]) {
+        const beta = await run('responses.multiagent.retrieve', body, { id: base.id });
+        for (const result of [direct, streamed, beta]) {
             assert.equal(result.exit, key ? 1 : 0, (reason ?? 'valid response') + ': ' + JSON.stringify(result.result.receipt?.streamIntegrity ?? result.result.stage));
             if (key) assert.equal(result.result.receipt[key].reason, reason);
             if (key === 'responseUsageVerification') assert.equal(result.result.receipt.usage, undefined);
         }
-        assert.deepEqual(direct.result.data.output, body.output);
+        assert.deepEqual(direct.result.data.output, JSON.parse(JSON.stringify(body.output)));
         assert.deepEqual(streamed.result.receipt.responseOutputVerification, direct.result.receipt.responseOutputVerification);
     }
-    const compact = { object: 'response.compaction', id: 'resp_compact', output: [] };
+    const compact = { object: 'response.compaction', id: 'resp_compact',
+        output: [{ type: 'compaction', encrypted_content: 'opaque-fixture' }] };
     const request = { model: 'fixture', input: 'fixture' };
     assert.equal((await run('responses.compact', { ...compact, usage }, { request })).exit, 0);
     assert.equal((await run('responses.compact', compact, { request })).result.receipt.responseUsageVerification.reason, 'usage-missing');
+    for (const content of [undefined, '', '  ', 12]) {
+        const input = [{ type: 'compaction', encrypted_content: content }];
+        const wire = JSON.parse(JSON.stringify(input));
+        const result = await run('responses.compact', { ...compact, output: wire, usage }, { request });
+        assert.equal(result.exit, 1);
+        assert.deepEqual(result.result.data.output, wire);
+        assert.equal(result.result.receipt.responseOutputVerification.reason, 'output-compaction-content');
+        for (const action of ['responses.create', 'responses.multiagent.create', 'responses.compact', 'responses.inputtokens']) {
+            const blocked = await run(action, {}, { request: { ...request, input: wire } });
+            assert.equal(blocked.calls, 0, action);
+            assert.equal(blocked.result.dispatch, 'not-attempted', action);
+        }
+    }
+    const reused = await run('responses.create', base, { request: { ...request, input: compact.output } });
+    assert.equal(reused.exit, 0);
+    assert.equal(reused.calls, 1);
+    assert.equal((await run('responses.compact', { ...compact, output: [], usage }, { request }))
+        .result.receipt.responseOutputVerification.reason, 'output-compaction-sequence');
 });
 
 test('admin rows and vector search hits honor their request scope', async () => {

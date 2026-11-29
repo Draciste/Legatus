@@ -142,6 +142,13 @@ test('MCP discovery agrees with Czech and English intent and declines incompatib
         assert.equal(actual.matches[0]?.action, expected, query);
         if (!expected) assert.match(actual.guidance, /exact action name/);
     }
+    const [, constrained, exact] = mcpReplies(dir, [
+        ['tools/call', { name: 'find_action', arguments: { query: 'delete the session but leave its artifacts' } }],
+        ['tools/call', { name: 'find_action', arguments: { query: 'responses.multiagent.retrieve' } }],
+    ]);
+    assert.deepEqual(JSON.parse(constrained.content[0].text).matches, []);
+    assert.deepEqual(JSON.parse(exact.content[0].text).matches[0].streamContinuation,
+        { request: 'starting_after', requires: { stream: true } });
 }));
 
 test('estimates avoid intermediate overflow and label out-of-range monetary totals', () => {
@@ -424,6 +431,11 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     await writeFile(path.join(dir, 'upload.jsonl'), JSON.stringify(upload) + '\n');
     await writeFile(path.join(dir, 'upload-conflict.jsonl'), [upload, { ...upload, fileId: 'file_conflicting' }]
         .map(row => JSON.stringify(row)).join('\n') + '\n');
+    await writeFile(path.join(dir, 'response.jsonl'), JSON.stringify({ action: 'responses.retrieve', phase: 'response_received',
+        clientRequestId: 'fixture-response', resourceId: 'resp_check', resourceStatus: 'completed',
+        responseOutputVerification: { state: 'unverified', reason: 'output-custom-tool-call-fields' },
+        responseUsageVerification: { state: 'verified' },
+    }) + '\n');
     await writeFile(path.join(dir, 'result.md'), resultText);
     const replies = mcpReplies(dir, [
         ['tools/list', {}],
@@ -441,6 +453,12 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     assert.equal(job.next.id, 'batch_known');
     assert.equal(job.partialTail, true);
     assert.equal(job.serverStateVerified, false);
+    const response = jobs.find(job => path.basename(job.checkpoint) === 'response.jsonl');
+    assert.equal(response.remoteStatus, 'completed');
+    assert.equal(response.responseOutputVerification.reason, 'output-custom-tool-call-fields');
+    assert.equal(response.responseUsageVerification.state, 'verified');
+    assert.equal(response.next.category, 'review_response');
+    assert.equal(response.serverStateVerified, false);
     const steering = jobs.find(job => path.basename(job.checkpoint) === steerCheckpoint);
     assert.equal(steering.originalStatus, 'incomplete');
     assert.equal(steering.providerErrorCode, 'fixture_error');

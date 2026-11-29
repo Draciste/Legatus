@@ -12,6 +12,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OpenAiLocalJson.ps1')
+. (Join-Path $PSScriptRoot 'OpenAiQueueEvidence.ps1')
 $fileIdPattern = '\Afile[-_][A-Za-z0-9_-]{1,251}\z'
 
 function Get-ReceiptField([System.Collections.IDictionary]$Row, [string[]]$Fields) {
@@ -51,7 +52,8 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $operations = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $identityClaims = @{}
         foreach ($field in 'responseId','batchId','sessionId','fileId','observedFileId','scanId','inputFileId','containerId',
-            'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId') {
+            'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId',
+            'automationId') {
             $identityClaims[$field] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         }
         foreach ($line in $lines) {
@@ -109,6 +111,15 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 $value = Get-ReceiptField $row $set[1..($set.Length - 1)]
                 if ($value) { $snapshot[$set[0]] = $value }
             }
+            foreach ($facet in 'Output','Usage') {
+                $verification = Get-OpenAiResponseVerification $row $facet
+                if ($verification) { $snapshot['response' + $facet + 'Verification'] = $verification }
+            }
+            $effect = $row['actionEffect']
+            if ($effect -is [Collections.IDictionary]) { $effect = $effect['state'] }
+            if ($effect -cin 'confirmed','pending','unconfirmed','ended-without-confirmed-effect') {
+                $snapshot.actionEffect = @{ state = $effect }
+            }
             if ($row['storeRequested'] -is [bool]) { $snapshot.storeRequested = $row['storeRequested'] }
             $pendingCount = $row['pendingInputCount']
             if (($pendingCount -is [int] -or $pendingCount -is [long]) -and $pendingCount -ge 0) {
@@ -151,6 +162,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 '^(?:RetrieveResponse|responses\.(?:multiagent\.)?(?:retrieve|cancel))$' { 'responseId' }
                 '^batches\.(?:retrieve|wait|cancel)$' { 'batchId' }
                 '^sessions\.retrieve$' { 'sessionId' }
+                '^automations\.(?:retrieve|pause|resume)$' { 'automationId' }
                 '^files\.(?:retrieve|content|delete)$' { 'fileId' }
             }
             if ($requestedId -and $requestedIdentity) { [void]$identityClaims[$requestedIdentity].Add($requestedId) }
@@ -160,6 +172,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                     $snapshot[$claim[1]] = $observedId
                 }
             }
+            if ($requestedIdentity -ceq 'automationId' -and $observedId) { $snapshot.automationId = $observedId }
             if ($observedId -cmatch '^file[-_]') { $snapshot.fileId = $observedId }
             $isUploadCompletion = $operation -cin 'files.create','uploads.complete','uploads.transfer'
             if ($isUploadCompletion) {
@@ -289,6 +302,7 @@ if ($WithNext) {
             $response = Get-KnownJobId $job 'responseId' '\Aresp_[A-Za-z0-9_-]+\z' '\A(?:RetrieveResponse|responses\.(?:multiagent\.)?(?:retrieve|cancel))\z'
             $session = Get-KnownJobId $job 'sessionId' '\Asess_[A-Za-z0-9_-]+\z' '\Asessions\.(?:retrieve|events\.stream)\z'
             $file = Get-KnownJobId $job 'fileId' $fileIdPattern '\Afiles\.(?:retrieve|content)\z'
+            $automation = Get-KnownJobId $job 'automationId' '\A[A-Za-z0-9_-]{1,262}\z' '\Aautomations\.(?:retrieve|pause|resume)\z'
             if ($batch) {
                 $remoteId = $batch
                 $operation = 'batches.retrieve'
@@ -302,6 +316,10 @@ if ($WithNext) {
                 $operation = if ($job.operation -clike 'responses.multiagent.*') { 'responses.multiagent.retrieve' }
                     else { 'responses.retrieve' }
                 $hint = 'Try retrieval by response ID if the response was stored. A missing response alone does not establish non-execution.'
+            } elseif ($automation) {
+                $remoteId = $automation
+                $operation = 'automations.retrieve'
+                $hint = 'Check the current status of the recorded automation.'
             } elseif ($job.operation -ceq 'responses.steer') {
                 if ($job.PSObject.Properties['storeRequested'] -and $job.storeRequested) {
                     $remoteId = Get-KnownJobId $job 'continuationResponseId' '\Aresp_[A-Za-z0-9_-]+\z'
@@ -343,6 +361,18 @@ if ($WithNext) {
                     $hint = 'Check the observed File metadata against the original upload. Its identity and upload outcome are unconfirmed.'
                 }
             }
+        }
+        $unverifiedResponse = @('responseOutputVerification','responseUsageVerification').Where({
+            $field = $job.PSObject.Properties[$_]
+            $field -and $field.Value.state -eq 'unverified'
+        }).Count -gt 0
+        if ($operation -and $unverifiedResponse) {
+            $category = 'review_response'
+            $hint = 'Review the recorded output and usage checks. Retrieve the same stored Response if needed before considering any new request.'
+        } elseif ($operation -and $job.PSObject.Properties['actionEffect'] -and
+            $job.actionEffect.state -in 'unconfirmed','ended-without-confirmed-effect') {
+            $category = 'review_action_effect'
+            $hint = 'Check the recorded resource again if needed. The observed state did not confirm the requested effect.'
         }
         if ($operation -and $category -eq 'reconcile') { $category = 'verify_remote' }
         $job | Add-Member -NotePropertyName next -NotePropertyValue @{

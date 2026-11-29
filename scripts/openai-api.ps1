@@ -73,6 +73,7 @@ function Write-LocalApiCheckpoint {
             $entry[$name] = $Details[$name]
         }
     }
+    if ($Details -and $Details['actionEffect']) { $entry.actionEffect = $Details['actionEffect'] }
     foreach ($name in 'outcomeUnconfirmed', 'checkNativeState', 'localExitConfirmed', 'localIoSettled') {
         if ($Details -and $Details[$name] -is [bool]) { $entry[$name] = $Details[$name] }
     }
@@ -436,6 +437,12 @@ function Get-LocalApiCapturedSources {
     return [ordered]@{ stdout = $stdout.Item1; stderr = $stderr.Item1 }
 }
 
+function Test-LocalCompactionContent([System.Text.Json.JsonElement]$Item) {
+    $content = [System.Text.Json.JsonElement]::new()
+    return ($Item.TryGetProperty('encrypted_content', [ref]$content) -and $content.ValueKind -eq 'String' -and
+        ![string]::IsNullOrWhiteSpace($content.GetString()))
+}
+
 function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [string]$Status) {
     $output = [System.Text.Json.JsonElement]::new()
     if (!$Root.TryGetProperty('output', [ref]$output)) {
@@ -448,7 +455,13 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         $type = [System.Text.Json.JsonElement]::new()
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
             $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString())) { return 'output-item' }
-        if ($type.GetString() -ceq 'function_call') {
+        $itemType = $type.GetString()
+        if ($itemType -ceq 'compaction' -and !(Test-LocalCompactionContent $item)) {
+            return 'output-compaction-content'
+        }
+        if ($itemType -cin 'function_call','custom_tool_call') {
+            $custom = $itemType -ceq 'custom_tool_call'
+            $inputField = if ($custom) { 'input' } else { 'arguments' }
             $callId = [System.Text.Json.JsonElement]::new()
             $name = [System.Text.Json.JsonElement]::new()
             $argsValue = [System.Text.Json.JsonElement]::new()
@@ -456,10 +469,12 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 [string]::IsNullOrWhiteSpace($callId.GetString()) -or
                 !$item.TryGetProperty('name', [ref]$name) -or $name.ValueKind -ne 'String' -or
                 [string]::IsNullOrWhiteSpace($name.GetString()) -or
-                !$item.TryGetProperty('arguments', [ref]$argsValue) -or $argsValue.ValueKind -ne 'String') {
+                !$item.TryGetProperty($inputField, [ref]$argsValue) -or $argsValue.ValueKind -ne 'String') {
+                if ($custom) { return 'output-custom-tool-call-fields' }
                 return 'output-function-call-fields'
             }
             if (!$calls.Add($callId.GetString())) { return 'output-duplicate-call-id' }
+            if ($custom) { continue }
             $itemStatus = [System.Text.Json.JsonElement]::new()
             if ($Status -ceq 'completed' -or ($item.TryGetProperty('status', [ref]$itemStatus) -and
                 $itemStatus.ValueKind -eq 'String' -and $itemStatus.GetString() -ceq 'completed')) {
@@ -623,6 +638,18 @@ function Write-LocalApiResult {
                     throw 'The Batch status is unrecognized.'
                 }
                 $Receipt.batchStatus = $batchStatus
+                if ($BatchAction -eq 'Cancel') {
+                    $effect = switch -CaseSensitive ($batchStatus) {
+                        'cancelled' { 'confirmed' }
+                        'cancelling' { 'pending' }
+                        { $_ -cin 'completed','failed','expired' } { 'ended-without-confirmed-effect' }
+                        default { 'unconfirmed' }
+                    }
+                    $Receipt.actionEffect = @{ state = $effect }
+                    if ($effect -cin 'ended-without-confirmed-effect','unconfirmed') {
+                        throw 'The returned Batch status does not confirm that cancellation was accepted.'
+                    }
+                }
                 if ($BatchAction -eq 'Submit' -and $BatchCompletionWindow -and
                     (!$root.TryGetProperty('completion_window', [ref]$value) -or $value.ValueKind -ne 'String' -or
                         $value.GetString() -cne $BatchCompletionWindow)) {
@@ -638,7 +665,7 @@ function Write-LocalApiResult {
             if ($Capture -and ($Transport -ne 'Http' -or $ContentType -match '^application/(json|[a-z0-9.+-]+\+json)$')) {
                 Add-LocalApiRecoveryEvidence $Receipt (Get-LocalApiCapturedSources $Receipt $Capture -Http:($Transport -eq 'Http'))
             }
-            $retainedBody = if ($Receipt['responseOutputIssue'] -or $Receipt['responseUsageIssue']) { $Body }
+            $retainedBody = if ($Receipt['responseOutputIssue'] -or $Receipt['responseUsageIssue'] -or $Receipt['actionEffect']) { $Body }
             Stop-LocalApiCall "$Operation returned an invalid response body. Inspect the receipt before repeating a paid or state-changing request." $Receipt $retainedBody
         } finally {
             if ($null -ne $document) { $document.Dispose() }
@@ -689,6 +716,19 @@ if ($usesJson) {
         $storeNull = $false
         foreach ($property in $document.RootElement.EnumerateObject()) {
             if (!$fields.Add($property.Name)) { Stop-LocalApiSetup "$Operation request contains a duplicate top-level JSON field." }
+            if ($property.Name -ceq 'input' -and $property.Value.ValueKind -eq 'Array') {
+                $type = [System.Text.Json.JsonElement]::new()
+                foreach ($item in $property.Value.EnumerateArray()) {
+                    if ($item.ValueKind -eq 'Object' -and $item.TryGetProperty('type', [ref]$type) -and
+                        $type.ValueKind -eq 'String' -and $type.GetString() -ceq 'compaction') {
+                        try { Assert-OpenAiJsonMembers $item }
+                        catch { Stop-LocalApiSetup 'Ambiguous compaction input item.' }
+                        if (!(Test-LocalCompactionContent $item)) {
+                            Stop-LocalApiSetup 'A compaction input item requires nonempty encrypted_content.'
+                        }
+                    }
+                }
+            }
             if ($Operation -ne 'Responses') { continue }
             if ($property.Name -cin 'stream', 'background', 'store' -and $property.Value.ValueKind -notin 'True', 'False', 'Null') {
                 Stop-LocalApiSetup "Responses field '$($property.Name)' must be a boolean or null."

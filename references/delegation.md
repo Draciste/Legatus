@@ -40,7 +40,11 @@ Use the same effective project key when retrieving the Response.
 The full terminal response is kept even when `failed` or `incomplete`.
 `resultPath` identifies a published envelope whose Response ID and terminal
 status match. New envelopes also record `resultSha256`. Older envelopes may
-report `resultIntegrity=identity-only`. For `local_result_pending`, use
+report `resultIntegrity=identity-only`. The summary also carries
+`responseOutputVerification` and `responseUsageVerification` from the same
+envelope when available, including on reopened and archived attempts.
+An unverified facet calls for review of the saved result. Older or partial
+receipts may lack these observations. For `local_result_pending`, use
 `Status` with the same work ID to retrieve the known Response. A conflicting
 destination or `local_result_invalid` needs local reconciliation first. Keep
 the suspect file at `unverifiedResultPath` and save any separately retrieved
