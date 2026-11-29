@@ -589,7 +589,10 @@ test('catalogue and installed protocol separate provider work, mutations, and ne
         ['audio.speech.create', true, false, false],
         ['embeddings.create', true, false, false],
         ['uploads.transfer', true, false, true],
+        ['vectorstores.create', true, false, true, { request: 'file_ids', minItems: 1 }],
         ['vectorstores.files.create', true, false, true],
+        ['vectorstores.update', false, false, true],
+        ['vectorstores.retrieve', false, false, false],
         ['batches.cancel', false, false, true],
         ['automations.pause', false, false, true],
         ['automations.resume', false, false, true],
@@ -621,7 +624,7 @@ test('catalogue and installed protocol separate provider work, mutations, and ne
     assert.equal(bundle.version, expectedRelease.version);
     assert.equal(lock.version, expectedRelease.version);
     assert.equal(lock.packages[''].version, expectedRelease.version);
-    for (const [i, [action, startsRemoteWork, startsJob, mutatesRemoteState]] of cases.entries()) {
+    for (const [i, [action, startsRemoteWork, startsJob, mutatesRemoteState, remoteWorkWhen]] of cases.entries()) {
         const result = JSON.parse(replies[i].content[0].text);
         assert.equal(result.version, expectedRelease.version);
         assert.equal(result.catalogueRevision, digest);
@@ -630,6 +633,7 @@ test('catalogue and installed protocol separate provider work, mutations, and ne
             assert.equal(observation.startsRemoteWork, startsRemoteWork, action);
             assert.equal(observation.startsJob, startsJob, action);
             assert.equal(observation.mutatesRemoteState, mutatesRemoteState, action);
+            assert.deepEqual(observation.remoteWorkWhen, remoteWorkWhen, action);
             assert.equal(observation.usesNetwork, true, action);
         }
     }

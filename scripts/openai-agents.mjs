@@ -1872,6 +1872,7 @@ export function operationCatalog() {
     catalog['environments.files.list'].page = 'receipt.pagination.nextPage';
     catalog['environments.files.create'].required = ['path'];
     catalog['environments.files.create'].input = 'Use inline base64 data or a Files API file_id with a destination inside /workspace.';
+    catalog['vectorstores.create'].remoteWorkWhen = { request: 'file_ids', minItems: 1 };
     for (const action of ['sessions.create', 'sessions.update', 'sessions.retrieve']) {
         catalog[action].spendControl = { unit: 'USD cents', receipt: 'sessionBudget',
             ...(action === 'sessions.retrieve' ? {} : { request: 'spend_control.limit' }) };
@@ -1901,7 +1902,7 @@ export function operationCatalog() {
         entry.usesNetwork ??= true;
         entry.mutatesRemoteState ??= name === 'workspace.trigger';
         entry.startsJob ??= startsJob.has(name);
-        entry.startsRemoteWork = entry.startsJob || providerWorkActions.has(name);
+        entry.startsRemoteWork = entry.startsJob || providerWorkActions.has(name) || Boolean(entry.remoteWorkWhen);
         entry.credential ??= 'openai-project-api-key';
         entry.credentialSources = entry.credential === 'workspace-access-token'
             ? { node: 'OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN', powershell: 'WorkspaceToken parameter, environment, or configured Windows store' }

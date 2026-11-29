@@ -20,8 +20,11 @@ $delegate = Join-Path $scripts 'openai-delegate.ps1'
 The search returns up to five matches by default, including the launcher,
 credential route, network use, possible remote state changes and job
 creation. `startsJob` identifies job, session, or turn starts.
-`startsRemoteWork` also covers actions that initiate provider processing,
-provisioning, or uploads. Cancel, pause, resume, and delete requests can still
+`startsRemoteWork` marks actions that can initiate provider processing,
+provisioning, or uploads. If `remoteWorkWhen` is present, apply its condition
+to the request. For `vectorstores.create`, indexing requires a non-empty
+`file_ids` array. Check the returned status and file counts before relying on
+the index. Cancel, pause, resume, and delete requests can still
 change remote state. Use `mutatesRemoteState` for those effects and
 `usesNetwork` for connectivity. Provider permissions and charges depend on
 the actual call.

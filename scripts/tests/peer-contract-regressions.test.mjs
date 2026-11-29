@@ -98,6 +98,34 @@ test('exact list selectors distinguish matches, conflicts, and missing observati
     }
 });
 
+test('vector store creation preserves whether files were submitted and are still processing', async () => {
+    let sent, result;
+    const client = await buildClient(apiKey, runtime, async (input, init) => {
+        const outbound = new Request(input, init);
+        assert.equal(outbound.method, 'POST');
+        assert.equal(new URL(outbound.url).pathname, '/v1/vector_stores');
+        sent = await outbound.json();
+        return Response.json(result);
+    });
+    const { remoteWorkWhen, startsRemoteWork, startsJob } = discover('vectorstores.create').matches[0];
+    assert.equal(startsRemoteWork, true);
+    assert.equal(startsJob, false);
+    assert.deepEqual(remoteWorkWhen, { request: 'file_ids', minItems: 1 });
+    for (const [request, inProgress] of [
+        [{ name: 'fixture' }, 0],
+        [{ name: 'fixture', file_ids: [] }, 0],
+        [{ name: 'fixture', file_ids: ['file_fixture'] }, 1],
+    ]) {
+        result = { object: 'vector_store', id: 'vs_fixture', status: inProgress ? 'in_progress' : 'completed',
+            file_counts: { in_progress: inProgress, completed: 0, failed: 0, cancelled: 0, total: inProgress } };
+        const { exit, last } = await invoke(client, { action: 'vectorstores.create', request });
+        assert.equal(exit, 0);
+        assert.deepEqual(sent, request);
+        assert.equal((sent[remoteWorkWhen.request]?.length ?? 0) >= remoteWorkWhen.minItems, Boolean(inProgress));
+        assert.deepEqual(last.data, result);
+    }
+});
+
 test('same-resource acknowledgements distinguish confirmed, pending, and unconfirmed effects', async () => {
     let body, method;
     const client = await buildClient(apiKey, runtime, async (input, init) => {
