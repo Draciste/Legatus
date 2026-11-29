@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { parseApiJson } from './openai-json.mjs';
-import { operationCatalogueRevision } from './openai-agents.mjs';
+import { legatusVersion, operationCatalogueRevision } from './openai-agents.mjs';
 import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, localText } from './openai-workbench.mjs';
 
 const exec = promisify(execFile);
@@ -149,7 +149,7 @@ async function serve(checkpoints, results, powerShell) {
             }
             protocolVersion = versions.includes(requested) ? requested : versions[0];
             return reply({ protocolVersion,
-                serverInfo: { name: 'legatus-mcp', version: '1.0.0+catalog.' + operationCatalogueRevision() },
+                serverInfo: { name: 'legatus-mcp', version: legatusVersion + '+catalog.' + operationCatalogueRevision() },
                 capabilities: { tools: {} } });
         }
         if (message.method === 'ping') return reply({});

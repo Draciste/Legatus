@@ -12,8 +12,9 @@ Legatus brings together.
 with OpenAI models if they can load the skill, run its dependencies, and use
 an OpenAI project API key. This has been verified with Anthropic’s Claude. 😂
 
-**Current release** — See the [latest tagged version](https://github.com/Draciste/Legatus/releases/latest)
-and [version history](https://github.com/Draciste/Legatus/releases).
+**Current release** — See the [version in this checkout](scripts/RELEASE.json),
+the [latest tagged release](https://github.com/Draciste/Legatus/releases/latest),
+and the [version history](https://github.com/Draciste/Legatus/releases).
 The documentation is still in progress.
 
 **OpenAI setup** — In the OpenAI dashboard, select the API organization that
@@ -118,6 +119,10 @@ node scripts/openai-agents.mjs qualify
 ```
 
 `qualify` uses a synthetic transport. No API key or billable work is needed.
+Check the local Legatus version with `node scripts/openai-agents.mjs version`
+or `pwsh -NoProfile -File scripts/openai-agents.ps1 version`. Both read the
+release metadata without initializing the SDK. The GitHub release adds a
+`v` prefix to that version.
 For Codex, place this skill folder under `~/.agents/skills/legatus`
 or `.agents/skills/legatus` inside a project, then
 [register the bundled MCP](references/workbench.md#read-only-mcp) from that

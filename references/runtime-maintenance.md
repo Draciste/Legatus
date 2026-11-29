@@ -7,6 +7,14 @@ workflows, and unrelated credentials. Changes to well-understood upstream
 methods should usually mean a catalogue or adapter change rather than a new
 launcher or a second dependency stack.
 
+## Identify the installed release
+
+[`scripts/RELEASE.json`](../scripts/RELEASE.json) carries the Legatus release
+version. The version command, local catalogue and MCP use this number.
+Tag the matching source as `v<VERSION>` on GitHub. The OpenAI SDK revision
+appears separately as `sdk` in readiness and qualification output. The private
+npm manifest under `scripts/agents-sdk` describes the dependency bundle.
+
 ## Update the SDK and its dependencies
 
 The versioned installer works on Windows, Linux and macOS. It discovers

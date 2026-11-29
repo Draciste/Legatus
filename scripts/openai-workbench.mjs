@@ -3,7 +3,7 @@ import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseApiJson } from './openai-json.mjs';
-import { operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
+import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
 import { parseBatchJson, planBatchRecovery } from './openai-batch-recovery.mjs';
 
 const maxDocumentBytes = 16 * 1024 * 1024;
@@ -324,7 +324,8 @@ export function discover(query, limit = 5) {
             startsRemoteWork };
     }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || a.action.localeCompare(b.action));
     return { query, matches: matches.slice(0, limit).map(({ score, ...match }) => match),
-        otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog', catalogueRevision: operationCatalogueRevision(),
+        otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog',
+        version: legatusVersion, catalogueRevision: operationCatalogueRevision(),
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
         ...(!matches.length ? { guidance: constrainedMutation

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rmdir, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -597,6 +598,13 @@ test('catalogue and installed protocol separate provider work, mutations, and ne
         ['models.list', false, false, false],
     ];
     const entry = fileURLToPath(new URL('../openai-agents.mjs', import.meta.url));
+    const manifestFile = new URL('../RELEASE.json', import.meta.url);
+    const expectedRelease = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    for (const flag of ['version', '--version']) {
+        const reported = spawnSync(process.execPath, [entry, flag], { env: mcpTestEnv, encoding: 'utf8', timeout: 20000 });
+        assert.equal(reported.status, 0, reported.stderr || reported.error?.message);
+        assert.deepEqual(JSON.parse(reported.stdout), expectedRelease);
+    }
     const direct = spawnSync(process.execPath, [entry, 'catalog'], { env: mcpTestEnv, encoding: 'utf8', timeout: 20000 });
     assert.equal(direct.status, 0, direct.stderr || direct.error?.message);
     const published = JSON.parse(direct.stdout);
@@ -604,10 +612,13 @@ test('catalogue and installed protocol separate provider work, mutations, and ne
         ['tools/call', { name: 'find_action', arguments: { query, limit: 1 } }]));
     const [initialized] = mcpReplies(dir, []);
     const digest = createHash('sha256').update(JSON.stringify(published.actions)).digest('hex').slice(0, 16);
+    assert.match(expectedRelease.version, /^\d+\.\d+\.\d+$/);
+    assert.equal(published.version, expectedRelease.version);
     assert.equal(published.catalogueRevision, digest);
-    assert.equal(initialized.serverInfo.version, '1.0.0+catalog.' + digest);
+    assert.equal(initialized.serverInfo.version, expectedRelease.version + '+catalog.' + digest);
     for (const [i, [action, startsRemoteWork, startsJob, mutatesRemoteState]] of cases.entries()) {
         const result = JSON.parse(replies[i].content[0].text);
+        assert.equal(result.version, expectedRelease.version);
         assert.equal(result.catalogueRevision, digest);
         assert.equal(result.matches[0].action, action);
         for (const observation of [published.actions[action], result.matches[0]]) {

@@ -18,8 +18,8 @@ in Codex. Include the official OpenAI CLI as a fallback and diagnostic client,
 and install OpenAI Developers in Codex for its OpenAI Platform app. Only the
 user decides whether to connect the app. The shared Node.js entry
 `scripts/openai-agents.mjs` accepts a UTF-8 JSON invocation
-on stdin. `doctor`, `catalog` and `qualify` can be passed as arguments and
-work offline. Live calls read `OPENAI_API_KEY` from the process environment.
+on stdin. `version`, `doctor`, `catalog` and `qualify` can be passed as arguments and
+work offline. `version` reports the Legatus release. Live calls read `OPENAI_API_KEY` from the process environment.
 For a review, include the actual material in `request.input` as text or an
 explicit file input. A local path mentioned in a prompt remains text.
 [Prepare review inputs](references/api-workflows.md#prepare-review-inputs).

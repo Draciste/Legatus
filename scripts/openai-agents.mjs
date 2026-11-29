@@ -1,5 +1,5 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
-import { constants, existsSync, realpathSync } from 'node:fs';
+import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, mkdtemp, open, realpath, rmdir, unlink, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -256,7 +256,9 @@ const terminalTurnTypes = new Set([
 ]);
 const lifecycleTurnTypes = new Set([...terminalTurnTypes, 'agent.session.turn.created', 'agent.session.turn.in_progress']);
 const terminalSessionTypes = new Set(['agent.session.failed', 'agent.session.deleted', 'agent.session.environment.failed', 'agent.session.budget_reached', 'error']);
-const knownCommands = new Set(['catalog', 'doctor', 'qualify']);
+const knownCommands = new Set(['version', 'catalog', 'doctor', 'qualify']);
+const release = Object.freeze(JSON.parse(readFileSync(new URL('./RELEASE.json', import.meta.url), 'utf8')));
+export const legatusVersion = release.version;
 const metadataKeys = ['x-request-id', 'retry-after', 'retry-after-ms', 'x-ratelimit-limit-requests',
     'x-ratelimit-remaining-requests', 'x-ratelimit-reset-requests',
     'x-ratelimit-limit-tokens', 'x-ratelimit-remaining-tokens', 'x-ratelimit-reset-tokens',
@@ -1793,12 +1795,13 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
     } catch (error) { return emitPreflight(invocation?.action, error, emit); }
     const { action } = invocation;
     if (knownCommands.has(action)) {
+        if (action === 'version') return emit(release);
         if (action === 'doctor') {
             for (const operation of operations.values()) resolveOperation(client, operation);
             if (typeof client.SaxesParser !== 'function') throw Error('The runtime is missing the required SVG XML parser.');
             checkSvgParser(client.SaxesParser);
         }
-        await emit({ sdk: client.runtimeVersion, endpoint, ...(action === 'catalog' ? {
+        await emit({ version: legatusVersion, sdk: client.runtimeVersion, endpoint, ...(action === 'catalog' ? {
             actions: operationCatalog(), catalogueRevision: operationCatalogueRevision(), invocation: { allowedFields: Object.keys(invocationFields), types: invocationFields, requestField: 'request' },
         } : {
             ready: true, actionCount: Object.keys(operationCatalog()).length, node: process.version, nodeExecutable: process.execPath,
@@ -2592,7 +2595,8 @@ if (isMain) {
     let invocationStarted = false;
     const interactive = process.argv.at(-1) === '--interactive-steer';
     try {
-        const selected = process.argv[2] === '--interactive-steer' ? undefined : process.argv[2];
+        const selected = process.argv[2] === '--interactive-steer' ? undefined
+            : process.argv[2] === '--version' ? 'version' : process.argv[2];
         const quickCheck = process.argv.length === 3 && knownCommands.has(selected);
         const frames = interactive ? interactiveInput() : null;
         const invocation = normalizeInvocation(quickCheck ? { action: selected } :
@@ -2612,7 +2616,9 @@ if (isMain) {
         const workspaceToken = process.env.OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN;
         delete process.env.OPENAI_API_KEY;
         delete process.env.OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN;
-        if (workspaceActions.has(invocation.action)) {
+        if (invocation.action === 'version') {
+            await runInvocation(null, invocation, emitStdout);
+        } else if (workspaceActions.has(invocation.action)) {
             invocationStarted = true;
             await runWorkspace(workspaceToken, invocation);
         } else if (!knownCommands.has(invocation.action) && !['responses.pilot', 'responses.steer'].includes(invocation.action) && !operations.has(invocation.action)) {
@@ -2628,7 +2634,7 @@ if (isMain) {
             const client = await buildClient(admin ? null : (apiKey || 'offline-check'), sdkRoot, fetch, admin ? adminKey : null);
             invocationStarted = !knownCommands.has(invocation.action);
             if (invocation.action === 'qualify') {
-                await emitStdout({sdk:client.runtimeVersion, ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
+                await emitStdout({version:legatusVersion, sdk:client.runtimeVersion, ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
             } else {
                 await runInvocation(client, invocation, emitStdout, receiveSteer);
             }

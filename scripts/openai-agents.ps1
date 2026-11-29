@@ -43,7 +43,7 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Use PowerShell 7.2 or
 if (!$IsWindows -and $CredentialSource -eq 'WindowsCredentialManager') { throw 'Windows Credential Manager is unavailable on this platform.' }
 if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select a filesystem working directory.' }
 $actionName = $Action.ToLowerInvariant()
-$offline = $actionName -in 'catalog', 'doctor', 'qualify'
+$offline = $actionName -in 'version', 'catalog', 'doctor', 'qualify'
 if ($ClientRequestId -and $actionName -notin 'responses.create','responses.multiagent.create','responses.steer') {
     throw 'ClientRequestId applies to creation or steering of a Response.'
 }
@@ -59,10 +59,13 @@ if ($inputs.Count -gt 1) { throw 'Supply one of -Request, -Json, or -RequestPath
 if ($offline -and ($Id -or $inputs.Count -or $InputFile -or $OutputFile -or $OutputDirectory -or $EventFile -or
         $CheckpointPath -or $ProjectHint -or $IdempotencyKey -or $StopOnTurn -or $VerifyInputIds -or $TurnId -or $TimeoutSeconds -or
         $PollSeconds -or $IncludeApiMessage -or $InputMediaType -or $MarkupFile -or $StableInstructionsPath -or $hasStableText -or $WorkspaceToken)) {
-    throw 'Catalog, Doctor and Qualify take only an action name.'
+    throw 'Version, Catalog, Doctor and Qualify do not accept request arguments.'
 }
 if ($WorkspaceToken -and !$workspace) { throw 'Use -WorkspaceToken only with a Workspace Agents operation.' }
 if ($RuntimeManifestDirectory -and !$offline) { throw 'Alternate runtime manifests are for offline qualification.' }
+if ($actionName -eq 'version') {
+    return (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'RELEASE.json') -Raw -Encoding utf8)
+}
 if ($actionName -eq 'responses.pilot' -and ($Id -or $InputFile -or $InputMediaType -or $StableInstructionsPath -or $hasStableText -or
         $OutputFile -or $OutputDirectory -or $EventFile -or $IdempotencyKey -or $StopOnTurn -or $TurnId -or $PollSeconds -or
         $IncludeApiMessage -or $TimeoutSeconds -gt 3600)) {
