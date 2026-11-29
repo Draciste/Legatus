@@ -89,6 +89,13 @@ expose('responses.multiagent', { create: crud.create, retrieve: [read, true, tru
 const responseCreates = new Set(['responses.create', 'responses.multiagent.create']);
 const responseRetrieves = new Set(['responses.retrieve', 'responses.multiagent.retrieve']);
 const adminActions = new Set(['admin.usage.completions', 'admin.usage.costs']);
+const providerWorkActions = new Set([
+    'responses.compact', 'decisions.create', 'embeddings.create', 'moderations.create', 'provenance.create',
+    'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
+    'live.create', 'live.audio', 'environments.create', 'containers.create',
+    'files.create', 'environments.files.create', 'containers.files.create', 'skills.create', 'skills.versions.create',
+    'uploads.parts.create', 'uploads.complete', 'uploads.transfer', 'vectorstores.files.create',
+]);
 expose('admin.usage', { completions: [read, false, true], costs: [read, false, true] }, 'admin.organization.usage');
 expose('batches', { create: crud.create, list: crud.list, retrieve: crud.retrieve, cancel: [write, true] }, 'batches');
 operations.set('batches.wait', { ...operations.get('batches.retrieve'), kind: 'wait' });
@@ -1792,7 +1799,7 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
             checkSvgParser(client.SaxesParser);
         }
         await emit({ sdk: client.runtimeVersion, endpoint, ...(action === 'catalog' ? {
-            actions: operationCatalog(), invocation: { allowedFields: Object.keys(invocationFields), types: invocationFields, requestField: 'request' },
+            actions: operationCatalog(), catalogueRevision: operationCatalogueRevision(), invocation: { allowedFields: Object.keys(invocationFields), types: invocationFields, requestField: 'request' },
         } : {
             ready: true, actionCount: Object.keys(operationCatalog()).length, node: process.version, nodeExecutable: process.execPath,
             liveWebSocket: Boolean(client.WebSocketTransport), responsesWebSocketPilot: Boolean(client.WebSocketTransport),
@@ -1891,7 +1898,7 @@ export function operationCatalog() {
         entry.usesNetwork ??= true;
         entry.mutatesRemoteState ??= name === 'workspace.trigger';
         entry.startsJob ??= startsJob.has(name);
-        entry.startsRemoteWork = entry.startsJob || [write, 'transfer', 'voice', 'render', 'pilot'].includes(entry.kind);
+        entry.startsRemoteWork = entry.startsJob || providerWorkActions.has(name);
         entry.credential ??= 'openai-project-api-key';
         entry.credentialSources = entry.credential === 'workspace-access-token'
             ? { node: 'OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN', powershell: 'WorkspaceToken parameter, environment, or configured Windows store' }
@@ -1901,6 +1908,12 @@ export function operationCatalog() {
         entry.cost = 'provider-dependent';
     }
     return catalog;
+}
+
+let catalogueRevision;
+export function operationCatalogueRevision() {
+    catalogueRevision ??= createHash('sha256').update(JSON.stringify(operationCatalog())).digest('hex').slice(0, 16);
+    return catalogueRevision;
 }
 
 async function runApiInvocation(client, invocation, emit) {

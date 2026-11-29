@@ -582,6 +582,44 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
     }
 });
 
+test('catalogue and installed protocol separate provider work, mutations, and network access', () => fixture(dir => {
+    const cases = [
+        ['responses.create', true, true, true],
+        ['audio.speech.create', true, false, false],
+        ['embeddings.create', true, false, false],
+        ['uploads.transfer', true, false, true],
+        ['vectorstores.files.create', true, false, true],
+        ['batches.cancel', false, false, true],
+        ['automations.pause', false, false, true],
+        ['automations.resume', false, false, true],
+        ['files.delete', false, false, true],
+        ['sessions.update', false, false, true],
+        ['models.list', false, false, false],
+    ];
+    const entry = fileURLToPath(new URL('../openai-agents.mjs', import.meta.url));
+    const direct = spawnSync(process.execPath, [entry, 'catalog'], { env: mcpTestEnv, encoding: 'utf8', timeout: 20000 });
+    assert.equal(direct.status, 0, direct.stderr || direct.error?.message);
+    const published = JSON.parse(direct.stdout);
+    const [, ...replies] = mcpReplies(dir, cases.map(([query]) =>
+        ['tools/call', { name: 'find_action', arguments: { query, limit: 1 } }]));
+    const [initialized] = mcpReplies(dir, []);
+    const digest = createHash('sha256').update(JSON.stringify(published.actions)).digest('hex').slice(0, 16);
+    assert.equal(published.catalogueRevision, digest);
+    assert.equal(initialized.serverInfo.version, '1.0.0+catalog.' + digest);
+    for (const [i, [action, startsRemoteWork, startsJob, mutatesRemoteState]] of cases.entries()) {
+        const result = JSON.parse(replies[i].content[0].text);
+        assert.equal(result.catalogueRevision, digest);
+        assert.equal(result.matches[0].action, action);
+        for (const observation of [published.actions[action], result.matches[0]]) {
+            assert.equal(observation.startsRemoteWork, startsRemoteWork, action);
+            assert.equal(observation.startsJob, startsJob, action);
+            assert.equal(observation.mutatesRemoteState, mutatesRemoteState, action);
+            assert.equal(observation.usesNetwork, true, action);
+        }
+    }
+    assert.deepEqual(discover('delete the session but leave its artifacts').matches, []);
+}));
+
 test('workbench discovery and MCP share policy, Unicode length and remote work metadata', () => fixture(dir => {
     const pilot = operationCatalog()['responses.pilot'];
     assert.equal(pilot.startsRemoteWork, true);

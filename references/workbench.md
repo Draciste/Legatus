@@ -19,7 +19,12 @@ $delegate = Join-Path $scripts 'openai-delegate.ps1'
 
 The search returns up to five matches by default, including the launcher,
 credential route, network use, possible remote state changes and job
-creation. Provider permissions and charges depend on the actual call.
+creation. `startsJob` identifies job, session, or turn starts.
+`startsRemoteWork` also covers actions that initiate provider processing,
+provisioning, or uploads. Cancel, pause, resume, and delete requests can still
+change remote state. Use `mutatesRemoteState` for those effects and
+`usesNetwork` for connectivity. Provider permissions and charges depend on
+the actual call.
 Common matches include a PowerShell example using the variables above.
 Read the [delegation guide](delegation.md) before retiring an unresolved attempt.
 Search for an exact action name to get its local contract. For natural-language
@@ -225,8 +230,13 @@ fi
 
 Omit both directory arguments for action discovery alone. To verify the full
 registration, check `codex mcp list` and start a new Codex session to load the
-server. Save checkpoints and results you want it to read in the corresponding
-directory.
+server. After an update, finish or reconcile work on the old connection and
+reconnect using the same registration. Compare `catalogueRevision` from a
+`find_action` call with `node scripts/openai-agents.mjs catalog` in the installed
+copy. The MCP handshake includes the same fingerprint in `serverInfo.version`.
+The fingerprint identifies the SDK action catalogue, and checking it stays
+offline. An older server may omit it. Save checkpoints and results you want
+the MCP tools to read in the corresponding directory.
 
 It offers `find_action`, `list_jobs` when a checkpoint directory is configured,
 and `read_result` when a result directory is configured. Both CLI discovery
@@ -236,7 +246,8 @@ action name shows its contract. Use the provider documentation to check
 preservation constraints before execution. Choose dedicated
 directories that hold only outputs you want the MCP client to be able to
 read and whose writers you trust. Use ordinary filesystem permissions to
-enforce this boundary. Result access is one regular file by basename up to 32 KiB.
+enforce this boundary. Result access is one regular UTF-8 file by basename up
+to 32 KiB. Supported extensions are `.json`, `.jsonl`, `.txt`, and `.md`.
 Unicode and spaces are supported. A refused result read can return a structured
 code such as `file_not_found`, `file_too_large` with `limitBytes`, or
 `invalid_utf8`. Use CLI or file tools for larger evidence. The server reads local data and uses no API key

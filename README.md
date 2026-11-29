@@ -36,7 +36,7 @@ independent AI lab without applying your usual personalization. It supports
 Linux, macOS and Windows. The [skill](SKILL.md) describes how an agent should
 select and use these routes.
 
-**Legatus Capabilites:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
+**Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
 
 ## Legatus OpenAI capabilities
 
@@ -193,9 +193,12 @@ when they can adequately perform the check.
 node --test "scripts/tests/*.test.mjs"
 pwsh -NoProfile -File scripts/tests/delegation.test.ps1
 pwsh -NoProfile -File scripts/tests/buffered-portability.test.ps1
+pwsh -NoProfile -File scripts/tests/runtime-repair.test.ps1
 ```
 
-Tests use synthetic requests and local fixtures. The [CI matrix](.github/workflows/portability.yml)
+Tests use synthetic requests and local fixtures. The runtime repair test
+installs the pinned dependencies in temporary state and needs access to
+the package registry or a suitable npm cache. The [CI matrix](.github/workflows/portability.yml)
 exercises a clean checkout with public dependencies and no API credentials.
 
 ## Field examples
