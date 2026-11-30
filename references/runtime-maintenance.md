@@ -13,7 +13,10 @@ launcher or a second dependency stack.
 version. Use the same number in the private runtime bundle manifest and the
 bundle's own lockfile metadata. The version command, local catalogue and
 MCP use the release number. GitHub tags use `v<VERSION>`. The Portability
-workflow checks tag and manifest agreement and exercises the local entry points.
+workflow runs the platform matrix for branch pushes, pull requests and manual
+runs. A tag push checks the tag and bundled versions once. For release evidence,
+find the successful matrix for the same commit, or dispatch Portability on the
+tag to run the full matrix for that exact revision.
 Dependency versions follow their own upstream releases. Readiness and
 qualification output list the OpenAI SDK version separately as `sdk`.
 

@@ -6,7 +6,32 @@ permissions:
   contents: read
 
 jobs:
+  tag-version:
+    # Release pushes often update the branch and tag together. Check the tag and run the
+    # full platform matrix on the branch or by explicit dispatch on the tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the tag matches the bundled release metadata
+        shell: pwsh
+        env:
+          LEGATUS_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $release = Get-Content scripts/RELEASE.json -Raw | ConvertFrom-Json
+          $package = Get-Content scripts/agents-sdk/package.json -Raw | ConvertFrom-Json
+          $lock = Get-Content scripts/agents-sdk/package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $version = $release.version
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $env:LEGATUS_REF_NAME -cne ('v' + $version) -or
+              $package.version -cne $version -or $lock.version -cne $version -or $lock.packages[''].version -cne $version) {
+            throw 'The tag and bundled Legatus versions must agree.'
+          }
+
   test:
+    if: github.event_name != 'push' || github.ref_type != 'tag'
     strategy:
       fail-fast: false
       matrix:
