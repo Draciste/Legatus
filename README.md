@@ -43,9 +43,11 @@ select and use these routes.
 
 **Deferred work at lower cost.** When a task can wait, Legatus can use
 discounted Responses Background processing for eligible requests or the Batch
-API for groups of independent requests. It helps compare current prices, model
-eligibility, completion windows, and shared queued input-token limits. It records
-job IDs so the agent can retrieve results later, even after an interruption.
+API for groups of independent requests. These options can substantially lower
+the price per token and the total API cost of the same workload. Legatus helps
+compare current prices, model eligibility, completion windows, and shared queued
+input-token limits. It records job IDs so the agent can retrieve results later,
+even after an interruption.
 See the [deferred work guide](references/deferred-work.md).
 
 ## Legatus OpenAI capabilities
