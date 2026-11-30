@@ -41,6 +41,13 @@ select and use these routes.
 
 **Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
 
+**Deferred work at lower cost.** When a task can wait, Legatus can use
+discounted Responses Background processing for eligible requests or the Batch
+API for groups of independent requests. It helps compare current prices, model
+eligibility, completion windows, and shared queued input-token limits. It records
+job IDs so the agent can retrieve results later, even after an interruption.
+See the [deferred work guide](references/deferred-work.md).
+
 ## Legatus OpenAI capabilities
 
 Listed in the order most useful for everyday Legatus work. Model and feature
