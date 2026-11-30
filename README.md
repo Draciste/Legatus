@@ -105,24 +105,24 @@ the provider evidence available for that run.
 Listed in the order most useful for everyday Legatus work. Model and feature
 availability depends on the selected OpenAI project and credentials.
 
-1. [Responses API](references/api-workflows.md) for general analysis,
+1. [OpenAI Responses API](references/api-workflows.md) for general analysis,
    delegation, structured outputs, and tools such as web and file search.
    Legatus can stream, submit in the background, and resume supported work.
-2. [Agents API and Workspace Agents](references/agents-api.md) for managed
+2. [OpenAI Agents API and Workspace Agents](references/agents-api.md) for managed
    sessions, multi-step work, and retrieval of turns and artifacts.
    [Workspace Agents](references/extended-workflows.md#workspace-agents) can
    trigger configured workflows with their own credential.
-3. [Batch API and deferred work](references/deferred-work.md) for independent
+3. [OpenAI Batch API and deferred work](references/deferred-work.md) for independent
    requests that can wait, with job tracking and result recovery.
-4. [Decisions API](references/api-workflows.md#decisions-and-structured-outputs)
+4. [OpenAI Decisions API](references/api-workflows.md#decisions-and-structured-outputs)
    for classification, scoring, and routing from typed answers.
 5. [OpenAI Daybreak](references/agents-api.md#optional-daybreak) for defensive
    analysis through Responses or Agents, with eligible models such as
    GPT‑6 Cyber when the API project has the required approval.
-6. [Images API](references/api-workflows.md#files-tools-and-media) for
+6. [OpenAI Images API](references/api-workflows.md#files-tools-and-media) for
    generation and editing with GPT‑Image 2.6 Sunburst or Flare, and local
    checks on saved image files.
-7. [Audio and GPT‑Live](references/extended-workflows.md#gpt-live-and-recording)
+7. [OpenAI Audio and GPT‑Live](references/extended-workflows.md#gpt-live-and-recording)
    for speech synthesis, transcription, and voice sessions with GPT‑Live 1.1,
    including capture of audio and available transcripts.
 8. [OpenAI API resource operations](references/api-workflows.md#files-tools-and-media)
@@ -137,8 +137,8 @@ and their arguments.
 ## Included components
 
 Every Legatus installation includes the [skill](SKILL.md) and action catalogue,
-the [Node and PowerShell launchers](references/api-workflows.md), the local
-[delegation and recovery tools](references/delegation.md), and the
+the [Node.js and Microsoft PowerShell launchers](references/api-workflows.md),
+the local [delegation and recovery tools](references/delegation.md), and the
 [workbench](references/workbench.md). Result validation, runtime installation
 and automated tests are part of the project.
 
@@ -149,7 +149,7 @@ access use dedicated local directories.
 
 ## Install from source
 
-Node.js **22+** and npm are required. A standard Legatus installation in Codex
+Node.js **22+** and npm are required. A standard Legatus installation in OpenAI Codex
 also requires both of the following companion tools.
 
 1. Install the [official OpenAI CLI](https://developers.openai.com/api/docs/libraries/openai-cli).
@@ -170,7 +170,8 @@ also requires both of the following companion tools.
 The core HTTP and SDK paths use their own project credential and also work in
 headless environments or agent hosts without the Platform app.
 
-Install the locked SDK and check the local interface from the checkout root.
+Install the locked [OpenAI JavaScript and TypeScript SDK](https://github.com/openai/openai-node)
+and check the local interface from the checkout root.
 
 ```text
 npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional
@@ -242,11 +243,11 @@ for updates, offline installation and separate state roots, and
 
 ## Optional tools
 
-- [Codex Security CLI](https://learn.chatgpt.com/docs/security/cli/reference)
+- [OpenAI Codex Security CLI](https://learn.chatgpt.com/docs/security/cli/reference)
   runs defensive repository reviews from a local checkout and returns
   findings and coverage for inspection. Legatus can call it through its
   native or Windows WSL route.
-- [Plugin Eval](SKILL.md#optional-integrations) evaluates Codex skills and
+- [OpenAI Plugin Eval](SKILL.md#optional-integrations) evaluates Codex skills and
   plugins, including whether Codex discovers and uses the intended workflows.
 - [OpenAI tiktoken](SKILL.md#token-counts) counts tokens in local text offline
   when the matching encoding is cached. Legatus uses the API input-count
