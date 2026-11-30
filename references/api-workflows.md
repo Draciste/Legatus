@@ -390,8 +390,10 @@ Use returned references or quotes to check which material the review used.
 - Treat the SDK download path as ready after the successful publication
   receipt. It includes the transferred SHA-256 and publication evidence.
   Choose an output directory whose path components stay under trusted write
-  control. Portable path checks compare directory identity before and after
-  publication. They do not make the check and filesystem operation atomic.
+  control. Linux anchors staging, publication and cleanup to a verified open
+  directory via `/proc/self/fd`. macOS and Windows compare directory identity
+  before and after publication using path checks, with a race window between
+  verification and the filesystem operation.
   On file systems requiring an exclusive-copy fallback, the destination can
   be visible while provisional. After interruption reconcile the destination
   before retrying. A result with `atomic=false` identifies this fallback.

@@ -1,8 +1,7 @@
-import { open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
-import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
+import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { parseApiJson } from './openai-json.mjs';
 
 const url = 'wss://api.openai.com/v1/live/sessions';
@@ -43,7 +42,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
     if (target) await checkPublicationTarget(target);
     else target = await pinPublicationTarget(destination);
     const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
-    const output = await open(temporary, 'wx+', 0o600);
+    const output = await openStagedArtifact(temporary, 'wx+', target);
     let staged;
     let socket;
     let receivedBytes = 0;

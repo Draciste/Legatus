@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
-import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
+import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
 
 const maxRows = 50000;
@@ -209,7 +209,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     const seen = new Set();
     if (target) await checkPublicationTarget(target);
     const temporary = target && path.join(target.parent, '.legatus-part-' + randomUUID());
-    const writer = temporary && await open(temporary, 'wx', 0o600);
+    const writer = temporary && await openStagedArtifact(temporary, 'wx', target);
     const retryHash = writer && createHash('sha256');
     let retryBytes = 0, staged;
     try {

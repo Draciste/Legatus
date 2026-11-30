@@ -200,6 +200,8 @@ foreach ($operation in 'Responses','InputTokens') {
     } 'validation'
 }
 $doctorFields = 'powershell,transportSource,agentsEntry,cli,codexSecurity,wslExecutable,tokenizer'
+Assert-LocalApiFailure { & $helper -Operation Responses -Transport Cli -Json '{"model":"fixture","input":"text"}' } 'validation'
+Assert-LocalApiFailure { & $helper -Operation Models -AllowCliManagedRetries } 'validation'
 if ($IsWindows) {
     $inventory = & $helper -Operation Doctor
     Assert-Equal ($inventory.PSObject.Properties.Name -join ',') $doctorFields 'Windows Doctor changed its output fields.'
@@ -348,7 +350,7 @@ printf '%s\n' 'v22.1.0'
     Assert-Equal $inventory.readiness.node.version '22.1.0' 'Doctor did not probe the PATH Node executable.'
     Assert-Equal $inventory.codexSecurity $true 'Doctor did not discover the PATH Codex Security executable.'
 
-    $result = & $helper -Operation Responses -Transport Cli -Json '{"model":"fixture","input":"text"}' -IncludeReceipt -ClientRequestId 'fixture-check'
+    $result = & $helper -Operation Responses -Transport Cli -AllowCliManagedRetries -Json '{"model":"fixture","input":"text"}' -IncludeReceipt -ClientRequestId 'fixture-check'
     Assert-Equal $result.receipt.clientRequestId 'fixture-check' 'The CLI lost the correlation ID.'
     Assert-Equal $result.receipt.responseId 'resp_fixture' 'The CLI lost the response ID.'
     $request = Get-Content -LiteralPath (Join-Path $temp 'request.json') -Raw | ConvertFrom-Json

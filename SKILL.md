@@ -165,8 +165,11 @@ read-only results, such as a model list, when diagnosing the primary transport.
 Check whether the provider accepted an earlier write before replaying it on
 another transport. Linux/macOS discovers `openai` on `PATH`. Windows uses
 `%LOCALAPPDATA%\Programs\OpenAI-CLI\bin\openai.exe`.
-The helper passes Responses JSON through explicit `--request-file -`. CLI
-1.56.1 can retry a Responses POST on some transient errors. For InputTokens
+The helper passes Responses JSON through explicit `--request-file -`. Use HTTP
+for a single Responses attempt. The CLI can retry a POST after a transient
+error, so Responses with `-Transport Cli` requires `-AllowCliManagedRetries`.
+Accept it only when potential duplicate work and charges fit the task.
+The client request ID is for correlation. For InputTokens
 use HTTP or SDK `responses.inputtokens` for whole-request counting. The
 helper rejects the native InputTokens route because it can silently miss
 implicit stdin on Windows. The

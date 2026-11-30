@@ -10,6 +10,8 @@ param(
     [ValidateSet('Http', 'Cli', 'Wsl')]
     [string]$Transport = 'Http',
 
+    [switch]$AllowCliManagedRetries,
+
     [string[]]$SecurityArgs,
 
     [ValidateSet('Submit', 'List', 'Get', 'Cancel', 'File')]
@@ -817,6 +819,12 @@ if ($PSBoundParameters.ContainsKey('Transport')) {
     }
 } elseif ($Operation -in 'Batch', 'Security', 'SecurityLogin') {
     $Transport = 'Cli'
+}
+if ($AllowCliManagedRetries -and ($Operation -ne 'Responses' -or $Transport -ne 'Cli')) {
+    Stop-LocalApiSetup '-AllowCliManagedRetries applies only to Responses with -Transport Cli.'
+}
+if ($Operation -eq 'Responses' -and $Transport -eq 'Cli' -and !$AllowCliManagedRetries) {
+    Stop-LocalApiSetup 'The native CLI can repeat a Responses POST after a transport failure. Use -Transport Http for a single attempt, or explicitly select -AllowCliManagedRetries if duplicate work is acceptable.'
 }
 if ($Operation -ne 'Batch' -and ($PSBoundParameters.ContainsKey('BatchAction') -or
     $PSBoundParameters.ContainsKey('BatchTarget') -or $PSBoundParameters.ContainsKey('BatchAfter'))) {

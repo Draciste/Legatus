@@ -15,7 +15,7 @@ import { verifySpeech } from './openai-speech-structure.mjs';
 import { runLiveAudio } from './openai-live.mjs';
 import { runResponsesPilot } from './openai-responses-pilot.mjs';
 import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } from './openai-responses-steer.mjs';
-import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
+import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { hasInvalidCompactionInput, responseOutputIssue, trackResponseStream } from './openai-stream-integrity.mjs';
@@ -608,13 +608,14 @@ async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warni
             parents.set(admitted.parent, admitted);
         }
         for (const admitted of parents.values()) {
-            await checkPublicationTarget(admitted);
             const probe = path.join(admitted.parent, '.legatus-probe-' + randomUUID());
-            const file = await open(probe, 'wx', 0o600);
-            const entry = { target: probe, file };
+            const file = await openStagedArtifact(probe, 'wx', admitted);
             try {
-                await checkPublicationTarget(admitted);
-                await discardReservation(entry);
+                const identity = await file.stat({ bigint: true });
+                await file.close();
+                if (identity.size !== 0n || !await discardStagedArtifact(probe, identity, admitted)) {
+                    throw Error('Could not confirm cleanup of the empty output probe.');
+                }
             } catch (error) {
                 await file.close().catch(() => {});
                 warnings.push({ resource: 'local-output', phase: 'probe-cleanup', probeName: path.basename(probe), ...errorDetails(error) });
@@ -654,7 +655,7 @@ async function saveDownload(response, destination, signal, { speech, recording, 
     if (target) await checkPublicationTarget(target);
     else target = await pinPublicationTarget(destination);
     const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
-    const file = await open(temporary, speech || recording ? 'wx+' : 'wx', 0o600);
+    const file = await openStagedArtifact(temporary, speech || recording ? 'wx+' : 'wx', target);
     const checksum = createHash('sha256');
     let bytes = 0, media, staged;
     try {

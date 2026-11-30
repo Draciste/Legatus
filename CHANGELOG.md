@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.6](https://github.com/Draciste/Legatus/releases/tag/v0.1.6) | 2026-11-30 | Require an explicit opt-in for CLI-managed Responses retries. Anchor Linux artifact staging, publication and cleanup to a verified directory. |
 | [0.1.5](https://github.com/Draciste/Legatus/releases/tag/v0.1.5) | 2026-11-30 | Validate original UTF-8 bytes and exact numbers in SSE. Reject ambiguous Batch counts and incomplete File metadata. Validate typed Decisions requests, compare transcription timing with measurable source audio, preserve well-formed Live transcripts, and separate Workspace acceptance from status and link verification. |
 | [0.1.4](https://github.com/Draciste/Legatus/releases/tag/v0.1.4) | 2026-11-29 | Preserve exact token values across HTTP, SSE, WebSocket and PowerShell. Verify Admin buckets and token totals, requested vector-store attachments, Batch and File metadata, Conversations, Decisions, transcript annotations, provenance dates and conflicting storage receipts. |
 | [0.1.3](https://github.com/Draciste/Legatus/releases/tag/v0.1.3) | 2026-11-29 | Preserve the effective Responses storage setting across recovery. Verify returned page limits, Admin time windows and token totals, vector-store readiness, Decisions and attachment acknowledgements, transcript timestamps, compaction output IDs, and buffered result types. |

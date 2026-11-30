@@ -42,13 +42,54 @@ export async function checkPublicationTarget(target) {
     throw artifactError('ARTIFACT_DIRECTORY_UNVERIFIED', 'Artifact parent differs from the admitted directory.');
 }
 
+async function inPublicationDirectory(target, operation) {
+    await checkPublicationTarget(target);
+    if (process.platform !== 'linux') return operation(target.parent);
+
+    let handle;
+    try {
+        handle = await open(target.parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        const actual = await handle.stat(statOptions);
+        const directory = `/proc/self/fd/${handle.fd}`;
+        if (!actual.isDirectory() || actual.dev !== target.identity.dev || actual.ino !== target.identity.ino ||
+            await realpath(directory) !== target.parent) {
+            throw artifactError('ARTIFACT_DIRECTORY_UNVERIFIED', 'Artifact directory handle differs from the admitted directory.');
+        }
+        return await operation(directory);
+    } catch (cause) {
+        if (cause.code === 'ENOENT' && !handle) {
+            throw artifactError('ARTIFACT_DIRECTORY_UNVERIFIED', 'Artifact directory no longer exists.', cause);
+        }
+        throw cause;
+    } finally {
+        await handle?.close();
+    }
+}
+
+function stagedName(filename, target) {
+    if (path.dirname(filename) !== target.parent) {
+        throw artifactError('ARTIFACT_STAGING_CHANGED', 'Staged artifact must be in the admitted directory.');
+    }
+    return path.basename(filename);
+}
+
+export function openStagedArtifact(filename, flags, target) {
+    const name = stagedName(filename, target);
+    return inPublicationDirectory(target, parent => open(path.join(parent, name), flags, 0o600));
+}
+
 // When the path or file changed, leave it for reconciliation without deleting it.
 export async function discardStagedArtifact(filename, identity, target) {
-    if (!identity) return;
+    if (!identity) return false;
     try {
-        await checkPublicationTarget(target);
-        if (sameFile(identity, await lstat(filename, statOptions))) await unlink(filename);
-    } catch { /* Ownership is unconfirmed. */ }
+        const name = stagedName(filename, target);
+        return await inPublicationDirectory(target, async parent => {
+            const staged = path.join(parent, name);
+            if (!sameFile(identity, await lstat(staged, statOptions))) return false;
+            await unlink(staged);
+            return true;
+        });
+    } catch { return false; }
 }
 
 function sameFile(first, second) {
@@ -99,8 +140,7 @@ async function describeFailedCopy(destination, created) {
     }
 }
 
-async function copyExclusively(source, snapshot, target, expectedSha256, signal) {
-    const { destination } = target;
+async function copyExclusively(source, snapshot, destination, target, expectedSha256, signal) {
     await checkPublicationTarget(target);
     signal?.throwIfAborted();
     const output = await open(destination, 'wx+', 0o600);
@@ -138,6 +178,12 @@ export async function publishFile(temporary, filename, { expectedBytes, expected
         throw TypeError('Artifact expectations must be an exact byte count and a hexadecimal SHA-256 digest.');
     }
     const digest = expectedSha256?.toLowerCase();
+    const staging = stagedName(temporary, target);
+    return inPublicationDirectory(target, parent => publishInDirectory(path.join(parent, staging),
+        path.join(parent, path.basename(destination)), target, expectedBytes, digest, signal));
+}
+
+async function publishInDirectory(temporary, destination, target, expectedBytes, digest, signal) {
     signal?.throwIfAborted();
     const stagedPath = await lstat(temporary, statOptions);
     if (!stagedPath.isFile() || stagedPath.size > BigInt(Number.MAX_SAFE_INTEGER) ||
@@ -157,7 +203,7 @@ export async function publishFile(temporary, filename, { expectedBytes, expected
             await link(temporary, destination);
         } catch (error) {
             if (!copyFallbackCodes.has(error.code)) throw error;
-            return await copyExclusively(source, snapshot, target, digest, signal);
+            return await copyExclusively(source, snapshot, destination, target, digest, signal);
         }
         try {
             await checkFinalPath(destination, snapshot);
