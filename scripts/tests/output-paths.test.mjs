@@ -124,7 +124,7 @@ test('preflight distinguishes file creation from directory creation and leaves n
         }
 
         filesystem.open = async (...args) => {
-            if (dirname(args[0]) === folder && args[1] === 'wx') throw denied;
+            if (args[1] === 'wx' && await realpath(dirname(args[0])) === folder) throw denied;
             return original.open(...args);
         };
         syncBuiltinESMExports();
@@ -148,11 +148,11 @@ test('final media name appears only at publication, including when scratch clean
     let denyCleanup = false, calls = 0;
     try {
         filesystem.open = async (...args) => {
-            if (args[0] === output && args[1] === 'wx') creates.push(calls);
+            if (args[1] === 'wx' && basename(args[0]) === basename(output) && await realpath(dirname(args[0])) === folder) creates.push(calls);
             return original.open(...args);
         };
         filesystem.unlink = async (file) => {
-            if (denyCleanup && dirname(file) === folder) {
+            if (denyCleanup && await realpath(dirname(file)) === folder) {
                 throw Object.assign(Error('Fixture denies deletion'), { code: 'EPERM' });
             }
             return original.unlink(file);
