@@ -41,6 +41,13 @@ select and use these routes.
 
 **Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
 
+**Remote work and execution.** Delegate code review, research, or data analysis
+through Responses. When a task needs a terminal or Python, use Hosted Shell or
+Code Interpreter in an OpenAI-managed container. Legatus can retrieve files
+produced by those tools or by a managed Agent session.
+[Remote lab](#responses-api-as-a-remote-lab) ·
+[Containers and artifacts](references/extended-workflows.md#responses-containers-and-agent-artifacts)
+
 **Deferred work at lower cost.** When a task can wait, Legatus can use
 discounted Responses Background processing for eligible requests or the Batch
 API for groups of independent requests. These options can substantially lower
@@ -49,6 +56,44 @@ compare current prices, model eligibility, completion windows, and shared queued
 input-token limits. It records job IDs so the agent can retrieve results later,
 even after an interruption.
 See the [deferred work guide](references/deferred-work.md).
+
+**Plan cost and capacity.** Count input tokens for a supported request,
+estimate cost and rate-limit headroom before submission, and inspect prompt-cache
+diagnostics on demand. A connected OpenAI Platform app can also show account
+details such as remaining credits and recorded usage. Estimates are advisory.
+[Forecasts and usage](references/workbench.md#advisory-forecast-and-observed-usage) ·
+[Platform billing](references/platform-billing.md)
+
+**Manage running work.** Follow events, continue a managed Agent session across
+turns, and request a best-effort session spend limit where supported. Legatus
+can also submit work through the server-hosted Multi-agent route and send a
+mid-turn update through a supported steering connection.
+[Managed sessions](references/agents-api.md) ·
+[Responses controls](references/api-workflows.md#on-demand-responses-controls)
+
+**Recover results after an interruption.** Save job and artifact references in
+local checkpoints, identify the next status or retrieval call, and collect
+available results later. For a partly completed Batch, Legatus can reconcile
+completed, failed, and missing entries before preparing a selective retry.
+[Checkpoints](references/agents-api.md#watch-continue-and-recover) ·
+[Batch recovery](references/workbench.md#recover-a-partly-completed-batch)
+
+**Structured decisions and reports.** Use Decisions for typed classifications,
+choices, and scores that can route later work. Use Responses structured outputs
+for generated reports or records that follow a supplied JSON schema.
+[Decisions and structured outputs](references/api-workflows.md#decisions-and-structured-outputs)
+
+**Images, audio, and live voice.** Generate or edit images, synthesize speech,
+transcribe recordings, and run supported GPT-Live sessions. Legatus can save
+media locally and check supported file formats and evidence of completeness.
+[Files, tools, and media](references/api-workflows.md#files-tools-and-media) ·
+[GPT-Live and recording](references/extended-workflows.md#gpt-live-and-recording)
+
+**Defensive reviews with Daybreak.** Send an authorized defensive review of
+supplied code or evidence through Responses or Agents when the selected API
+project has Daybreak access. The receipt records the requested program and
+the provider evidence available for that run.
+[Daybreak access and receipts](references/agents-api.md#optional-daybreak)
 
 ## Legatus OpenAI capabilities
 
