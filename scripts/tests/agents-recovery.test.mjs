@@ -316,6 +316,7 @@ test('Live keeps an identified early close distinct from complete input and igno
 
 test('Live publishes one ordered PCM clip from multiple ordinary audio chunks', async () => {
     const pcm = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+    let exactUsage = '1';
     class AudioReply extends EventTarget {
         readyState = 1;
         bufferedAmount = 0;
@@ -330,9 +331,13 @@ test('Live publishes one ordered PCM clip from multiple ordinary audio chunks', 
                 for (const chunk of [pcm.subarray(0, 3), pcm.subarray(3, 6), pcm.subarray(6)]) {
                     this.emit({ type: 'session.output_audio.delta', delta: chunk.toString('base64') });
                 }
+                if (exactUsage !== '1') for (const type of ['input_transcript', 'output_transcript']) {
+                    this.emit({ type: `session.${type}.delta`, delta: 'a'.repeat(65535) + '\ud83d' });
+                    this.emit({ type: `session.${type}.delta`, delta: '\ude00z' });
+                }
             }
             if (type === 'session.close') this.emit({ type: 'session.closed', session: { id: 'live_fixture' },
-                reason: 'close_requested', usage: { seconds: 1 } });
+                reason: 'close_requested', usage: { seconds: JSON.rawJSON(exactUsage) } });
         }
         close() {}
     }
@@ -360,6 +365,15 @@ test('Live publishes one ordered PCM clip from multiple ordinary audio chunks', 
         assert.equal(result.lines[0].data.outputComplete, true);
         assert.equal(result.lines[0].data.audio.partial, false);
         assert.equal(writes, 1);
+        exactUsage = '-1e-400';
+        const underflow = await invoke(client, 'live.audio', { inputFile, outputFile: join(folder, 'underflow.pcm'), request });
+        assert.equal(underflow.exit, 1);
+        assert.equal(underflow.lines[0].receipt.liveUsageVerification, 'invalid');
+        assert.equal(underflow.lines[0].data.outputComplete, true);
+        assert.equal(underflow.lines[0].data.transcriptTruncated, true);
+        for (const field of ['inputTranscript', 'outputTranscript']) {
+            assert.equal(underflow.lines[0].data[field], 'a'.repeat(65535));
+        }
         assert.deepEqual(await readFile(outputFile), pcm);
     } finally {
         filesystem.open = originalOpen;

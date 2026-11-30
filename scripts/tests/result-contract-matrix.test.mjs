@@ -100,12 +100,25 @@ test('Admin interval checks preserve raw overlapping pages and distinguish group
 });
 
 test('create, read, list, and wait distinguish malformed metadata from valid partial results', async () => {
-    const file = { id: 'file-fixture', object: 'file', filename: 'fixture.txt', bytes: 8, purpose: 'user_data' };
+    const file = { id: 'file-fixture', object: 'file', filename: 'fixture.txt', bytes: 8, purpose: 'user_data', created_at: 1 };
     const page = value => ({ object: 'list', data: [value], has_more: false });
-    for (const [update, expected] of [[{}, 0], [{ bytes: null }, 0], [{ bytes: -1 }, 1], [{ bytes: '8' }, 1], [{ filename: 42 }, 1]]) {
+    for (const [update, expected] of [[{}, 0], [{ bytes: null }, 0], [{ bytes: -1 }, 1], [{ bytes: '8' }, 1],
+        [{ filename: 42 }, 1], [{ filename: undefined }, 1], [{ purpose: undefined }, 1],
+        [{ bytes: undefined }, 1], [{ created_at: '1' }, 1], [{ created_at: undefined }, 1]]) {
         assert.equal((await run('files.retrieve', { ...file, ...update }, { id: file.id })).exit, expected);
         assert.equal((await run('files.list', page({ ...file, ...update }))).exit, expected);
     }
+    const folder = await mkdtemp(join(tmpdir(), 'legatus-file-metadata-'));
+    try {
+        const inputFile = join(folder, file.filename);
+        await writeFile(inputFile, 'fixture!');
+        for (const [update, expected] of [[{}, 0], [{ bytes: null }, 0], [{ filename: undefined }, 1],
+            [{ purpose: undefined }, 1], [{ bytes: undefined }, 1], [{ created_at: '1' }, 1]]) {
+            const created = await run('files.create', { ...file, ...update }, { inputFile, request: { purpose: file.purpose } });
+            assert.equal(created.exit, expected);
+            assert.equal(created.result.receipt.observedFileId, file.id);
+        }
+    } finally { await rm(folder, { recursive: true, force: true }); }
     const create = { input_file_id: file.id, completion_window: '24h', endpoint: '/v1/responses' };
     const batch = { ...create, id: 'batch_fixture', object: 'batch', status: 'completed' };
     for (const [counts, expected] of [[{ total: 3, completed: 3, failed: 0 }, 0], [undefined, 0],
@@ -139,6 +152,61 @@ test('Responses event usage is checked before decimal rounding can reach Workben
             assert.equal(estimate.observedTokens?.input ?? null, expected ? null : 7);
         }
     }
+});
+
+test('SSE keeps valid prefix and rejects damaged bytes before delivery on both SDK routes', async () => {
+    const response = { type: 'response.created', sequence_number: 0,
+        response: { id: 'resp_fixture', object: 'response', status: 'in_progress' } };
+    const session = { type: 'agent.session.created', event_id: 'evt_created', session_id: 'sess_fixture',
+        session: { id: 'sess_fixture', object: 'agent.session', status: 'active', spend_control: { limit: 50, consumed: 0 } } };
+    const framing = (event, eol) => Buffer.from(`data: ${JSON.stringify(event)}${eol}${eol}`);
+    const stream = chunks => new Response(new ReadableStream({ start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+    const badEvent = Buffer.concat([Buffer.from('data: {"type":"note","text":"'), Buffer.from([0xc3, 0x28]),
+        Buffer.from('"}\n\n')]);
+    const folder = await mkdtemp(join(tmpdir(), 'legatus-stream-integrity-'));
+    try {
+        for (const [action, record, request, known, fields] of [
+            ['responses.create', response, { model: 'fixture', input: 'Fixture', stream: true }, 'resourceId', {}],
+            ['sessions.create', session, { agent: { model: 'fixture' }, spend_control: { limit: 50 }, stream: true }, 'sessionId', {}],
+            ['sessions.events.stream', session, {}, 'sessionId', { id: 'sess_fixture' }],
+        ]) {
+            for (const [name, eol] of [['lf', '\n'], ['crlf', '\r\n'], ['cr', '\r']]) {
+                const prior = framing(record, eol);
+                const eventFile = join(folder, `${action}-${name}.jsonl`);
+                const observed = await run(action, stream([Buffer.concat([prior, badEvent])]), { request, eventFile, ...fields });
+                assert.equal(observed.calls, 1);
+                assert.equal(observed.exit, 1);
+                assert.equal(observed.result.localCode, 'invalid_stream_utf8');
+                assert.equal(observed.result.receipt[known], record.response?.id ?? record.session.id);
+                assert.equal(observed.result.savedEventPrefixCount, 1);
+                const saved = (await readFile(eventFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+                assert.deepEqual(saved.map(row => row.event), [record]);
+            }
+        }
+        const terminal = { type: 'agent.session.turn.completed', event_id: 'evt_completed', session_id: 'sess_fixture',
+            turn_id: 'turn_fixture', subagent_id: null, turn: { id: 'turn_fixture', session_id: 'sess_fixture', status: 'completed' } };
+        const started = { ...terminal, type: 'agent.session.turn.created', event_id: 'evt_started',
+            turn: { ...terminal.turn, status: 'created' } };
+        const literal = { ...session, session: { ...session.session, metadata: { note: 'ž �(' } } };
+        const good = Buffer.concat([framing(literal, '\r\n'), framing(started, '\r\n'), framing(terminal, '\r\n')]);
+        const request = { agent: { model: 'fixture' }, spend_control: { limit: 50 }, stream: true };
+        const valid = await run('sessions.create', stream(Array.from(good, byte => Uint8Array.of(byte))), { request });
+        assert.equal(valid.exit, 0);
+        assert.equal(valid.result.receipt.sessionBudget.verification, 'matched');
+        const fractional = good.toString().replace('"limit":50', '"limit":50.0000000000000001');
+        const mismatch = await run('sessions.create', stream([Buffer.from(fractional)]), { request });
+        assert.equal(mismatch.exit, 1);
+        assert.equal(mismatch.result.receipt.sessionId, 'sess_fixture');
+        assert.equal(mismatch.result.receipt.sessionBudget.verification, 'not-reported');
+        const incomplete = await run('sessions.create', stream([Buffer.concat([framing(session, '\n'),
+            Buffer.from('data: {"text":"'), Buffer.from([0xc3])])]), { request });
+        assert.equal(incomplete.exit, 1);
+        assert.equal(incomplete.result.localCode, 'invalid_stream_utf8');
+        assert.equal(incomplete.result.receipt.sessionId, 'sess_fixture');
+    } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
 test('vector acknowledgements and conversation items distinguish absent evidence from wrong evidence', async () => {
@@ -180,7 +248,8 @@ test('transcript annotations and provenance dates preserve valid empty or nullab
     const folder = await mkdtemp(join(tmpdir(), 'legatus-result-evidence-'));
     try {
         const inputFile = join(folder, 'fixture.wav');
-        await writeFile(inputFile, Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000000', 'hex'));
+        const header = Buffer.from('52494646247d000057415645666d74201000000001000100803e0000007d00000200100064617461007d0000', 'hex');
+        await writeFile(inputFile, Buffer.concat([header, Buffer.alloc(32000)]));
         const word = { word: 'Fixture', start: 0, end: 1 };
         const transcript = { text: 'Fixture', duration: 1, language: 'english' };
         const request = { model: 'whisper-1', response_format: 'verbose_json', timestamp_granularities: ['word'] };
@@ -189,6 +258,24 @@ test('transcript annotations and provenance dates preserve valid empty or nullab
             const measured = await run('audio.transcriptions.create', result, { inputFile, request });
             assert.equal(measured.exit, expected);
             assert.deepEqual(measured.result.receipt.transcriptTimingVerification?.emptyText, expected ? ['word'] : undefined);
+        }
+        const outside = await run('audio.transcriptions.create', { ...transcript, duration: 100, words: [{ ...word, end: 99 }] },
+            { inputFile, request });
+        assert.equal(outside.exit, 1);
+        assert.equal(outside.result.receipt.transcriptSourceAudio.seconds, 1);
+        assert.equal(outside.result.receipt.transcriptTimingVerification.reason, 'input-duration-mismatch');
+        assert.equal(outside.result.data.text, transcript.text);
+        const diarized = await run('audio.transcriptions.create', { ...transcript, duration: 100, segments: [
+            { type: 'transcript.text.segment', id: 'seg_one', speaker: 'A', text: transcript.text, start: 98, end: 99 },
+        ] }, { inputFile, request: { model: 'gpt-4o-transcribe-diarize', response_format: 'diarized_json' } });
+        assert.equal(diarized.exit, 1);
+        assert.equal(diarized.result.receipt.transcriptTimingVerification.reason, 'input-duration-mismatch');
+        for (const seconds of [1, 100]) {
+            const plain = await run('audio.transcriptions.create', { text: transcript.text, usage: { type: 'duration', seconds } },
+                { inputFile, request: { model: 'gpt-4o-transcribe', response_format: 'json' } });
+            assert.equal(plain.exit, seconds === 1 ? 0 : 1);
+            assert.equal(plain.result.receipt.transcriptDurationUsageVerification.state,
+                seconds === 1 ? 'consistent-with-input' : 'unverified');
         }
         for (const [timestamp, expected] of [[null, 0], ['2024-02-29T01:20:00+01:00', 0], ['2026-02-30T01:20:00Z', 1], ['1900-02-29T01:20:00Z', 1]]) {
             const result = { object: 'content_provenance_check', created_at: 1, results: [
@@ -204,6 +291,10 @@ test('transcript annotations and provenance dates preserve valid empty or nullab
 test('incomplete Decisions requests never dispatch', async () => {
     const valid = { model: 'fixture', input: 'Fixture', questions: [{ type: 'predicate', instructions: 'Evaluate the fixture.' }] };
     for (const patch of [{ model: undefined }, { input: undefined }, { questions: [{ type: 'predicate' }] },
+        { questions: [{ type: 'predicate', instructions: [null] }] },
+        { questions: [{ type: 'score', instructions: 'Evaluate.' }] },
+        { questions: [{ type: 'choice', instructions: 'Pick.' }] },
+        { questions: [{ type: 'choice', instructions: 'Pick.', choices: [{ value: true }, { value: true }] }] },
         { questions: Array(401).fill(valid.questions[0]) }]) {
         const measured = await run('decisions.create', {}, { request: { ...valid, ...patch } });
         assert.equal(measured.calls, 0);
@@ -240,7 +331,7 @@ test('vector store readiness checks the status and complete file counts in each 
         }
     }
     for (const [action, row, id] of [
-        ['files.list', { id: 'file_one', object: 'file' }],
+        ['files.list', { id: 'file_one', object: 'file', filename: 'fixture.txt', purpose: 'user_data', bytes: null, created_at: 1 }],
         ['vectorstores.list', valid],
         ['vectorstores.files.list', { id: 'file_one', object: 'vector_store.file', vector_store_id: valid.id }, valid.id],
     ]) {
@@ -435,7 +526,7 @@ test('session event acknowledgements distinguish dispatch, HTTP status and the r
 
 test('multipart direct completion retains the observed File identity when metadata disagree', async () => {
     const options = { id: 'upload_fixture', request: { part_ids: ['part_fixture'] } };
-    const file = { object: 'file', id: 'file-fixture', filename: 'original.txt', purpose: 'assistants', bytes: null };
+    const file = { object: 'file', id: 'file-fixture', filename: 'original.txt', purpose: 'assistants', bytes: null, created_at: 1 };
     const result = { object: 'upload', id: options.id, status: 'completed', bytes: 8, filename: file.filename,
         purpose: file.purpose, file };
     const accepted = await run('uploads.complete', result, options);

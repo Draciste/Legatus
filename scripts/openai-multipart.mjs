@@ -24,14 +24,13 @@ export function checkUploadMetadata(value, expected = {}) {
 }
 
 export function checkFileMetadata(file) {
-    if (file.bytes != null && (!Number.isSafeInteger(file.bytes) || file.bytes < 0)) {
+    if (file.bytes !== null && (!Number.isSafeInteger(file.bytes) || file.bytes < 0)) {
         throw Error('File metadata does not contain a valid byte count.');
     }
-    for (const field of ['filename', 'purpose']) {
-        if (file[field] !== undefined && (typeof file[field] !== 'string' || !file[field].trim())) {
-            throw Error(`File metadata does not contain a valid ${field}.`);
-        }
+    if (!Number.isSafeInteger(file.created_at) || file.created_at < 0) {
+        throw Error('File metadata does not contain a valid Unix creation timestamp.');
     }
+    checkUploadMetadata(file);
 }
 
 export function checkUploadedFile(file, receipt, bytes, ...expectedMetadata) {
@@ -43,7 +42,6 @@ export function checkUploadedFile(file, receipt, bytes, ...expectedMetadata) {
     if (file.bytes !== null && file.bytes !== bytes) {
         throw Error('Completed upload and its File disagree on the byte count.');
     }
-    checkUploadMetadata(file);
     for (const expected of expectedMetadata) checkUploadMetadata(file, expected);
     return file.id;
 }

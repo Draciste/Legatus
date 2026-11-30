@@ -74,7 +74,8 @@ test('exact list selectors distinguish matches, conflicts, and missing observati
     });
     for (const [action, id, request, queryField, expected, row, wrong, absent] of [
         ['files.list', undefined, { purpose: 'user_data' }, 'purpose', 'user_data',
-            { id: 'file_fixture', object: 'file', purpose: 'user_data' }, { purpose: 'batch' }, { purpose: undefined }],
+            { id: 'file_fixture', object: 'file', purpose: 'user_data', filename: 'fixture.txt', bytes: 1, created_at: 1 },
+            { purpose: 'batch' }, { purpose: undefined }],
         ['vectorstores.files.list', 'vs_fixture', { filter: 'completed' }, 'filter', 'completed',
             { id: 'file_fixture', object: 'vector_store.file', vector_store_id: 'vs_fixture', status: 'completed' },
             { status: 'in_progress' }, { status: undefined }],
@@ -92,6 +93,10 @@ test('exact list selectors distinguish matches, conflicts, and missing observati
             const { exit, last } = await invoke(client, { action, id, request });
             assert.equal(query.get(queryField), expected, action);
             assert.equal(exit, state === 'verified' ? 0 : 1, action);
+            if (action === 'files.list' && state === 'unverified') {
+                assert.equal(last.kind, 'error');
+                continue;
+            }
             assert.equal(last.receipt.listFilterVerification.state, state, action);
             if (state !== 'mismatch') assert.deepEqual(last.data, JSON.parse(JSON.stringify(page)));
         }

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { checkPublicationTarget, discardStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
+import { parseApiJson } from './openai-json.mjs';
 
 const url = 'wss://api.openai.com/v1/live/sessions';
 const maxOutputBytes = 16 * 1024 * 1024;
@@ -10,6 +11,12 @@ const maxEventCharacters = 1024 * 1024;
 const maxSessionEvents = 32 * 1024;
 const maxSessionEventCharacters = 64 * 1024 * 1024;
 const maxSessionDuration = 120;
+const maxTranscriptUnits = 65536;
+
+function wellFormedTranscript(text, truncated) {
+    if (truncated && /[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+    return { text: text.toWellFormed(), repaired: !text.isWellFormed() };
+}
 
 export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
@@ -49,8 +56,10 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
     let formatRejected = false;
     let inputTranscript = '';
     let outputTranscript = '';
-    let transcriptTruncated = false;
+    let inputTruncated = false;
+    let outputTruncated = false;
     let finalEvent;
+    let usageIssue;
     let start, close, fail;
     const started = new Promise(resolve => { start = resolve; });
     const ended = new Promise(resolve => { close = resolve; });
@@ -80,8 +89,8 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
         closing = true;
         const sessionClosed = Boolean(finalEvent);
         const inputComplete = sentBytes === input.size;
-        const usageVerified = sessionClosed && finalEvent.usage.seconds >= 0;
-        const closedNormally = !transportError && usageVerified && localCloseRequested && finalEvent.reason === 'close_requested';
+        const usageVerified = sessionClosed && !usageIssue;
+        const closedNormally = !transportError && sessionClosed && localCloseRequested && finalEvent.reason === 'close_requested';
         const bytes = receivedBytes - receivedBytes % 2;
         let audio = null;
         let outputError;
@@ -98,8 +107,12 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                     formatSource: reportedFormat ? 'reported' : 'requested', partial };
             }
         } catch (error) { outputError = { category: error.name, code: error.code, publication: error.publication }; }
-        return { audio, inputTranscript, outputTranscript, transcriptTruncated, usage: usageVerified ? finalEvent.usage : undefined,
-            ...(sessionClosed && !usageVerified ? { usageError: 'Live terminal event reported negative usage seconds.' } : {}),
+        const inputText = wellFormedTranscript(inputTranscript, inputTruncated);
+        const outputText = wellFormedTranscript(outputTranscript, outputTruncated);
+        return { audio, inputTranscript: inputText.text, outputTranscript: outputText.text,
+            transcriptTruncated: inputTruncated || outputTruncated,
+            ...(inputText.repaired || outputText.repaired ? { transcriptEncodingRepaired: true } : {}),
+            usage: usageVerified ? finalEvent.usage : undefined, usageError: usageIssue,
             closeReason: finalEvent?.reason, sessionClosed, localCloseRequested, inputComplete,
             outputComplete: Boolean(audio && !partial), audioReceived: receivedBytes > 0, outputPublished: Boolean(audio),
             applicationComplete: null, sentBytes, receivedBytes, requestedFormat: format, outputError,
@@ -132,7 +145,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                 if (receivedEventCharacters > maxSessionEventCharacters) {
                     throw Object.assign(Error('Live session event data budget exceeded.'), { code: 'LIVE_EVENT_DATA_LIMIT' });
                 }
-                const body = JSON.parse(event.data);
+                const body = parseApiJson(event.data, { preserveNumbers: true });
                 if (body.type === 'error') throw Object.assign(Error('Live API returned a session error.'),
                     { code: body.error?.code, type: body.error?.type, param: body.error?.param });
                 if (body.type === 'session.started') {
@@ -176,19 +189,22 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                 }
                 if (typeof body.delta === 'string') {
                     if (body.type === 'session.input_transcript.delta') {
-                        transcriptTruncated ||= inputTranscript.length + body.delta.length > 65536;
-                        inputTranscript += body.delta.slice(0, 65536 - inputTranscript.length);
+                        inputTruncated ||= inputTranscript.length + body.delta.length > maxTranscriptUnits;
+                        inputTranscript += body.delta.slice(0, maxTranscriptUnits - inputTranscript.length);
                     }
                     if (body.type === 'session.output_transcript.delta') {
-                        transcriptTruncated ||= outputTranscript.length + body.delta.length > 65536;
-                        outputTranscript += body.delta.slice(0, 65536 - outputTranscript.length);
+                        outputTruncated ||= outputTranscript.length + body.delta.length > maxTranscriptUnits;
+                        outputTranscript += body.delta.slice(0, maxTranscriptUnits - outputTranscript.length);
                     }
                 }
                 if (body.type === 'session.closed') {
                     if (!receipt.liveSessionId || body.session?.id !== receipt.liveSessionId ||
-                        typeof body.reason !== 'string' || !body.reason.trim() || !Number.isFinite(body.usage?.seconds)) {
-                        throw Error('Live terminal event omitted the expected identity, reason or usage.');
+                        typeof body.reason !== 'string' || !body.reason.trim()) {
+                        throw Error('Live terminal event omitted the expected identity or reason.');
                     }
+                    const seconds = body.usage?.seconds;
+                    if (JSON.isRawJSON(seconds)) usageIssue = 'Live usage seconds cannot be represented exactly.';
+                    else if (!Number.isFinite(seconds) || seconds < 0) usageIssue = 'Live usage seconds must be nonnegative and finite.';
                     finalEvent = body;
                     closing = true;
                     close();
@@ -227,7 +243,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
         await awaitSocket(ended);
         receipt.resourceStatus = 'closed';
         receipt.liveCloseReason = finalEvent.reason;
-        receipt.liveUsageVerification = finalEvent.usage.seconds >= 0 ? 'verified' : 'invalid';
+        receipt.liveUsageVerification = usageIssue ? 'invalid' : 'verified';
         if (receipt.liveUsageVerification === 'verified') receipt.liveUsageSeconds = finalEvent.usage.seconds;
         await record('live_closed', { outputBytes: receivedBytes, closeReason: finalEvent.reason });
         return await collectOutput();

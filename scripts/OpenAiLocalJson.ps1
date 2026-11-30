@@ -44,9 +44,16 @@ function Test-OpenAiExactCount([Text.Json.JsonElement]$Element, [ref]$Value) {
 
 function Get-OpenAiBatchCountIssue([Text.Json.JsonElement]$Batch) {
     $counts = [Text.Json.JsonElement]::new()
-    if (!$Batch.TryGetProperty('request_counts', [ref]$counts)) { return }
+    $seen = $false
+    foreach ($property in $Batch.EnumerateObject()) {
+        if ($property.Name -cne 'request_counts') { continue }
+        if ($seen) { return 'count-ambiguous' }
+        $seen = $true
+        $counts = $property.Value
+    }
+    if (!$seen) { return }
     if ($counts.ValueKind -ne 'Object') { return 'count-format' }
-    Assert-OpenAiJsonMembers $counts
+    try { Assert-OpenAiJsonMembers $counts } catch { return 'count-ambiguous' }
     $numbers = @{}
     foreach ($key in 'total','completed','failed') {
         $field = [Text.Json.JsonElement]::new()

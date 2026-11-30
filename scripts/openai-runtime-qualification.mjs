@@ -55,7 +55,7 @@ export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
             check(body.get('purpose')==='batch','multipart purpose');
             check(Buffer.from(await body.get('file').arrayBuffer()).equals(bytes),'multipart bytes');
             return Response.json({object:'file',id:'file-runtime-fixture',filename:'fixture.jsonl',purpose:'batch',
-                bytes:bytes.length});
+                bytes:bytes.length,created_at:1});
         }
         if (mode === 'svg' || mode === 'invalid-svg') {
             check(request.method==='POST' && new URL(url).pathname==='/v1/images/generations','Images route');

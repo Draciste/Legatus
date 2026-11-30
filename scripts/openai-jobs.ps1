@@ -101,6 +101,8 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 @('uploadId', 'uploadId'), @('partId', 'partId'), @('fileId', 'fileId'),
                 @('localSourceSha256', 'sourceSha256'),
                 @('workspaceTriggerId', 'workspaceTriggerId'), @('workspaceRunId', 'workspaceRunId'),
+                @('workspaceStatusIssue', 'workspaceStatusIssue'), @('workspaceErrorCode', 'workspaceErrorCode'),
+                @('conversationLinkVerification', 'conversationLinkVerification'),
                 @('idempotencyKey', 'idempotencyKey'), @('liveSessionId', 'liveSessionId'),
                 @('liveCloseReason', 'liveCloseReason', 'closeReason'),
                 @('originalResponseId','originalResponseId'), @('continuationResponseId','continuationResponseId'),
@@ -156,7 +158,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             }
             $observedId = Get-ReceiptField $row @('resourceId')
             $requestedId = Get-ReceiptField $row @('requestedId')
-            if ($row['resourceStatusClassification'] -ceq 'unknown') { $snapshot.Remove('remoteStatus') }
+            if ($row['resourceStatusClassification'] -cin 'unknown','unverified') { $snapshot.Remove('remoteStatus') }
             elseif ($row['resourceStatus'] -or $row['batchStatus'] -or $row['responseStatus']) {
                 $snapshot.Remove('observedResourceStatus')
                 $snapshot.Remove('resourceStatusClassification')

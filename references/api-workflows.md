@@ -141,7 +141,9 @@ $decision = & $api decisions.create -Request $request | ConvertFrom-Json -AsHash
 ```
 
 Check the current supported model for Decisions. It answers predicates, fixed
-choices, and ordered scores. Keep names unique if callers join on names. A
+choices, and ordered scores. The launcher checks typed question instructions,
+two to 255 distinct typed options for `choice`, and two to ten labeled levels
+for `score` before dispatch. Keep names unique if callers join on names. A
 refusal can occur for one answer even when others are usable. Preserve
 confidence/probability as estimates. Measure false negatives before using this
 route to filter important findings. Score results must fall within the supplied
@@ -406,6 +408,11 @@ Use returned references or quotes to check which material the review used.
   reported audio duration with up to 1 ms for rounding. Reported segment IDs
   must be unique. Diarized segments require IDs and speaker labels.
   Overlapping speakers and valid empty transcripts remain supported.
+  `receipt.transcriptSourceAudio` reports duration from the sample frames for
+  measurable linear WAV/RF64 uploads. A material mismatch with declared duration,
+  timestamps or duration-based usage produces a nonzero exit and keeps the
+  transcript available for review. Other inputs can report `unmeasured`.
+  Duration-based usage consistency is independent of billing verification.
   `audio.speech.create` writes audio to `-OutputFile` after media
   and format checks. WAV uses RIFF/RF64 lengths, chunk extents and sample
   alignment. PCM uses byte alignment because it has no container. FLAC and MP3

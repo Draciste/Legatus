@@ -665,6 +665,8 @@ function Write-LocalApiResult {
                     throw 'The Batch status is unrecognized.'
                 }
                 $Receipt.batchStatus = $batchStatus
+                $issue = Get-OpenAiBatchCountIssue $root
+                if ($issue) { $Receipt.batchCountIssue = $issue; throw 'The Batch counts are unverified.' }
                 if ($BatchAction -eq 'Cancel') {
                     $effect = switch -CaseSensitive ($batchStatus) {
                         'cancelled' { 'confirmed' }
@@ -684,8 +686,6 @@ function Write-LocalApiResult {
                 }
                 if ($root.TryGetProperty('input_file_id', [ref]$value) -and $value.ValueKind -eq 'String' -and
                     $value.GetString() -cmatch '\Afile[-_][A-Za-z0-9_-]{1,200}\z') { $Receipt.inputFileId = $value.GetString() }
-                $issue = Get-OpenAiBatchCountIssue $root
-                if ($issue) { $Receipt.batchCountIssue = $issue; throw 'The Batch counts are unverified.' }
             }
         } catch {
             $Receipt.kind = 'protocol'

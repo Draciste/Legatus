@@ -147,7 +147,8 @@ test('Direct models recipe and paginated API lists validate their envelope and r
     } finally { process.exitCode = oldExit; }
     for (const [result, code, warning] of [[{ data: [] }, 0], [{}, 1], [{ data: false }, 1],
         [{ data: [], has_more: true, last_id: null }, 0, 'cursor-unavailable'],
-        [{ data: [{ id: 'file-a', object: 'file' }], has_more: true }, 0, 'next-page-available'],
+        [{ data: [{ id: 'file-a', object: 'file', filename: 'a.txt', purpose: 'user_data', bytes: 1, created_at: 1 }],
+            has_more: true }, 0, 'next-page-available'],
         [{ data: [{ id: 'file-a', object: 'model' }], has_more: true }, 1]]) {
         body = result;
         const observed = await invoke(client, { action: 'files.list' });

@@ -137,6 +137,24 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal $effect $expected[$status] 'Batch Cancel did not classify the effect.'
         Assert-Equal ($null -eq $failure) ($status -in 'cancelled','cancelling') 'Batch Cancel status returned the wrong exit behavior.'
     }
+    foreach ($BatchAction in 'Get','Submit','Cancel','List') {
+        $status = if ($BatchAction -eq 'Cancel') { 'cancelled' } else { 'validating' }
+        $fixture = $good.Replace('validating', $status)
+        $counts = '"request_counts":{"total":3,"completed":1,"failed":1}'
+        $inconsistent = '"request_counts":{"total":1,"completed":1,"failed":1}'
+        foreach ($members in @($counts, "$counts,$inconsistent", "$inconsistent,$counts", "$counts,$counts")) {
+            $body = $fixture.TrimEnd('}') + ',' + $members + '}'
+            if ($BatchAction -eq 'List') { $body = '{"object":"list","data":[' + $body + ']}' }
+            $failure = $null
+            try { $null = Write-LocalApiResult $body @{} 'application/json' $null }
+            catch { $failure = $_.Exception }
+            Assert-Equal ($null -eq $failure) ($members -ceq $counts) 'Batch count ambiguity was incorrectly classified.'
+            if ($failure -and $BatchAction -ne 'List') {
+                Assert-Equal $failure.Data['OpenAiLocalApiResult'] $body 'Batch failure must retain the observed JSON.'
+                Assert-Equal $failure.Data['OpenAiLocalApi'].batchId 'batch_fixture' 'Batch count failure lost the observed identity.'
+            }
+        }
+    }
 }
 & {
     $ast = [Management.Automation.Language.Parser]::ParseFile($helper, [ref]$null, [ref]$null)

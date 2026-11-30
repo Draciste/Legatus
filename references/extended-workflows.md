@@ -205,11 +205,15 @@ for the confirmed run ID. The API returns a ChatGPT conversation link for
 reading the actual answer under the applicable workspace permissions.
 A new or unrecognized state is preserved as `observedResourceStatus` with
 an unknown classification and a nonzero exit. Inspect it before deciding
-whether the run is pending or terminal.
+whether the run is pending or terminal. `completed` with an embedded error
+is an unverified observation. Local job inventory and MCP retain the run ID,
+observed status and available error code for follow-up.
 Checkpoint setup failure reports that dispatch was unattempted. A conflict
 or early-retry response can leave the dispatch outcome uncertain. If an
-accepted response identifies a run but its conversation link is unusable,
-the error receipt still carries the run ID for a status lookup.
+accepted response identifies a run but its conversation link is unusable or
+unrecognized, `conversationLinkVerification` describes the issue and the run
+ID remains available for a status lookup. A recognized link describes the
+returned address shape. Opening the answer still requires workspace access.
 Use the same idempotency key only for the identical turn if an uncertain
 submission needs reconciliation. Check the current workspace feature and
 access requirements before any trigger.

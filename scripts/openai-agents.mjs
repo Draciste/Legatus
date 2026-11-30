@@ -486,13 +486,35 @@ function parseInvocation(invocation) {
     if (action === 'decisions.create' && (!identifier(params.model) ||
         !(typeof params.input === 'string' || Array.isArray(params.input)) ||
         !Array.isArray(params.questions) || params.questions.length < 1 || params.questions.length > 400 ||
-        !params.questions.every(question => plainObject(question) && ['choice', 'predicate', 'score'].includes(question.type) &&
-            (typeof question.instructions === 'string' ||
-                (Array.isArray(question.instructions) && question.instructions.length > 0))))) {
-        throw Error('Decisions requires model, input, and 1–400 typed questions with instructions.');
+        !params.questions.every(validDecisionQuestion))) {
+        throw Error('Decisions requires model, input, and 1–400 typed questions with valid instructions, choices or score levels.');
     }
     const daybreak = prepareDaybreak(action, params);
     return { operation, streaming, responseStream, params, daybreak };
+}
+
+function validDecisionQuestion(question) {
+    if (!plainObject(question) || !['choice', 'predicate', 'score'].includes(question.type) ||
+        (question.name !== undefined && typeof question.name !== 'string')) return false;
+    const { instructions, choices, levels } = question;
+    if (typeof instructions !== 'string' && !(Array.isArray(instructions) && instructions.length > 0 &&
+        instructions.length <= 16384 && instructions.every(part => plainObject(part) && (
+            (part.type === 'input_text' && typeof part.text === 'string') ||
+            (part.type === 'input_image' && typeof part.image_url === 'string' && /^(?:data:|https?:\/\/)/i.test(part.image_url) &&
+                (part.detail == null || conversationImageDetails.has(part.detail))) ||
+            (part.type === 'input_json' && (plainObject(part.data) ||
+                (Array.isArray(part.data) && part.data.every(plainObject)))))))) return false;
+    const option = value => plainObject(value) && (value.description === undefined || typeof value.description === 'string');
+    if (question.type === 'choice') {
+        return Array.isArray(choices) && choices.length >= 2 && choices.length <= 255 &&
+            choices.every(choice => option(choice) && ['string', 'boolean'].includes(typeof choice.value)) &&
+            new Set(choices.map(choice => choice.value)).size === choices.length;
+    }
+    if (question.type === 'score') {
+        return Array.isArray(levels) && levels.length >= 2 && levels.length <= 10 &&
+            levels.every(level => option(level) && typeof level.label === 'string');
+    }
+    return true;
 }
 
 function headersOf(headers) {
@@ -1575,6 +1597,28 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 process.exitCode = 1;
             }
         }
+        const source = receipt.transcriptSourceAudio;
+        if (source?.state === 'measured') {
+            // Leave room for transcription frame rounding and whole-second usage rounding.
+            const maximumDifference = 0.05;
+            const tooLate = ['words', 'segments'].some(field => Array.isArray(result[field]) &&
+                result[field].some(row => duration(row?.end) && row.end > source.seconds + maximumDifference));
+            if ((result.duration !== undefined && (!duration(result.duration) ||
+                Math.abs(result.duration - source.seconds) > maximumDifference)) || tooLate) {
+                receipt.transcriptTimingVerification = { ...receipt.transcriptTimingVerification,
+                    state: 'unverified', reason: 'input-duration-mismatch' };
+                process.exitCode = 1;
+            }
+        }
+        if (result.usage?.type === 'duration') {
+            const seconds = result.usage.seconds;
+            const invalid = !duration(seconds);
+            const mismatch = source?.state === 'measured' && Math.abs(seconds - source.seconds) > 1;
+            receipt.transcriptDurationUsageVerification = invalid || mismatch
+                ? { state: 'unverified', reason: invalid ? 'invalid-seconds' : 'input-duration-mismatch' }
+                : { state: source?.state === 'measured' ? 'consistent-with-input' : 'provider-reported' };
+            if (invalid || mismatch) process.exitCode = 1;
+        }
         return;
     }
     if (imageActions.has(action)) {
@@ -1794,6 +1838,16 @@ function recordSessionBudget(receipt, session, requested) {
         consumption: 'provider-best-effort' };
 }
 
+async function measureTranscriptAudio(file, bytes, signal) {
+    if (bytes >= 12) {
+        try {
+            const { durationSeconds } = await verifyWave(file, bytes, signal);
+            if (durationSeconds !== undefined) return { state: 'measured', method: 'wave-sample-frames', seconds: durationSeconds };
+        } catch { signal.throwIfAborted(); }
+    }
+    return { state: 'unmeasured' };
+}
+
 async function preparedImage(client, filename, file, before, type, maximum, signal) {
     if (!before.isFile() || before.size < 1n || before.size > BigInt(maximum)) {
         throw Error('Select a nonempty regular image within the local byte limit.');
@@ -1914,13 +1968,22 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
             receipt.resourceStatus = 'accepted';
             try { await record('workspace_run_observed'); }
             catch (error) { warnings.push({ resource: 'checkpoint', phase: 'workspace_run_observed', ...errorDetails(error) }); }
-            if (typeof data.conversation_url !== 'string' || new URL(data.conversation_url).origin !== 'https://chatgpt.com') {
-                throw Error('Accepted trigger has no valid ChatGPT conversation link.');
-            }
+            receipt.conversationLinkVerification = workspaceConversationLink(data.conversation_url);
+            if (receipt.conversationLinkVerification === 'invalid') throw Error('Accepted trigger has no valid ChatGPT conversation link.');
+            if (receipt.conversationLinkVerification !== 'recognized') process.exitCode = 1;
         } else {
             if (data?.object !== 'workspace_agent.trigger_run' || data.id !== params.run_id ||
                 data.api_trigger_id !== id || !safeToken(data.status)) throw Error('Workspace run identity is inconsistent.');
-            if (workspaceStatuses.has(data.status)) receipt.resourceStatus = data.status;
+            if (data.error != null) receipt.workspaceErrorCode = safeToken(data.error?.code);
+            if (data.status === 'completed' && data.error != null) {
+                receipt.observedResourceStatus = data.status;
+                receipt.resourceStatusClassification = 'unverified';
+                receipt.workspaceStatusIssue = 'completion-with-error';
+                process.exitCode = 1;
+            } else if (workspaceStatuses.has(data.status)) {
+                receipt.resourceStatus = data.status;
+                if (data.status === 'failed' && !receipt.workspaceErrorCode) receipt.workspaceStatusIssue = 'missing-error-code';
+            }
             else {
                 receipt.observedResourceStatus = data.status;
                 receipt.resourceStatusClassification = 'unknown';
@@ -1945,6 +2008,15 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         await closeLocalResources(warnings, [['checkpoint', () => checkpoint?.close()]]);
         if (finalResult) await emit({ ...finalResult, ...(warnings.length ? { localWarnings: warnings } : {}) });
     }
+}
+
+function workspaceConversationLink(value) {
+    if (typeof value !== 'string') return 'invalid';
+    let url;
+    try { url = new URL(value); } catch { return 'invalid'; }
+    if (url.origin !== 'https://chatgpt.com' || url.username || url.password) return 'invalid';
+    if (url.pathname === '/') return 'unavailable';
+    return /^\/c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'recognized' : 'unverified';
 }
 
 export async function runInvocation(client, invocation, emit = emitStdout, receiveSteer) {
@@ -1997,8 +2069,10 @@ export function operationCatalog() {
                 ...(name === 'models.list' ? { bufferedEquivalent: 'openai-api.ps1 -Operation Models' } : {}) }]));
     catalog['sessions.events.create'].localOptions = ['idempotencyKey'];
     catalog['workspace.trigger'] = { kind: write, id: true, parameters: true, required: ['input'],
-        optional: ['conversation_key'], localOptions: ['idempotencyKey'], credential: 'workspace-access-token' };
-    catalog['workspace.status'] = { kind: read, id: true, parameters: true, required: ['run_id'], credential: 'workspace-access-token' };
+        optional: ['conversation_key'], localOptions: ['idempotencyKey'], credential: 'workspace-access-token',
+        conversationLink: 'receipt.conversationLinkVerification' };
+    catalog['workspace.status'] = { kind: read, id: true, parameters: true, required: ['run_id'], credential: 'workspace-access-token',
+        statusIssue: 'receipt.workspaceStatusIssue' };
     catalog['responses.pilot'] = { kind: 'pilot', id: false, parameters: true, required: ['model'],
         optional: ['turns', 'order'], localOptions: pilotOptions, timeoutRangeSeconds: [1, 3600],
         syntheticOnly: true, syntheticInput: true, providerMetered: true };
@@ -2046,7 +2120,11 @@ export function operationCatalog() {
     }
     catalog['uploads.transfer'].required = ['purpose', 'mime_type'];
     catalog['decisions.create'].required = ['model', 'input', 'questions'];
-    catalog['decisions.create'].questionContract = { minItems: 1, maxItems: 400, required: ['type', 'instructions'] };
+    catalog['decisions.create'].questionContract = { minItems: 1, maxItems: 400, required: ['type', 'instructions'],
+        variants: { predicate: {}, choice: { choices: { minItems: 2, maxItems: 255, uniqueTypedValues: true } },
+            score: { levels: { minItems: 2, maxItems: 10 } } },
+        instructionParts: ['input_text', 'input_image', 'input_json'] };
+    catalog['audio.transcriptions.create'].inputDuration = 'receipt.transcriptSourceAudio for measurable linear WAV/RF64';
     catalog['live.create'].required = ['transport'];
     catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string' },
         session: { model: 'string', wake_policy: { type: 'speech (optional)' }, idle_timeout_s: '5..60 (optional)' } };
@@ -2128,6 +2206,7 @@ async function runApiInvocation(client, invocation, emit) {
     let inputHandle;
     let eventOutput;
     let eventOutputFailed = false;
+    let observedEventPrefix = 0;
     let stage = 'prepare';
     let finalResult;
     const warnings = [];
@@ -2153,6 +2232,7 @@ async function runApiInvocation(client, invocation, emit) {
         if (eventOutputFailed) return false;
         try {
             await eventOutput.writeFile(JSON.stringify(eventRecord) + '\n');
+            observedEventPrefix++;
             if (terminal) await eventOutput.sync();
             return !withheld;
         } catch (error) {
@@ -2211,12 +2291,15 @@ async function runApiInvocation(client, invocation, emit) {
                             hash.update(chunk);
                             yield chunk;
                         }
+                        const transcriptSourceAudio = action === 'audio.transcriptions.create'
+                            ? await measureTranscriptAudio(inputHandle, bytes, signal) : undefined;
                         const current = await inputHandle.stat({ bigint: true });
                         if (bytes !== expectedBytes || current.size !== inputInfo.size ||
                             current.mtimeNs !== inputInfo.mtimeNs || current.ctimeNs !== inputInfo.ctimeNs) {
                             throw Error('Upload input changed or was incomplete during transfer.');
                         }
-                        uploadEvidence = { sourceBytes: bytes, sourceSha256: hash.digest('hex') };
+                        uploadEvidence = { sourceBytes: bytes, sourceSha256: hash.digest('hex'),
+                            ...(transcriptSourceAudio ? { transcriptSourceAudio } : {}) };
                     }
                     const file = client.constructor.toStreamingFile(observedUpload(), path.basename(inputFile), type ? { type } : undefined);
                     params[uploadField] = uploadField === 'files' ? [file] : file;
@@ -2255,7 +2338,7 @@ async function runApiInvocation(client, invocation, emit) {
                 receipt.outcomeUnconfirmed = true;
                 process.exitCode = 1;
             }
-            if (!data.inputComplete || !data.outputComplete) process.exitCode = 1;
+            if (!data.inputComplete || !data.outputComplete || data.usageError) process.exitCode = 1;
             return;
         }
         if (operation.kind === 'wait') {
@@ -2310,6 +2393,7 @@ async function runApiInvocation(client, invocation, emit) {
                 if (result !== null) throw Error('Session event acceptance returned an unexpected body.');
                 receipt.eventAcceptance = 'accepted';
             }
+            if (uploadEvidence?.transcriptSourceAudio) receipt.transcriptSourceAudio = uploadEvidence.transcriptSourceAudio;
             const pagination = verifyResult(action, id, params, result, operation, receipt);
             if (pagination) receipt.pagination = pagination;
             if (action === 'moderations.create') {
@@ -2436,7 +2520,7 @@ async function runApiInvocation(client, invocation, emit) {
         if (!streamMedia.test(response.headers.get('content-type') ?? '')) {
             throw Error('API returned an unexpected content type for an event stream.');
         }
-        const data = responseStream && client.readResponseEvents ? client.readResponseEvents(response, signal) : await request;
+        const data = client.readResponseEvents ? client.readResponseEvents(response, signal) : await request;
         await recordResult('stream_open');
         await emit({ kind: 'receipt', receipt });
         let end = 'stream-ended';
@@ -2608,6 +2692,13 @@ async function runApiInvocation(client, invocation, emit) {
             ((stopOnTurn || action === 'sessions.create') && outcome !== 'agent.session.turn.completed')) process.exitCode = 1;
     } catch (error) {
         await syncResponseEvents();
+        if (!transcript && eventOutput && !eventOutputFailed && observedEventPrefix) {
+            try { await eventOutput.sync(); }
+            catch (failure) {
+                eventOutputFailed = true;
+                warnings.push({ resource: 'events', phase: 'sync', ...errorDetails(failure) });
+            }
+        }
         if (transcript) receipt.streamIntegrity = transcript.snapshot();
         const details = errorDetails(error);
         const retainedBatchHttp = operation.kind === 'wait' && !details.httpStatus && receipt.batchReadError;
@@ -2646,11 +2737,13 @@ async function runApiInvocation(client, invocation, emit) {
             ...(stage === 'download' ? { localArtifact: { state: 'not-confirmed', publication: error.publication,
                 next: operation.kind === download ? 'Recover the requested artifact by ID' : 'Inspect the provider and local outcome before repeating' } } : {}),
             ...(signal.aborted ? { localDeadlineReached: true } : {}),
-            ...(eventOutput ? { eventFile, observedEventsSaved: false } : {}),
+            ...(eventOutput ? { eventFile, observedEventsSaved: false,
+                ...(!eventOutputFailed && observedEventPrefix ? { savedEventPrefixCount: observedEventPrefix } : {}) } : {}),
             ...(streaming && dispatch !== 'not-attempted'
                 ? { [responseStream ? 'responseOutcome' : 'turnOutcome']: 'unconfirmed' } : {}), ...details };
         const localCode = safeToken(error.code);
-        if (localCode === 'daybreak_correlation_mismatch' || localCode?.startsWith('ARTIFACT_')) failure.localCode = localCode;
+        if (localCode === 'daybreak_correlation_mismatch' || localCode === 'invalid_stream_utf8' ||
+            localCode?.startsWith('ARTIFACT_')) failure.localCode = localCode;
         else if (stage === 'prepare' || (stage === 'stream' && error.message === 'Event session identity changed.')) {
             failure.localCode = localCode ?? 'local_check_failed';
         }
@@ -2733,7 +2826,8 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
         if (signal.aborted) abort();
         else signal.addEventListener('abort', abort, { once: true });
         try {
-            for await (const frame of _iterSSEMessages(response, controller)) {
+            const source = response.body ? { body: checkedSseBytes(response.body) } : response;
+            for await (const frame of _iterSSEMessages(source, controller)) {
                 if (frame.data === '[DONE]') break;
                 const event = parseApiJson(frame.data, { preserveNumbers: true });
                 yield frame.event === 'error' && plainObject(event) && event.type === undefined
@@ -2748,6 +2842,67 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     client.SaxesParser = SaxesParser;
     client.WebSocketTransport = globalThis.WebSocket;
     return client;
+}
+
+function checkedSseBytes(body) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let chunk = new Uint8Array();
+    let offset = 0;
+    let previousCR = false;
+    let released = false;
+    function release(cancel = false) {
+        if (released) return;
+        released = true;
+        if (cancel) void reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
+    function validate(bytes, stream) {
+        try { decoder.decode(bytes, { stream }); }
+        catch { throw Object.assign(Error('API event stream contains invalid UTF-8.'), { code: 'invalid_stream_utf8' }); }
+    }
+    return new ReadableStream({
+        async pull(controller) {
+            try {
+                for (;;) {
+                    if (offset === chunk.length) {
+                        const next = await reader.read();
+                        if (released) return;
+                        if (next.done) {
+                            validate(undefined, false);
+                            release();
+                            controller.close();
+                            return;
+                        }
+                        chunk = next.value;
+                        offset = 0;
+                    }
+                    if (!chunk.length) continue;
+                    if (previousCR && chunk[offset] === 10) offset++;
+                    previousCR = false;
+                    if (offset < chunk.length) break;
+                }
+                // Yield complete lines before validating later bytes in the same packet.
+                let end = offset;
+                while (end < chunk.length && chunk[end] !== 10 && chunk[end] !== 13) end++;
+                let bytes = chunk.subarray(offset, end < chunk.length ? end + 1 : end);
+                offset += bytes.length;
+                validate(bytes, true);
+                // SSE treats LF, CRLF and CR alike. Normalize across packet boundaries before framing.
+                if (chunk[end] === 13) {
+                    previousCR = true;
+                    bytes = new Uint8Array(bytes);
+                    bytes[bytes.length - 1] = 10;
+                }
+                controller.enqueue(bytes);
+            } catch (error) {
+                if (released) return;
+                release(true);
+                throw error;
+            }
+        },
+        cancel() { release(true); },
+    }, { highWaterMark: 0 });
 }
 
 async function readStdin() {

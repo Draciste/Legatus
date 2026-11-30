@@ -37,7 +37,7 @@ export async function verifyWave(file, size, signal) {
     } else if (header.readUInt32LE(4) !== size - 8) {
         throw invalid();
     }
-    let alignment, channels, sampleBytes, factFrames;
+    let alignment, channels, sampleBytes, factFrames, sampleRate;
     let linear = false;
     for (let chunks = 0; offset < size; chunks++) {
         if (chunks >= 65536) throw invalid();
@@ -52,7 +52,7 @@ export async function verifyWave(file, size, signal) {
             if (alignment !== undefined || length < 16) throw invalid();
             const format = await read(start, 16);
             channels = format.readUInt16LE(2);
-            const sampleRate = format.readUInt32LE(4);
+            sampleRate = format.readUInt32LE(4);
             const bits = format.readUInt16LE(14);
             alignment = format.readUInt16LE(12);
             if (!alignment || !channels || !sampleRate) throw invalid();
@@ -90,5 +90,5 @@ export async function verifyWave(file, size, signal) {
             (factFrames === 0xffffffff && extendedFrames !== frames) ||
             (factFrames > 0 && factFrames !== 0xffffffff && BigInt(factFrames) !== frames)) throw invalid();
     }
-    return { channels };
+    return { channels, ...(linear ? { durationSeconds: sampleBytes / alignment / sampleRate } : {}) };
 }

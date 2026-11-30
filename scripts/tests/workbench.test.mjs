@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { benchmark, discover, estimateWork, validateAudit } from '../openai-workbench.mjs';
 import { parseBatchJson, planBatchRecovery, verifyBatchArtifacts } from '../openai-batch-recovery.mjs';
-import { buildClient, operationCatalog, runInvocation } from '../openai-agents.mjs';
+import { buildClient, operationCatalog, runInvocation, runWorkspace } from '../openai-agents.mjs';
 import { runResponsesPilot } from '../openai-responses-pilot.mjs';
 
 const finding = id => ({ id, title: 'Test finding', evidence: ['fixture:1'], status: 'observed', uncertainty: '' });
@@ -55,6 +55,56 @@ function mcpReplies(dir, requests, { isolatedPath = false, powerShell = '', enve
         return envelopes ? message : message.result;
     });
 }
+
+test('Workspace keeps admitted runs and distinguishes status and link evidence through MCP', () => fixture(async dir => {
+    const id = 'agtch_fixture';
+    const runId = 'apirun_fixture';
+    const status = { object: 'workspace_agent.trigger_run', id: runId, api_trigger_id: id, status: 'completed', error: null };
+    const statusCases = [
+        ['complete', status, 0], ['conflict', { ...status, error: { code: 'run_failed' } }, 1],
+        ['failed', { ...status, status: 'failed', error: { code: 'run_failed' } }, 0],
+        ['incomplete-failure', { ...status, status: 'failed' }, 0],
+    ];
+    const linkCases = [
+        ['linked', 'https://chatgpt.com/c/fixture', 'recognized', 0],
+        ['homepage', 'https://chatgpt.com/?anything', 'unavailable', 1],
+        ['future', 'https://chatgpt.com/conversation/fixture', 'unverified', 1],
+        ['foreign', 'https://example.test/c/fixture', 'invalid', 1],
+        ['credentials', 'https://fixture@chatgpt.com/c/fixture', 'invalid', 1],
+    ];
+    const previous = process.exitCode;
+    async function call(name, trigger, body, expectedExit) {
+        process.exitCode = 0;
+        const lines = [];
+        const request = trigger ? { input: 'Fixture' } : { run_id: runId };
+        await runWorkspace('synthetic_workspace_token', { id, request, action: trigger ? 'workspace.trigger' : 'workspace.status',
+            checkpointPath: path.join(dir, name + '.jsonl') }, row => lines.push(row), async () =>
+            Response.json(body, { status: trigger ? 202 : 200 }));
+        assert.equal(process.exitCode, expectedExit, name);
+        const receipt = lines.at(-1).receipt;
+        assert.equal(receipt.workspaceRunId, runId);
+        return receipt;
+    }
+    try {
+        for (const [name, body, exitCode] of statusCases) await call(name, false, body, exitCode);
+        for (const [name, link, classification, exitCode] of linkCases) {
+            const receipt = await call(name, true, { agent_trigger_run_id: runId, conversation_url: link }, exitCode);
+            assert.equal(receipt.resourceStatus, 'accepted');
+            assert.equal(receipt.conversationLinkVerification, classification);
+        }
+    } finally { process.exitCode = previous; }
+    const [, response] = mcpReplies(dir, [['tools/call', { name: 'list_jobs', arguments: { limit: 20 } }]]);
+    const jobs = JSON.parse(response.content[0].text).jobs;
+    const findJob = name => jobs.find(job => path.basename(job.checkpoint) === name + '.jsonl');
+    assert.equal(findJob('complete').remoteStatus, 'completed');
+    assert.equal(findJob('failed').remoteStatus, 'failed');
+    assert.equal(findJob('incomplete-failure').workspaceStatusIssue, 'missing-error-code');
+    assert.equal(findJob('conflict').remoteStatus, undefined);
+    assert.equal(findJob('conflict').observedResourceStatus, 'completed');
+    assert.equal(findJob('conflict').workspaceErrorCode, 'run_failed');
+    assert.equal(findJob('conflict').next.category, 'verify_remote');
+    assert.equal(findJob('homepage').conversationLinkVerification, 'unavailable');
+}));
 
 test('MCP distinguishes rejected envelopes, missing tools, tool input errors and version fallback', () => fixture(dir => {
     const malformedIds = [null, true, 1.25, 9007199254740992].map(id => ({ jsonrpc: '2.0', id, method: 'ping' }));
