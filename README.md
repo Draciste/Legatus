@@ -41,6 +41,11 @@ select and use these routes.
 
 **Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
 
+**Open source.** Released under the [MIT License](LICENSE). The unobfuscated
+source is available for audit at any time and easy to customize. Legatus adds
+no fees, hosted intermediary, or vendor lock-in of its own. It connects
+directly to the OpenAI API, where OpenAI's usage charges may apply.
+
 **Remote work and execution.** Delegate code review, research, or data analysis
 through Responses. When a task needs a terminal or Python, use Hosted Shell or
 Code Interpreter in an OpenAI-managed container. Legatus can retrieve files
