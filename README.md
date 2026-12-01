@@ -3,7 +3,10 @@
 *“He who delegates and returns to the AI bearing the results.”*
 
 **Primary** — Put the free or promotional API credits shown in your OpenAI
-dashboard to work on everyday AI tasks that qualify for those credits.
+dashboard to work on everyday AI tasks that qualify for those credits. Where
+available, Legatus can also use projects and models eligible for OpenAI's
+separate daily complimentary-token program for eligible API data-sharing
+participants. [Check credit and model eligibility](references/platform-billing.md)
 
 **Secondary** — Use the broader range of OpenAI tools and workflows that
 Legatus brings together.
@@ -18,12 +21,13 @@ the [GitHub Releases](https://github.com/Draciste/Legatus/releases), and the
 [full version history and changelog](CHANGELOG.md).
 The documentation is still in progress.
 
-**OpenAI setup** — In the OpenAI dashboard, select the API organization that
-holds your credits. For standard API work, you can use its Default project.
-Create a project API key with an expiration date that suits you and use it
-with Legatus. Eligible requests covered by active free or promotional API
-credits do not require a payment method.
-[OpenAI API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
+**OpenAI setup** — Select the API organization that holds your credits and
+create a project API key. The Default project can handle standard API work.
+With the active ChatGPT subscription API credit benefit, OpenAI allows eligible
+requests without adding an API payment method. Other credit programs and
+features can have different requirements.
+[OpenAI API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits) ·
+[Check credit and model eligibility](references/platform-billing.md)
 
 Choose the remaining settings to suit your workflow. For research and other
 tasks that benefit from current information, I recommend enabling
@@ -55,11 +59,11 @@ produced by those tools or by a managed Agent session.
 
 **Deferred work at lower cost.** When a task can wait, Legatus can use
 discounted Responses Background processing for eligible requests or the Batch
-API for groups of independent requests. These options can substantially lower
-the price per token and the total API cost of the same workload. Legatus helps
-compare current prices, model eligibility, completion windows, and shared queued
-input-token limits. It records job IDs so the agent can retrieve results later,
-even after an interruption.
+API for groups of independent requests. The reduced per-token rate can lower
+the cost of the same workload. A standard asynchronous Background request can
+also run at the ordinary rate. Check the selected completion window, model,
+service tier, and shared queued input-token limit before submission. Save the
+returned ID to retrieve the result after an interruption.
 See the [deferred work guide](references/deferred-work.md).
 
 **Plan cost and capacity.** Count input tokens for a supported request,
@@ -96,8 +100,10 @@ media locally and check supported file formats and evidence of completeness.
 
 **Defensive reviews with Daybreak.** Send an authorized defensive review of
 supplied code or evidence through Responses or Agents when the selected API
-project has Daybreak access. The receipt records the requested program and
-the provider evidence available for that run.
+organization has approval and Daybreak is enabled on the selected named
+project. The receipt records the requested program and available provider
+evidence. Codex Daybreak or Defense Factory scans use their own access and
+billing path.
 [Daybreak access and receipts](references/agents-api.md#optional-daybreak)
 
 ## Legatus OpenAI capabilities
@@ -118,7 +124,8 @@ availability depends on the selected OpenAI project and credentials.
    for classification, scoring, and routing from typed answers.
 5. [OpenAI Daybreak](references/agents-api.md#optional-daybreak) for defensive
    analysis through Responses or Agents, with eligible models such as
-   GPT‑6 Cyber when the API project has the required approval.
+   GPT‑6 Cyber on an approved Daybreak Red API project. Check the current
+   model and program requirements.
 6. [OpenAI Images API](references/api-workflows.md#files-tools-and-media) for
    generation and editing with GPT‑Image 2.6 Sunburst or Flare, and local
    checks on saved image files.
@@ -132,7 +139,11 @@ availability depends on the selected OpenAI project and credentials.
    cover recorded usage and costs with authorized admin credentials.
 
 Run `node scripts/openai-agents.mjs catalog` for the exact supported actions
-and their arguments.
+and their arguments. For one targeted lookup, use
+`node scripts/openai-workbench.mjs discover responses.retrieve`. The
+workbench and read-only MCP show which actions use the network, mutate remote
+state, or can start provider work. Confirm the selected project's access when
+you need to use the action.
 
 ## Included components
 
@@ -200,6 +211,10 @@ credential. See [API operations](references/api-workflows.md) for the local
 launcher and [recovery guidance](references/agents-api.md) for receipts.
 For a diff or other review material, include the content or an explicit file
 input in the request. See [Prepare review inputs](references/api-workflows.md#prepare-review-inputs).
+
+Use the [read-only MCP](references/workbench.md#read-only-mcp) to find actions
+and inspect configured local checkpoints or result files. Submit, poll, and
+retrieve provider jobs through the CLI or another supported API route.
 
 ```sh
 printf '%s\n' '{"action":"models.list"}' | node scripts/openai-agents.mjs

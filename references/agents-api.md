@@ -85,6 +85,8 @@ For an approved defensive review, first verify the API access:
    ChatGPT or Codex access and visibility in a model list are separate signals.
 
 See [API project setup](https://help.openai.com/en/articles/20001531-openai-daybreak-set-up-access-for-your-team).
+Codex Daybreak or Defense Factory scanner access and scanner credits are
+separate from a Responses or Agents API request made through Legatus.
 For `sessions.create`, use the root `access_programs.cyber` field. The
 [Daybreak matrix](https://developers.openai.com/api/docs/guides/daybreak)
 is authoritative for supported combinations. `doctor` and `catalog` describe
@@ -127,8 +129,10 @@ and program before sending authorized work.
 
 For a single analysis without a managed session, the SDK path
 `responses.create` accepts the same explicit field on a standalone request.
-For selection in Agents, create a fresh session. Provider tracing and managed
-session retention apply. [Agents configuration](https://developers.openai.com/api/docs/guides/agents-api/configuration#use-daybreak-in-a-session) ·
+Through Legatus, select an explicit program on `sessions.create`. The current
+Legatus adapter rejects program changes on `sessions.update`. Provider
+tracing and managed session retention apply.
+[Agents configuration](https://developers.openai.com/api/docs/guides/agents-api/configuration#use-daybreak-in-a-session) ·
 [Tracing](https://developers.openai.com/api/docs/guides/agents-api/tracing)
 
 ## Watch, continue and recover

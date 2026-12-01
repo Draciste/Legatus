@@ -35,6 +35,11 @@ report the plan and proceed under that authorization.
    tools, retrieval and synthesis. Identify availability or billing assumptions
    that the current evidence cannot confirm.
 
+The Background flag selects asynchronous delivery. A discount depends on
+the configured completion window and the provider's rules for the selected
+model and service tier. Compare that window with standard Background and
+Batch pricing before treating a queued request as cheaper.
+
 ## Submit and resume
 
 - **Background.** Use `Responses` over HTTP with `background = $true`,

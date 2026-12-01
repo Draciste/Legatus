@@ -45,6 +45,21 @@ Use the historical runs below to practice planning, submitting, monitoring and
 recovering work. The model choices, timings and costs describe those runs.
 Check the current account, limits and workload before reusing a plan.
 
+## Practice the recovery lookup offline
+
+From the installed skill directory, run:
+
+```sh
+node scripts/openai-agents.mjs qualify
+node scripts/openai-workbench.mjs discover responses.retrieve
+```
+
+Qualification runs against synthetic requests. The second command reports the
+local contract for looking up a known stored response, including the project-key
+requirement and whether the action changes remote state. Both commands work
+offline after dependency setup. A real retrieval needs the saved Response ID
+and the matching project credential. See [local inventory and recovery](workbench.md#discover-and-resume).
+
 ## Work that delivered results
 
 - **Compare a helper with an upstream CLI.** A remote audit of Legatus and the
