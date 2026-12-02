@@ -466,11 +466,21 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     const candidates = windows
         ? [path.join(process.env.ProgramFiles || 'C:/Program Files', 'PowerShell/7/pwsh.exe'), 'pwsh.exe']
         : ['pwsh'];
-    const installed = candidates.some(executable => spawnSync(executable, ['-NoLogo', '-NoProfile', '-NonInteractive',
-        '-Command', '[Console]::Write($PSVersionTable.PSVersion.Major)'],
-        { cwd: dir, encoding: 'utf8', timeout: 10_000, env: mcpTestEnv }).stdout?.trim() === '7');
+    const installed = candidates.some(executable => {
+        const probe = spawnSync(executable, ['-NoLogo', '-NoProfile', '-NonInteractive',
+            '-Command', '[Console]::Write($PSVersionTable.PSVersion.ToString())'],
+            { cwd: dir, encoding: 'utf8', timeout: 10_000, env: mcpTestEnv });
+        if (probe.error?.code === 'ENOENT') return false;
+        assert.ifError(probe.error);
+        assert.equal(probe.status, 0, probe.stderr);
+        const match = /^(\d+)\.(\d+)\./.exec(probe.stdout.trim());
+        assert.ok(match, 'Unrecognized PowerShell version: ' + probe.stdout);
+        return Number(match[1]) > 7 || (Number(match[1]) === 7 && Number(match[2]) >= (windows ? 2 : 4));
+    });
     if (!installed) {
-        ctx.skip('PowerShell 7 is required for the checkpoint integration test.');
+        const message = 'Checkpoint integration requires PowerShell 7.2+ on Windows or 7.4+ on Unix.';
+        if (process.env.LEGATUS_TEST_REQUIRE_POWERSHELL === '1') assert.fail(message);
+        ctx.skip(message);
         return;
     }
     const checkpoint = path.join(dir, 'příliš žluťoučký.jsonl');

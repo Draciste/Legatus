@@ -278,12 +278,20 @@ node --test "scripts/tests/*.test.mjs"
 pwsh -NoProfile -File scripts/tests/delegation.test.ps1
 pwsh -NoProfile -File scripts/tests/buffered-portability.test.ps1
 pwsh -NoProfile -File scripts/tests/runtime-repair.test.ps1
+python .github/scripts/test-release.py
 ```
 
 Tests use synthetic requests and local fixtures. The runtime repair test
 installs the pinned dependencies in temporary state and needs access to
-the package registry or a suitable npm cache. The [CI matrix](.github/workflows/portability.yml)
-exercises a clean checkout with public dependencies and no API credentials.
+the package registry or a suitable npm cache. The Python release tests use Git,
+Node.js and the standard library. They exercise local archive integrity and
+the handoff from a simulated GitHub Actions run to the publisher.
+
+The [CI matrix](.github/workflows/portability.yml) tests the same source ZIP
+on Windows, macOS and Linux at the minimum Node.js version. A second Linux job
+also runs it on the current Node.js LTS. CI requires the PowerShell checkpoint
+test to execute. The only OS-specific skips there are filesystem tests for
+another platform. No OpenAI project key is needed.
 
 ## Field examples
 

@@ -7,6 +7,19 @@ $launcher = Join-Path $scripts 'openai-agents.ps1'
 $previousState = $env:LEGATUS_STATE_DIR
 $workspace = Join-Path ([IO.Path]::GetTempPath()) ('legatus-repair-fixture-' + [guid]::NewGuid().ToString('N'))
 $env:LEGATUS_STATE_DIR = $workspace
+function Assert-RuntimeRejection([string]$Action, [string]$ExpectedMessage) {
+    try { $null = & $launcher $Action }
+    catch {
+        $detail = $_.Exception.Data['OpenAiLocalAgents']
+        if (!$detail) { throw }
+        $message = if ($detail.message) { $detail.message } else { $_.Exception.Message }
+        if ($detail.stage -ne 'preflight' -or $detail.dispatch -ne 'not-attempted' -or
+            $detail.outcomeUnconfirmed -isnot [bool] -or $detail.outcomeUnconfirmed -or
+            $message -notmatch $ExpectedMessage) { throw }
+        return
+    }
+    throw "Damaged runtime unexpectedly passed $Action."
+}
 try {
     $parameters = @{ Activate = $true }
     if ($CacheDirectory) {
@@ -16,9 +29,7 @@ try {
     $initial = & $installer @parameters
     $metadata = Join-Path $initial.runtime 'node_modules/openai/package.json'
     [IO.File]::Move($metadata, ($metadata + '.unavailable'))
-    $failedBefore = $false
-    try { $null = & $launcher doctor } catch { $failedBefore = $true }
-    if (!$failedBefore) { throw 'Damaged runtime fixture did not fail launcher validation.' }
+    Assert-RuntimeRejection doctor 'Agents API runtime is missing'
     $repaired = & $installer @parameters
     $selected = & $launcher doctor | ConvertFrom-Json
     if (!$repaired.selected -or !$selected.ready -or !$repaired.retainedInvalidRuntime -or
@@ -28,21 +39,18 @@ try {
     }
     $parser = Join-Path $repaired.runtime 'node_modules/saxes/saxes.js'
     [IO.File]::WriteAllText($parser, 'module.exports = {};')
-    $missingParserBlocked = $false
-    try { $null = & $launcher doctor } catch { $missingParserBlocked = $true }
-    if (!$missingParserBlocked) { throw 'Doctor accepted a runtime missing the SVG parser.' }
+    Assert-RuntimeRejection doctor 'missing the required SVG XML parser'
     [IO.File]::WriteAllText($parser, 'exports.SaxesParser = class { on() {} write() { return this; } close() {} };')
-    $brokenParserDoctorBlocked = $false
-    try { $null = & $launcher doctor } catch { $brokenParserDoctorBlocked = $true }
-    if (!$brokenParserDoctorBlocked) { throw 'Doctor accepted a parser that cannot validate an SVG.' }
-    $brokenParserBlocked = $false
-    try { $null = & $launcher qualify } catch { $brokenParserBlocked = $true }
-    if (!$brokenParserBlocked) { throw 'Qualification accepted a parser that cannot validate an SVG.' }
+    Assert-RuntimeRejection doctor 'structural validation for svg'
+    Assert-RuntimeRejection qualify 'qualification failed: valid SVG publication'
     $parserRepaired = & $installer @parameters
     if (!$parserRepaired.selected -or !$parserRepaired.retainedInvalidRuntime -or
         'svg-validation' -cnotin $parserRepaired.offlineQualification) {
         throw 'Installer did not recover the SVG validation route.'
     }
+    $qualification = & $launcher qualify | ConvertFrom-Json
+    if ($qualification.sdk -ne $selected.sdk -or $qualification.networkUsed -ne $false -or
+        'svg-validation' -cnotin $qualification.passed) { throw 'Repaired launcher failed offline SVG qualification.' }
     $fixtureScripts = Join-Path $workspace 'missing-selector'
     $fixtureManifest = Join-Path $fixtureScripts 'agents-sdk'
     [void][IO.Directory]::CreateDirectory($fixtureManifest)
@@ -56,7 +64,7 @@ try {
     }
     [pscustomobject]@{ repaired = $true; node = $selected.node; nodeExecutable = $selected.nodeExecutable; sdk = $selected.sdk;
         lockPreserved = $true; missingSelectorRestored = $true; damagedInstanceRetainedUntilCleanup = $true;
-        missingParserBlocked = $missingParserBlocked; brokenParserBlocked = $brokenParserBlocked; svgRuntimeRecovered = $true } | ConvertTo-Json -Compress
+        missingParserBlocked = $true; brokenParserBlocked = $true; svgRuntimeRecovered = $true } | ConvertTo-Json -Compress
 } finally {
     $env:LEGATUS_STATE_DIR = $previousState
     if (Test-Path -LiteralPath $workspace -PathType Container) {

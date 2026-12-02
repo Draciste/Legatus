@@ -19,25 +19,131 @@ PACKAGES = ["scripts/agents-sdk/package.json"]
 LOCK = "scripts/agents-sdk/package-lock.json"
 
 
+def load_publisher():
+    spec = importlib.util.spec_from_file_location("publisher", ROOT / ".github/scripts/publish-release.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class PublisherTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_publisher()
+        self.tag, self.sha, self.run_id = "v1.2.3", "a" * 40, "123"
+        self.repo = "Draciste/" + PROJECT
+        self.run = dict(workflow_id=42, head_sha=self.sha, head_branch=self.tag, event="push",
+                        repository={"full_name": self.repo}, head_repository={"full_name": self.repo},
+                        status="completed", conclusion="success", run_attempt=2)
+        route = "actions/runs/" + self.run_id
+        self.job = {"name": "Release archive verified", "conclusion": "success"}
+        routes = {"commits/" + self.tag: {"sha": self.sha}, "actions/workflows/portability.yml": {"id": 42},
+                  route: self.run, route + "/jobs?per_page=100": {"jobs": [self.job]}}
+        self.enter_mock("api", side_effect=routes.__getitem__)
+        self.archive_name = PROJECT + "-" + self.tag + ".zip"
+        self.assets = {self.archive_name: b"tested source fixture"}
+        self.bundle = "release-" + self.sha + "-1"
+        self.proof = {"GITHUB_SHA": self.sha, "GITHUB_RUN_ID": self.run_id, "BUNDLE": self.bundle,
+                      "DIGEST": hashlib.sha256(self.assets[self.archive_name]).hexdigest()}
+        self.cli = self.enter_mock("gh", side_effect=self.fake_gh)
+        self.publish = self.enter_mock("publish")
+
+    def enter_mock(self, name, **kwargs):
+        patcher = patch.object(self.mod, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def fake_gh(self, *args):
+        if args[:2] == ("run", "watch"):
+            self.assertEqual(args, ("run", "watch", self.run_id, "--repo", self.repo,
+                                    "--exit-status", "--interval", "20"))
+            self.run["status"] = "completed"
+            return
+        self.assertEqual(args[:6], ("run", "download", self.run_id, "-R", self.repo, "--name"))
+        name, flag, destination = args[6:]
+        self.assertEqual(flag, "--dir")
+        folder = Path(destination)
+        if name == "release-proof-2":
+            (folder / "proof.json").write_text(json.dumps(self.proof), encoding="utf-8")
+        else:
+            self.assertEqual(name, self.bundle)
+            folder.mkdir()
+            for filename, data in self.assets.items():
+                (folder / filename).write_bytes(data)
+
+    def invoke(self):
+        self.mod.publish_tested_run(self.tag, self.run_id)
+
+    def test_publisher_accepts_tested_archive_and_manual_tag_rerun(self):
+        for event, status in [("push", "completed"), ("workflow_dispatch", "in_progress")]:
+            with self.subTest(event=event), patch.dict(self.run, event=event, status=status):
+                self.cli.reset_mock()
+                self.publish.reset_mock()
+                self.invoke()
+                self.publish.assert_called_once()
+                folder, tag, sha = self.publish.call_args.args
+                self.assertEqual((folder.name, tag, sha), ("assets", self.tag, self.sha))
+                operations = [call.args[:2] for call in self.cli.call_args_list]
+                self.assertEqual(operations, ([("run", "watch")] if status == "in_progress" else []) +
+                                 [("run", "download"), ("run", "download")])
+
+    def test_publisher_requires_matching_run_identity_before_download(self):
+        other = {"full_name": "example/other"}
+        for field, value in [("head_branch", "main"), ("workflow_id", 43), ("head_sha", "b" * 40),
+                             ("event", "pull_request"), ("repository", other), ("head_repository", other)]:
+            with self.subTest(field=field), patch.dict(self.run, {field: value}):
+                with self.assertRaisesRegex(ValueError, "exact release tag"):
+                    self.invoke()
+                self.cli.assert_not_called()
+                self.publish.assert_not_called()
+
+    def test_publisher_requires_a_successful_run_and_verification_job(self):
+        for obj, change in [(self.run, {"conclusion": "failure"}), (self.job, {"conclusion": "skipped"}),
+                            (self.job, {"name": "another job"})]:
+            with self.subTest(change=change), patch.dict(obj, change):
+                with self.assertRaisesRegex(ValueError, "passed the platform matrix"):
+                    self.invoke()
+                self.cli.assert_not_called()
+                self.publish.assert_not_called()
+
+    def test_publisher_binds_the_receipt_and_downloaded_bytes_before_handoff(self):
+        for field, value, message in [("GITHUB_SHA", "b" * 40, "receipt"),
+                                      ("GITHUB_RUN_ID", "124", "receipt"),
+                                      ("BUNDLE", "release-" + "b" * 40 + "-1", "receipt"),
+                                      ("DIGEST", "0" * 64, "archive used")]:
+            with self.subTest(field=field), patch.dict(self.proof, {field: value}):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.invoke()
+                self.publish.assert_not_called()
+
+
 class ReleaseTests(unittest.TestCase):
-    def test_publisher_requires_a_successful_tag_run_and_its_archive_receipt(self):
-        spec = importlib.util.spec_from_file_location("publisher", ROOT / ".github/scripts/publish-release.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        tag, sha, run_id = "v1.2.3", "a" * 40, "123"
-        repo = {"full_name": "Draciste/" + PROJECT}
-        run = dict(workflow_id=42, head_sha=sha, head_branch=tag, event="push", repository=repo,
-                   head_repository=repo, status="completed", conclusion="success", run_attempt=1)
-        routes = {"commits/" + tag: {"sha": sha}, "actions/workflows/portability.yml": {"id": 42},
-                  "actions/runs/123": run, "actions/runs/123/jobs?per_page=100": {"jobs": []}}
-        with patch.object(mod, "api", side_effect=routes.__getitem__), patch.object(mod, "gh") as cli:
-            for key, wrong in [("head_branch", "main"), ("workflow_id", 43), ("head_sha", "b" * 40),
-                               ("event", "pull_request"), ("conclusion", "failure")]:
-                with self.subTest(key=key), patch.dict(run, {key: wrong}), self.assertRaises(ValueError):
-                    mod.publish_tested_run(tag, run_id)
-            with self.assertRaises(ValueError):
-                mod.publish_tested_run(tag, run_id)
-            cli.assert_not_called()
+
+    def assert_published_assets_verified(self, folder, tag, sha):
+        publisher = load_publisher()
+        names = sorted(file.name for file in folder.iterdir())
+        release = {"draft": False, "prerelease": False, "immutable": True, "tag_name": tag,
+                   "html_url": "https://example.test/release", "assets": [
+                       {"name": name, "digest": "sha256:" + hashlib.sha256((folder / name).read_bytes()).hexdigest()}
+                       for name in names]}
+        repo = "Draciste/" + PROJECT
+        routes = {"commits/" + tag: {"sha": sha}, "immutable-releases": {"enabled": True},
+                  "releases/tags/" + tag: release}
+        list_command = ("api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100")
+        verify_tag = ("release", "verify", tag, "--repo", repo)
+        verify_assets = [("release", "verify-asset", tag, str(folder / name), "--repo", repo) for name in names]
+        def verify_only(*args):
+            if args == list_command:
+                return json.dumps([[release]])
+            self.assertIn(args, [verify_tag, *verify_assets])
+        with patch.object(publisher, "api", side_effect=routes.__getitem__), \
+                patch.object(publisher, "gh", side_effect=verify_only) as cli, patch("builtins.print"):
+            publisher.publish(folder, tag, sha)
+            self.assertCountEqual([call.args for call in cli.call_args_list], [list_command, verify_tag, *verify_assets])
+            cli.reset_mock()
+            release["assets"][0]["digest"] = "sha256:" + "0" * 64
+            with self.assertRaisesRegex(ValueError, "Published asset digests differ"):
+                publisher.publish(folder, tag, sha)
+            cli.assert_called_once_with(*list_command)
 
     def test_archive_uses_committed_bytes_and_detects_modified_install(self):
         def run(*args, cwd, ok=True):
@@ -48,7 +154,7 @@ class ReleaseTests(unittest.TestCase):
             base = Path(tmp)
             root = base / "source with spaces"
             root.mkdir()
-            tracked = [META, LOCK, *PACKAGES, ".gitattributes", "RELEASE-REVISION",
+            tracked = [META, LOCK, *PACKAGES, ".gitattributes", "RELEASE-REVISION", "CHANGELOG.md",
                        TOOL_DIR + "/release-status.mjs", TOOL_DIR + "/build-release.py"]
             for item in tracked:
                 target = root / item
@@ -56,6 +162,8 @@ class ReleaseTests(unittest.TestCase):
                 shutil.copyfile(ROOT / item, target)
             # The outer CI job may itself be running from an expanded Git archive.
             (root / "RELEASE-REVISION").write_bytes(b"$Format:%H$\n")
+            tracked_sample = "tracked-fixture.txt"
+            (root / tracked_sample).write_bytes(b"committed\n")
             run("git", "init", "-q", cwd=root)
             run("git", "add", ".", cwd=root)
             run("git", "-c", "user.name=Release Test", "-c", "user.email=release@example.invalid",
@@ -67,6 +175,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(json.loads(run(*status, cwd=root))["source"]["verification"]["state"], "match")
             (root / "private-local.txt").write_text("not shipped", encoding="utf-8")
             self.assertTrue(json.loads(run(*status, cwd=root, ok=False))["source"]["dirty"])
+            (root / tracked_sample).write_bytes(b"uncommitted edit\n")
             build = [sys.executable, TOOL_DIR + "/build-release.py"]
             run(*build, str(base / "bad"), "--tag", tag + ".9", cwd=root, ok=False)
             run(*build, str(base / "bundle"), "--tag", tag, cwd=root)
@@ -74,6 +183,7 @@ class ReleaseTests(unittest.TestCase):
             stem = PROJECT + "-" + tag
             with zipfile.ZipFile(base / "bundle" / (stem + ".zip")) as archive:
                 self.assertNotIn("private-local.txt", archive.namelist())
+                self.assertEqual(archive.read(tracked_sample), b"committed\n")
                 archive.extractall(output)
             manifest = (base / "bundle" / (stem + ".manifest.json")).read_bytes()
             self.assertEqual((output / "RELEASE-BUILD.json").read_bytes(), manifest)
@@ -81,8 +191,12 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(identity["kind"], "release-archive")
             self.assertEqual(identity["manifestDigest"], "sha256:" + hashlib.sha256(manifest).hexdigest())
             self.assertEqual(identity["verification"]["state"], "match")
+            self.assert_published_assets_verified(base / "bundle", tag, identity["commit"])
             (output / ".gitattributes").write_bytes(b"modified")
             self.assertEqual(json.loads(run(*status, cwd=output, ok=False))["source"]["verification"]["changed"], [".gitattributes"])
+            (output / tracked_sample).unlink()
+            changed = json.loads(run(*status, cwd=output, ok=False))["source"]["verification"]["changed"]
+            self.assertCountEqual(changed, [".gitattributes", tracked_sample])
             (output / "RELEASE-BUILD.json").unlink()
             unknown_inventory = json.loads(run(*status, cwd=output, ok=False))["source"]
             self.assertEqual(unknown_inventory["kind"], "source-archive")

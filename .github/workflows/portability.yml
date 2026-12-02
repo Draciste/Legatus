@@ -60,6 +60,7 @@ jobs:
           compression-level: 0
 
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.arch }}${{ matrix.suffix }})
     needs: bundle
     if: needs.bundle.outputs.test == 'true'
     strategy:
@@ -68,10 +69,17 @@ jobs:
         include:
           - os: ubuntu-24.04
             arch: x64
+            node: '22.0.0'
           - os: macos-26
             arch: arm64
+            node: '22.0.0'
           - os: windows-2025
             arch: x64
+            node: '22.0.0'
+          - os: ubuntu-24.04
+            arch: x64
+            node: 'lts/*'
+            suffix: ', LTS'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -94,7 +102,7 @@ jobs:
           }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: '22.0.0'
+          node-version: ${{ matrix.node }}
       - name: Verify the installed archive inventory
         run: node scripts/release-status.mjs --verify-files
       - name: Test release identity and changed files
@@ -135,6 +143,8 @@ jobs:
           node scripts/openai-agents.mjs qualify
           exit $LASTEXITCODE
       - name: Test Node and MCP
+        env:
+          LEGATUS_TEST_REQUIRE_POWERSHELL: '1'
         run: node --test "scripts/tests/*.test.mjs"
       - name: Test PowerShell compatibility and recovery
         shell: pwsh
