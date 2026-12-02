@@ -1,0 +1,35 @@
+# Verifying a Legatus installation or update
+
+Stable installations follow [published GitHub Releases](https://github.com/Draciste/Legatus/releases/latest). Development checkouts follow their chosen remote, branch or pin. Documentation and CI commits can advance a branch between releases. The product version identifies the release series. The commit identifies its source, and the release inventory identifies the distributed file contents.
+
+## Inspect an installation
+
+Run these commands from the installation you actually use. The first is offline. The second explicitly reads public GitHub release and tag metadata. Both are read-only and use the project's supported Node runtime.
+
+```text
+node scripts/release-status.mjs --verify-files
+node scripts/release-status.mjs --verify-files --online
+```
+
+A Git checkout reports its revision and working-tree state. The published ZIP includes `RELEASE-BUILD.json` with the source commit and hashes of the shipped files. The online check also compares this inventory's digest with GitHub's published asset digest. Additional local files, installed third-party dependencies and already running processes have their own identities. A Git-generated source archive can expose its original commit through `RELEASE-REVISION`. A copy without provenance reports that its origin is unknown. A higher local version or a different commit at the same version calls for inspection before switching.
+
+## Install a verified public release
+
+Starting with **0.1.8**, choose the named ZIP attached to the release. Substitute the intended tag everywhere in this example. Use a new directory for the download and another for extraction.
+
+```text
+gh release download v0.1.8 --repo Draciste/Legatus --dir downloads --pattern "Legatus-v0.1.8.zip"
+gh release verify v0.1.8 --repo Draciste/Legatus
+gh release verify-asset v0.1.8 downloads/Legatus-v0.1.8.zip --repo Draciste/Legatus
+```
+
+The same verification command accepts the attached `Legatus-v0.1.8.manifest.json` and `SHA256SUMS` after downloading them. GitHub's automatically generated source archives have a different verification path. For a Git installation, fetch from the trusted remote and compare the tag's resolved **commit**, including for annotated tags, before selecting it. Older releases have only the evidence actually published with them. [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+
+Extract the verified ZIP into an empty installation directory using the native archive tool. Run `npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional`, then `node scripts/openai-agents.mjs qualify` in the extracted directory. The test uses a local transport. If you also use the PowerShell launcher, qualify and select its SDK through the [runtime installer](runtime-maintenance.md). Retain user state, credentials and ongoing jobs when updating the installed skill and reconnecting MCP. Leave a working previous installation available until the new invocation succeeds. For shared dependencies, keep the installation channel and package manager that own them.
+
+## Maintainer release procedure
+
+1. Keep unpublished work identifiable by its commit and local changes. If a distinct local build already used a version, record it as a local build and allocate a fresh patch version for a different public payload. Keep the product manifest, package versions, lockfile root, changelog, CLI and MCP consistent. Third-party dependencies retain their upstream versions.
+2. Commit the intended source, create an annotated `vX.Y.Z` tag on that commit and push the branch and new tag together with `git push --atomic origin main refs/tags/vX.Y.Z`. A tag selects a candidate. The portability workflow builds one ZIP from the committed tree and tests those bytes on each operating system. A simultaneous branch push defers to the tag run.
+3. Identify the **Portability** run for this tag. From a trusted checkout, use `python .github/scripts/publish-release.py vX.Y.Z RUN_ID` with an authenticated maintainer GitHub CLI. It can wait for the run, retrieves the tested archive by its workflow receipt, checks the tag and repository immutability, fills a draft, compares GitHub's asset digests, publishes it and verifies each asset. The workflow token only needs read access to repository contents. An interrupted attempt can be resumed with the same tag and run. Existing conflicting assets stop publication.
+4. Confirm the latest release, download its named ZIP from GitHub and qualify the local installation from those verified bytes. Record the active CLI and the identity of a newly connected MCP. An already running client may still hold the previous version. Use a new patch release for corrections to a published payload.

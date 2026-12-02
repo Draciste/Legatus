@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.8](https://github.com/Draciste/Legatus/releases/tag/v0.1.8) | 2026-12-02 | Update the pinned OpenAI SDK from 7.65.0 to 7.68.0. Distribute the same verified ZIP tested on Windows, macOS and Linux, with source identity, a file inventory and checksums. Include the credit, deferred-work and recovery documentation updates since 0.1.7. |
 | [0.1.7](https://github.com/Draciste/Legatus/releases/tag/v0.1.7) | 2026-11-30 | Require an explicit opt-in for CLI-managed Responses retries. Anchor Linux artifact staging, publication and cleanup to a verified directory. |
 | [0.1.6 candidate](https://github.com/Draciste/Legatus/tree/v0.1.6) | 2026-11-30 | Candidate for the same changes. The Linux permission test fixtures needed to follow directory-descriptor paths before release. |
 | [0.1.5](https://github.com/Draciste/Legatus/releases/tag/v0.1.5) | 2026-11-30 | Validate original UTF-8 bytes and exact numbers in SSE. Reject ambiguous Batch counts and incomplete File metadata. Validate typed Decisions requests, compare transcription timing with measurable source audio, preserve well-formed Live transcripts, and separate Workspace acceptance from status and link verification. |

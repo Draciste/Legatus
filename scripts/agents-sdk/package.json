@@ -1,1 +1,1 @@
-{"name":"openai-local-agents-transport","version":"0.1.7","private":true,"dependencies":{"openai":"7.65.0","saxes":"6.0.0"}}
+{"name":"openai-local-agents-transport","version":"0.1.8","private":true,"dependencies":{"openai":"7.68.0","saxes":"6.0.0"}}

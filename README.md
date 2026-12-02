@@ -19,7 +19,7 @@ an OpenAI project API key. This has been verified with Anthropic’s Claude. �
 the [latest tagged release](https://github.com/Draciste/Legatus/releases/latest),
 the [GitHub Releases](https://github.com/Draciste/Legatus/releases), and the
 [full version history and changelog](CHANGELOG.md).
-The documentation is still in progress.
+The [release verification guide](references/releases.md) covers installed files, checkout revisions and updates. The documentation is still in progress.
 
 **OpenAI setup** — Select the API organization that holds your credits and
 create a project API key. The Default project can handle standard API work.

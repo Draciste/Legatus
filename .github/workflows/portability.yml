@@ -1,37 +1,67 @@
 name: Portability
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  NPM_CONFIG_FETCH_RETRIES: '3'
+  NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '3000'
+  NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
+
 jobs:
-  tag-version:
-    # Release pushes often update the branch and tag together. Check the tag and run the
-    # full platform matrix on the branch or by explicit dispatch on the tag.
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+  bundle:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
+    outputs:
+      test: ${{ steps.select.outputs.test }}
+      digest: ${{ steps.pack.outputs.digest }}
+      artifact: ${{ steps.pack.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify the tag matches the bundled release metadata
-        shell: pwsh
-        env:
-          LEGATUS_REF_NAME: ${{ github.ref_name }}
+      - name: Let the tag run own a simultaneous branch and tag push
+        id: select
+        shell: bash
         run: |
-          $release = Get-Content scripts/RELEASE.json -Raw | ConvertFrom-Json
-          $package = Get-Content scripts/agents-sdk/package.json -Raw | ConvertFrom-Json
-          $lock = Get-Content scripts/agents-sdk/package-lock.json -Raw | ConvertFrom-Json -AsHashtable
-          $version = $release.version
-          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $env:LEGATUS_REF_NAME -cne ('v' + $version) -or
-              $package.version -cne $version -or $lock.version -cne $version -or $lock.packages[''].version -cne $version) {
-            throw 'The tag and bundled Legatus versions must agree.'
-          }
+          version=$(python -c 'import json; print(json.load(open("scripts/RELEASE.json"))["version"])')
+          tagged=$(git rev-parse -q --verify "refs/tags/v${version}^{commit}" || true)
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch && "$tagged" == "$GITHUB_SHA" ]]; then
+            echo "test=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "test=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Package the committed tree once
+        if: steps.select.outputs.test == 'true'
+        id: pack
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args=(--tag "$GITHUB_REF_NAME"); fi
+          python scripts/build-release.py "$RUNNER_TEMP/release-assets" "${args[@]}"
+          archive=$(sha256sum "$RUNNER_TEMP"/release-assets/*.zip)
+          echo "digest=${archive%% *}" >> "$GITHUB_OUTPUT"
+          echo "artifact=release-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.select.outputs.test == 'true'
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
   test:
-    if: github.event_name != 'push' || github.ref_type != 'tag'
+    needs: bundle
+    if: needs.bundle.outputs.test == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -43,14 +73,32 @@ jobs:
           - os: windows-2025
             arch: x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
+          name: ${{ needs.bundle.outputs.artifact }}
+          path: ${{ runner.temp }}/release-assets
+      - name: Extract the exact release archive
+        shell: pwsh
+        env:
+          ARCHIVE_SHA256: ${{ needs.bundle.outputs.digest }}
+        run: |
+          $zip = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'release-assets') -Filter '*.zip')
+          if ($zip.Count -ne 1 -or (Get-FileHash $zip[0].FullName).Hash -ine $env:ARCHIVE_SHA256) { throw 'Unexpected release archive' }
+          if ($IsWindows) {
+            Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $env:GITHUB_WORKSPACE
+          } else {
+            unzip -q $zip[0].FullName -d $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.0.0'
+      - name: Verify the installed archive inventory
+        run: node scripts/release-status.mjs --verify-files
+      - name: Test release identity and changed files
+        run: python .github/scripts/test-release.py
       - name: Check release version
         shell: pwsh
         env:
@@ -101,3 +149,22 @@ jobs:
         run: |
           ./scripts/tests/delegation.test.ps1
           ./scripts/tests/buffered-portability.test.ps1
+
+  release-ready:
+    name: Release archive verified
+    needs: [bundle, test]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Record the archive accepted by every test job
+        env:
+          BUNDLE: ${{ needs.bundle.outputs.artifact }}
+          DIGEST: ${{ needs.bundle.outputs.digest }}
+        run: |
+          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("BUNDLE", "DIGEST", "GITHUB_SHA", "GITHUB_RUN_ID")}))' > "$RUNNER_TEMP/proof.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof.json
+          if-no-files-found: error
+          retention-days: 14
