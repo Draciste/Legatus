@@ -30,7 +30,8 @@ param(
     [ValidateRange(1, 300)]
     [int]$PollSeconds,
     [ValidateRange(1, 86400)]
-    [int]$TimeoutSeconds
+    [int]$TimeoutSeconds,
+    [string[]]$UpdateArguments
 )
 
 Set-StrictMode -Version Latest
@@ -43,6 +44,14 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Use PowerShell 7.2 or
 if (!$IsWindows -and $CredentialSource -eq 'WindowsCredentialManager') { throw 'Windows Credential Manager is unavailable on this platform.' }
 if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select a filesystem working directory.' }
 $actionName = $Action.ToLowerInvariant()
+if ($actionName -eq 'update') {
+    if (@($PSBoundParameters.Keys | Where-Object { $_ -notin 'Action','UpdateArguments' }).Count) {
+        throw 'Update accepts only -UpdateArguments.'
+    }
+    & (Get-LegatusNode) (Join-Path $PSScriptRoot 'openai-agents.mjs') update @UpdateArguments
+    exit $LASTEXITCODE
+}
+if ($PSBoundParameters.ContainsKey('UpdateArguments')) { throw 'Use -UpdateArguments with Update.' }
 $offline = $actionName -in 'version', 'catalog', 'doctor', 'qualify'
 if ($ClientRequestId -and $actionName -notin 'responses.create','responses.multiagent.create','responses.steer') {
     throw 'ClientRequestId applies to creation or steering of a Response.'

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "state": 1,
+  "permissions": 1,
+  "rollback": true,
+  "minimumNode": "22.0.0"
+}

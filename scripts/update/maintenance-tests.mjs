@@ -1,0 +1,793 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  rm,
+  readdir,
+  realpath,
+  readFile,
+  copyFile,
+  chmod
+} from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { schedule } from './schedule.mjs';
+import { product } from './product.mjs';
+import { activate, autoEligible, contract, rollback, verifySelection } from './managed.mjs';
+import { codeDir, probeEntries, run } from './process.mjs';
+import { pathToFileURL } from 'node:url';
+import { windowsReplacementEvidence, withCleanup } from './diagnostics.mjs';
+import { announcement, execute, needsRefresh, parse, refresh, status } from './cli.mjs';
+import {
+  atomic,
+  compare,
+  context,
+  day,
+  digest,
+  isCurrentVerifier,
+  json,
+  lock,
+  marker,
+  readRelease,
+  settings,
+  source
+} from './core.mjs';
+import { archivePath, boundStatement, extract } from './verify.mjs';
+
+async function temp(t) {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'release maintenance ü ')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+const reported = (version) => ({
+  tag_name: 'v' + version,
+  id: 42,
+  draft: false,
+  prerelease: false,
+  immutable: true,
+  html_url: 'https://github.com/' + product.repo + '/releases/tag/v' + version
+});
+test('default notify, checkout status is offline and refresh only changes its private cache', async (t) => {
+  const dir = await temp(t),
+    ctx = { stateDir: dir, root: dir, local: '0.3.9', managed: null, ownership: 'git' };
+  assert.equal((await settings(ctx)).mode, 'notify');
+  assert.equal((await status(ctx)).available, 'unknown');
+  assert.deepEqual(await readdir(dir), []);
+  let calls = 0,
+    packages = 0;
+  const opts = {
+    now: day,
+    fetchRelease: async (_url, { etag }) => {
+      calls++;
+      return etag ? { status: 304 } : { status: 200, etag: '"a"', bytes: JSON.stringify(reported('0.3.10')) };
+    },
+    inventory: async () => {
+      packages++;
+      return [];
+    }
+  };
+  let c = await refresh(ctx, opts);
+  assert.match(announcement(await status(ctx, c)), /0\.3\.10 is available/);
+  assert.equal(needsRefresh(c, day + 10), false);
+  c = await refresh(ctx, { ...opts, now: 2 * day + 1 });
+  assert.equal(calls, 2);
+  assert.equal(packages, 1);
+  assert.equal(c.release.value.version, '0.3.10');
+  c = await refresh(ctx, {
+    ...opts,
+    scope: 'product',
+    force: true,
+    now: 3 * day,
+    fetchRelease: async () => {
+      throw Object.assign(Error('limited'), { status: 429, retryAt: 4 * day });
+    }
+  });
+  assert.equal(c.release.value.version, '0.3.10');
+  assert.equal(c.release.error, 'limited');
+  c = await refresh(ctx, { ...opts, scope: 'product', force: true, now: 3 * day + 1 });
+  assert.equal(calls, 2);
+  assert.deepEqual(await readdir(dir), ['cache.json']);
+});
+test('an unbacked 304 is retried and bad status never becomes current', async (t) => {
+  const dir = await temp(t);
+  const ctx = { stateDir: dir };
+  let calls = 0;
+  const cache = await refresh(ctx, {
+    scope: 'product',
+    fetchRelease: async () =>
+      ++calls === 1 ? { status: 304 } : { status: 200, bytes: JSON.stringify(reported('1.0.0')) }
+  });
+  assert.equal(calls, 2);
+  assert.equal(cache.release.value.version, '1.0.0');
+  assert.throws(() => readRelease({ ...reported('1.0.0'), prerelease: true }));
+  assert.throws(() => readRelease({ ...reported('1.0.0'), html_url: 'https://example.com/' }));
+});
+test('strict versions, compatibility and update options', () => {
+  assert(compare('0.3.100', '0.3.20') > 0);
+  assert(autoEligible('0.3.20', '0.3.100'));
+  assert(!autoEligible('0.3.20', '0.4.0'));
+  assert(!autoEligible('1.4.4', '2.0.0'));
+  assert(autoEligible('1.4.4', '1.5.0'));
+  for (const a of [
+    ['apply', '--version', '01.1.0'],
+    ['rollback', '--fresh'],
+    ['configure', '--mode', 'always'],
+    ['configure', '--unpin', '--pin', '1.0.0']
+  ])
+    assert.throws(() => parse(a));
+  assert.equal(isCurrentVerifier('22.0.0'), false);
+  assert.equal(isCurrentVerifier('22.22.2'), true);
+  assert.equal(isCurrentVerifier('23.0.0'), false);
+});
+test('scheduler templates carry the selected installation through native quoting', () => {
+  const ctx = { root: path.join(os.tmpdir(), 'x & $A %i'), managed: null };
+  const win = schedule(ctx, 'win32'),
+    mac = schedule(ctx, 'darwin'),
+    linux = schedule(ctx, 'linux');
+  assert.match(win.actionArguments, /^".*" tick$/);
+  assert.equal(win.arguments.at(-1), 'tick');
+  assert.match(Object.values(mac.files)[0], /x &amp; \$A %i/);
+  assert.match(Object.values(linux.files)[0], /x & \$\$A %%i/);
+  assert.throws(() => schedule({ root: 'broken\npath' }, 'linux'));
+});
+test('a retained client distinguishes a selected newer release from an outstanding update', () => {
+  const state = { available: 'newer', installed: '1.0.0', active: '1.0.1', latest: '1.0.1' };
+  assert.match(announcement(state), /launcher selects 1\.0\.1/);
+  assert.doesNotMatch(announcement(state), /is available/);
+  assert.match(announcement({ ...state, latest: '1.0.2' }), /1\.0\.2 is available \(installed 1\.0\.1\)/);
+});
+test('one writer, thrown errors release its lock', async (t) => {
+  const dir = await temp(t);
+  await assert.rejects(
+    lock(dir, async () => {
+      await assert.rejects(
+        lock(dir, async () => {}),
+        { code: 'UPDATE_LOCKED' }
+      );
+      throw Error('interrupted');
+    }),
+    /interrupted/
+  );
+  assert.equal(await lock(dir, async () => 17), 17);
+});
+test('signed identity includes exact repository, tag object, release and named asset', () => {
+  const r = { tag: 'v1.0.0', id: 42 },
+    pkg = 'pkg:github/' + product.repo + '@v1.0.0',
+    sha = 'a'.repeat(40),
+    file = 'b'.repeat(64);
+  const statement = {
+    _type: 'https://in-toto.io/Statement/v1',
+    predicateType: 'https://in-toto.io/attestation/release/v0.2',
+    predicate: { repository: product.repo, repositoryId: product.id, databaseId: 42, tag: r.tag, purl: pkg },
+    subject: [
+      { uri: pkg, digest: { sha1: sha } },
+      { name: 'archive', digest: { sha256: file } }
+    ]
+  };
+  boundStatement(statement, r, sha, { archive: file });
+  for (const bad of [{ repository: 'other' }, { databaseId: 43 }, { repositoryId: 2 }, { tag: 'v1.0.1' }])
+    assert.throws(() =>
+      boundStatement({ ...statement, predicate: { ...statement.predicate, ...bad } }, r, sha, {
+        archive: file
+      })
+    );
+  assert.throws(() => boundStatement(statement, r, sha, { archive: 'c'.repeat(64) }));
+  assert.throws(() =>
+    boundStatement({ ...statement, subject: [...statement.subject, statement.subject[1]] }, r, sha, {
+      archive: file
+    })
+  );
+});
+test('the shipped verifier trust root retains its pinned bytes', async () => {
+  assert.equal(
+    digest(await readFile(path.join(codeDir, 'github-root.json'))),
+    '98cba97be9075bc98b2322de3de85fbd1b70ec7392991dfd2f53d215bede1a8d'
+  );
+});
+test('ZIP inventory enforces completeness, byte digest, directory aliases, bounds and platform paths', async (t) => {
+  const dir = await temp(t);
+  for (const n of ['../foo', 'a\\b', 'con.txt', 'a.', './b', 'X:/a', 'file:stream', 'a//b'])
+    assert.throws(() => archivePath(n));
+  const mb = Buffer.from(JSON.stringify({ files: { 'doc/guide': digest('text') } }));
+  const row = (name, data) => ({
+    fileName: name,
+    bytes: Buffer.from(data),
+    uncompressedSize: Buffer.byteLength(data),
+    externalFileAttributes: 0,
+    isEncrypted: () => false
+  });
+  const m = row('RELEASE-BUILD.json', mb),
+    good = row('doc/guide', 'text');
+  const lib = (entries) => ({
+    fromBufferPromise: async () => ({
+      entryCount: entries.length,
+      eachEntry: () => entries,
+      close() {},
+      openReadStreamPromise: async (entry) => [entry.bytes]
+    })
+  });
+  const run = async (entries, b = mb) =>
+    extract(Buffer.alloc(0), b, await mkdtemp(path.join(dir, 'zip-')), lib(entries));
+  await run([good, m]);
+  await assert.rejects(run([m]), /Incomplete/);
+  await assert.rejects(run([good, good, m]), /Duplicate/);
+  await assert.rejects(run([row('doc/guide', 'Text'), m]), /mismatch/);
+  await assert.rejects(run([{ ...good, externalFileAttributes: 0xa000 << 16 }, m]), /unsupported/);
+  await assert.rejects(run([{ ...good, uncompressedSize: 34 * 1024 * 1024 }, m]), /oversized/);
+  await assert.rejects(
+    run([], Buffer.from(JSON.stringify({ files: { 'Doc/a': digest('1'), 'doc/b': digest('2') } }))),
+    /collision/
+  );
+});
+async function fixtureHome(t) {
+  const home = await temp(t);
+  await mkdir(path.join(home, 'releases'));
+  const boot = path.join(home, 'bootstrap');
+  await mkdir(boot);
+  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs'])
+    await copyFile(path.join(codeDir, f), path.join(boot, f));
+  await copyFile(path.join(codeDir, 'launch.mjs'), path.join(home, 'launch.mjs'));
+  await atomic(path.join(home, 'managed.json'), {
+    schema: 1,
+    repository: product.repo,
+    active: null,
+    previous: null
+  });
+  return home;
+}
+function fixtureStage(failure) {
+  return async (v, d) => {
+    const broken = v === '0.3.2' ? failure : null;
+    const files = {
+        [product.meta]: JSON.stringify({ name: product.name, version: v, sessionOriginsVersion: 1 }),
+        [product.updater + '/cli.mjs']: '// Candidate has a maintenance manager.\n',
+        [product.cli]:
+          'console.log(JSON.stringify(' +
+          JSON.stringify({ name: product.name, version: broken === 'cli' ? '0.1.0' : v }) +
+          '));',
+        [product.mcp]: [
+          "import { createInterface } from 'node:readline';",
+          "import { writeFileSync } from 'node:fs';",
+          "import { fileURLToPath } from 'node:url';",
+          'const fail = process.env.MANAGED_ENTRY_PROBE ? ' + JSON.stringify(broken ?? null) + ' : null;',
+          'const name = ' + JSON.stringify(product.mcpName) + ', version = ' + JSON.stringify(v) + ';',
+          'const reply = (id, result) => console.log(JSON.stringify({jsonrpc:"2.0", id, result}));',
+          'let ready = false;',
+          'for await (const line of createInterface({input:process.stdin})) {',
+          '  const {id, method} = JSON.parse(line);',
+          '  if (fail === "hang") { writeFileSync(fileURLToPath(import.meta.url) + ".pid", String(process.pid)); setInterval(() => {}, 60000); continue; }',
+          '  if (method === "initialize") reply(id, {protocolVersion:"2025-11-25", capabilities:{tools:{}}, serverInfo:{name, version: fail === "mcp" ? "0.1.0" : version}});',
+          '  if (method === "notifications/initialized") ready = true;',
+          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? [{name:"local_test"}] : []});',
+          '}'
+        ].join('\n'),
+        [product.updater + '/contract.json']: JSON.stringify({ ...contract, state: v === '0.3.4' ? 999 : 1 })
+      },
+      hashes = {};
+    for (const [n, b] of Object.entries(files)) {
+      const f = path.join(d, n);
+      await mkdir(path.dirname(f), { recursive: true });
+      await writeFile(f, b);
+      hashes[n] = digest(b);
+    }
+    const commit = 'a'.repeat(40),
+      text = JSON.stringify({
+        schema: 1,
+        repository: product.repo,
+        version: v,
+        tag: 'v' + v,
+        commit,
+        files: hashes
+      });
+    await writeFile(path.join(d, 'RELEASE-BUILD.json'), text);
+    return { version: v, commit, manifestSha256: digest(text) };
+  };
+}
+const goodSmoke = async () => {};
+test('qualified selection, failed candidate, compatibility, dirty files and rollback hold', async (t) => {
+  const home = await fixtureHome(t),
+    base = path.join(home, 'releases'),
+    stage = fixtureStage();
+  let installedAgain;
+  const smoke = async (_dir, v, opts) => {
+    installedAgain = opts?.install;
+    if (v === '0.3.3') throw Error('MCP qualification failed');
+  };
+  await activate(home, '0.3.1', { initial: true, stage, smoke });
+  assert.equal((await activate(home, '0.3.2', { auto: true, stage, smoke })).previous, '0.3.1');
+  await assert.rejects(activate(home, '0.3.3', { stage, smoke }), /qualification/);
+  assert.equal((await activate(home, '0.3.4', { auto: true, stage, smoke })).state, 'incompatible-contract');
+  assert.equal((await marker(home)).active, '0.3.2');
+  await rollback(home, { smoke });
+  assert.equal((await marker(home)).active, '0.3.1');
+  assert.equal((await activate(home, '0.3.2', { auto: true, stage, smoke })).state, 'review-required');
+  await activate(home, '0.3.2', { stage, smoke });
+  assert.equal(installedAgain, false);
+  await writeFile(path.join(base, '0.3.2', product.meta), 'local changes');
+  await assert.rejects(activate(home, '0.3.3', { stage, smoke }), /Local change/);
+  assert.equal(await readFile(path.join(base, '0.3.2', product.meta), 'utf8'), 'local changes');
+});
+const journalAt = (home) => path.join(home, 'maintenance', 'last-installation.json');
+const seed = (home, stage) => activate(home, '0.3.1', { stage, smoke: goodSmoke, initial: true });
+
+test('new launcher clients distinguish broken CLI, stale MCP and missing advertised tools; restoration is tested', async (t) => {
+  for (const [failure, component, code] of [
+    ['cli', 'cli', 'ENTRY_IDENTITY_MISMATCH'],
+    ['mcp', 'mcp', 'ENTRY_IDENTITY_MISMATCH'],
+    ['tools', 'mcp', 'MCP_TOOLS_UNAVAILABLE']
+  ]) {
+    const home = await fixtureHome(t),
+      stage = fixtureStage(failure);
+    await seed(home, stage);
+    await assert.rejects(activate(home, '0.3.2', { stage, smoke: goodSmoke }), (e) => {
+      assert.equal(e.code, 'ACTIVE_ENTRY_FAILED');
+      assert.equal(e.health[component].code, code);
+      assert.equal(e.health[component === 'cli' ? 'mcp' : 'cli'].state, 'verified');
+      assert.equal(e.recovery.state, 'previous-verified');
+      assert.equal(e.selection.active, '0.3.1');
+      return true;
+    });
+    const journal = await json(journalAt(home));
+    assert.equal(journal.state, 'failed');
+    assert.equal(journal.failure.recovery.health.mcp.toolCount, 1);
+    const check = await execute(['verify', '--to', home, '--expect', '0.3.2']);
+    assert.equal(check.ok, false);
+    assert.equal(check.selected, '0.3.1');
+    assert.equal(check.cli.observed.version, '0.3.1');
+    assert.equal(check.mcp.observed.version, '0.3.1');
+    assert.deepEqual(await json(journalAt(home)), journal);
+  }
+});
+test('an unsuccessful first activation can be retried; a read-only staged source can still run', async (t) => {
+  const home = await fixtureHome(t);
+  const stage = fixtureStage('mcp');
+  await assert.rejects(
+    activate(home, '0.3.2', { initial: true, stage, smoke: goodSmoke }),
+    (e) => e.recovery?.state === 'initial-selection-cleared' && e.selection.active === null
+  );
+  assert.equal((await execute(['verify', '--to', home])).state, 'no-active-release');
+  const file = path.join(home, 'releases', '0.3.2', product.cli);
+  await chmod(file, 0o444);
+  try {
+    await seed(home, stage);
+    assert.equal((await verifySelection(home, '0.3.1')).ok, true);
+    const direct = await probeEntries(path.join(home, 'releases', '0.3.2'), '0.3.2');
+    assert(direct.ok);
+  } finally {
+    await chmod(file, 0o644);
+  }
+});
+test('read-only selection preserves the old version and evidence, then retries cleanly', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage(),
+    file = path.join(home, 'managed.json');
+  await seed(home, stage);
+  await chmod(file, 0o444);
+  try {
+    await assert.rejects(activate(home, '0.3.2', { stage, smoke: goodSmoke }), (e) => {
+      assert.equal(e.phase, 'select-release');
+      assert.equal(e.code, 'READ_ONLY_COMPONENT');
+      assert.equal(e.path, file);
+      assert.equal(e.selection.active, '0.3.1');
+      return true;
+    });
+    assert.equal((await execute(['verify', '--to', home])).ok, true);
+  } finally {
+    await chmod(file, 0o644);
+  }
+  assert.equal((await activate(home, '0.3.2', { stage, smoke: goodSmoke })).health.ok, true);
+});
+test('a blocked hold change restores the prior policy as well as the release selection', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage(),
+    file = path.join(home, 'managed.json');
+  await seed(home, stage);
+  await activate(home, '0.3.2', { stage, smoke: goodSmoke });
+  await rollback(home, { smoke: goodSmoke });
+  const root = path.join(home, 'releases', '0.3.1');
+  await execute(['configure', '--pin', '0.3.1'], root, home);
+  await chmod(file, 0o444);
+  try {
+    await assert.rejects(
+      execute(['configure', '--unpin', '--mode', 'auto'], root, home),
+      (e) => e.phase === 'release-rollback-hold' && e.recovery?.state === 'previous-policy-restored'
+    );
+    const actual = await execute(['status'], root, home);
+    assert.equal(actual.mode, 'notify');
+    assert.equal(actual.pin, '0.3.1');
+    assert.equal(actual.rollbackHold, true);
+  } finally {
+    await chmod(file, 0o644);
+  }
+});
+test('a verification failure with a blocked rollback reports the actual selected version', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage('mcp'),
+    file = path.join(home, 'managed.json');
+  await seed(home, stage);
+  const blockRestoration = async (...args) => {
+    const result = await probeEntries(...args);
+    await chmod(file, 0o444);
+    return result;
+  };
+  try {
+    await assert.rejects(
+      activate(home, '0.3.2', { stage, smoke: goodSmoke, probe: blockRestoration }),
+      (e) => {
+        assert.equal(e.recovery.state, 'recovery-unverified');
+        assert.equal(e.recovery.diagnostic.phase, 'restore-selection');
+        assert.equal(e.selection.active, '0.3.2');
+        return true;
+      }
+    );
+    assert.equal((await verifySelection(home, '0.3.2')).ok, false);
+  } finally {
+    await chmod(file, 0o644);
+  }
+  assert.equal((await rollback(home, { smoke: goodSmoke })).health.ok, true);
+});
+test('a writer exiting between selection and verification leaves a pending receipt and usable offline diagnostics', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage();
+  await seed(home, stage);
+  await activate(home, '0.3.2', { stage, smoke: goodSmoke });
+  await rollback(home, { smoke: goodSmoke });
+  const sub = [
+    'const [home, managed, core, lockDir] = process.argv.slice(1);',
+    'const {activate} = await import(managed); const {lock} = await import(core);',
+    'await lock(lockDir, () => activate(home, "0.3.2", {smoke:async()=>{}, probe:async()=>process.exit(37)}));'
+  ].join('\n');
+  await assert.rejects(
+    run(process.execPath, [
+      '--input-type=module',
+      '-e',
+      sub,
+      home,
+      pathToFileURL(path.join(codeDir, 'managed.mjs')).href,
+      pathToFileURL(path.join(codeDir, 'core.mjs')).href,
+      path.join(home, 'maintenance')
+    ]),
+    (e) => e.exitCode === 37
+  );
+  const ctx = {
+    local: '0.3.1',
+    root: path.join(home, 'releases', '0.3.1'),
+    managed: home,
+    stateDir: path.join(home, 'maintenance'),
+    ownership: 'managed'
+  };
+  const receipt = await status(ctx);
+  assert.equal(receipt.lastInstallation.state, 'switch-pending');
+  assert.equal(receipt.clientObservation.selection, 'using-other-version');
+  assert(receipt.maintenanceLock.pid > 0);
+  assert.equal((await execute(['verify', '--to', home, '--expect', '0.3.2'])).ok, true);
+  assert.equal((await json(journalAt(home))).state, 'switch-pending');
+});
+test('a missing common launcher and a same-version broken selection do not pass as current', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage();
+  await seed(home, stage);
+  await rm(path.join(home, 'launch.mjs'));
+  const result = await execute(['verify', '--to', home, '--expect', '0.3.1']);
+  assert.equal(result.cli.state, 'failed');
+  assert.equal(result.mcp.state, 'failed');
+  await assert.rejects(
+    activate(home, '0.3.1'),
+    (e) => e.code === 'ACTIVE_ENTRY_FAILED' && !e.health.ok && e.selection.active === '0.3.1'
+  );
+});
+test('a concurrent selection change is reported and never overwritten by failure recovery', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage();
+  await seed(home, stage);
+  const change = async (...args) => {
+    const result = await probeEntries(...args);
+    await atomic(path.join(home, 'managed.json'), {
+      ...(await marker(home)),
+      active: '0.3.1',
+      selectionId: 'other-writer'
+    });
+    return result;
+  };
+  await assert.rejects(
+    activate(home, '0.3.2', { stage, smoke: goodSmoke, probe: change }),
+    (e) => e.health.state === 'selection-changed' && e.recovery.state === 'selection-changed'
+  );
+  assert.equal((await marker(home)).selectionId, 'other-writer');
+});
+test('MCP probe timeout bounds the call and terminates its owned server', async (t) => {
+  const home = await fixtureHome(t),
+    stage = fixtureStage('hang');
+  await seed(home, stage);
+  const bounded = (dir, version, opts) => probeEntries(dir, version, { ...opts, timeout: 2400 });
+  await assert.rejects(
+    activate(home, '0.3.2', { stage, smoke: goodSmoke, probe: bounded }),
+    (e) => e.health.mcp.code === 'UPDATE_TIMEOUT' && e.recovery.state === 'previous-verified'
+  );
+  const pid = Number(await readFile(path.join(home, 'releases', '0.3.2', product.mcp + '.pid'), 'utf8'));
+  assert(pid > 0);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+test('cleanup fails independently of the primary operation and retains the completed action', async () => {
+  const primary = Object.assign(Error('no space'), { code: 'ENOSPC' });
+  const busy = () => {
+    throw Object.assign(Error('busy'), { code: 'EBUSY' });
+  };
+  await assert.rejects(
+    withCleanup(
+      async () => {
+        throw primary;
+      },
+      busy,
+      'remove-staging'
+    ),
+    (e) => e === primary && e.cleanup[0].code === 'EBUSY' && e.cleanup[0].phase === 'remove-staging'
+  );
+  await assert.rejects(
+    withCleanup(async () => ({ state: 'activated', version: '0.3.2' }), busy, 'release-maintenance-lock'),
+    (e) => e.code === 'EBUSY' && e.completed.version === '0.3.2'
+  );
+});
+
+async function windowsGuard(file, script, work) {
+  const child = spawn(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "$ErrorActionPreference='Stop'; $p=$env:INSTALL_TEST_PATH; " + script
+    ],
+    {
+      env: { ...process.env, INSTALL_TEST_PATH: file },
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe']
+    }
+  );
+  let errors = '';
+  child.stderr.on('data', (b) => {
+    errors += b;
+  });
+  child.stdin.on('error', () => {});
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) => (code === 0 ? resolve() : reject(Error('Fixture guard: ' + errors))));
+  });
+  // The actual guard has its own finally to release the handle or restore the exact ACL.
+  let timer;
+  try {
+    await Promise.race([
+      new Promise((resolve) =>
+        child.stdout.once('data', (b) => {
+          if (b.toString().trim() === 'ready') resolve();
+        })
+      ),
+      closed.then(() => {
+        throw Error('Guard exited before becoming ready');
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('Guard readiness timed out')), 15000);
+      })
+    ]);
+    await work();
+  } finally {
+    clearTimeout(timer);
+    child.stdin.end('\n');
+    await closed;
+  }
+}
+const ready = '[Console]::WriteLine("ready"); [Console]::Out.Flush(); [void][Console]::ReadLine()';
+test(
+  'Windows exclusive handles on individual installed components produce separate native evidence',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const home = await fixtureHome(t);
+    await seed(home, fixtureStage());
+    for (const component of ['cli', 'mcp']) {
+      const file = path.join(home, 'releases', '0.3.1', product[component]);
+      await windowsGuard(
+        file,
+        '$h=[IO.File]::Open($p,"Open","Read","None"); try { ' + ready + ' } finally { $h.Dispose() }',
+        async () => {
+          const health = await verifySelection(home, '0.3.1');
+          assert.equal(health.ok, false);
+          assert.equal(health[component].state, 'failed');
+          assert.equal(health[component].entryReadError.path, file);
+          assert(['EBUSY', 'EPERM', 'EACCES'].includes(health[component].entryReadError.code));
+          assert.equal(health[component === 'cli' ? 'mcp' : 'cli'].state, 'verified');
+        }
+      );
+    }
+    assert((await verifySelection(home, '0.3.1')).ok);
+  }
+);
+test(
+  'Windows native share lock blocks pointer publication and a subsequent retry succeeds',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const home = await fixtureHome(t),
+      stage = fixtureStage(),
+      file = path.join(home, 'managed.json');
+    await seed(home, stage);
+    await windowsGuard(
+      file,
+      '$h=[IO.File]::Open($p,"Open","Read","Read"); try { ' + ready + ' } finally { $h.Dispose() }',
+      async () => {
+        await assert.rejects(
+          activate(home, '0.3.2', { stage, smoke: goodSmoke }),
+          (e) =>
+            e.phase === 'select-release' &&
+            ['EPERM', 'EACCES', 'EBUSY'].includes(e.code) &&
+            e.replacementAccess?.state === 'sharing-violation' &&
+            e.replacementAccess.hresult === '80070020' &&
+            e.selection.active === '0.3.1' &&
+            e.dest === file
+        );
+        assert((await verifySelection(home, '0.3.1')).ok);
+      }
+    );
+    assert.equal((await windowsReplacementEvidence(file)).state, 'access-available-on-recheck');
+    assert((await activate(home, '0.3.2', { stage, smoke: goodSmoke })).health.ok);
+  }
+);
+test(
+  'a real directory write denial leaves the selected release usable',
+  { skip: process.platform !== 'win32' && process.getuid?.() === 0 },
+  async (t) => {
+    const home = await fixtureHome(t),
+      stage = fixtureStage();
+    await seed(home, stage);
+    const dest = path.join(home, 'maintenance', 'receipts');
+    const denied = async () => {
+      await assert.rejects(
+        activate(home, '0.3.2', { stage, smoke: goodSmoke }),
+        (e) =>
+          e.phase === 'record-release-inventory' &&
+          ['EACCES', 'EPERM', 'EROFS'].includes(e.code) &&
+          e.selection.active === '0.3.1'
+      );
+      assert((await verifySelection(home, '0.3.1')).ok);
+    };
+    if (process.platform === 'win32') {
+      const guard =
+        '$acl=[IO.Directory]::GetAccessControl($p); $original=$acl.GetSecurityDescriptorSddlForm("Access"); $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User;' +
+        '$rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,"CreateFiles","Deny"); $acl.AddAccessRule($rule);' +
+        'try { [IO.Directory]::SetAccessControl($p,$acl); ' +
+        ready +
+        ' } finally { $acl.SetSecurityDescriptorSddlForm($original,"Access"); [IO.Directory]::SetAccessControl($p,$acl) }';
+      await windowsGuard(dest, guard, denied);
+    } else {
+      await chmod(dest, 0o555);
+      try {
+        await denied();
+      } finally {
+        await chmod(dest, 0o755);
+      }
+    }
+    assert((await activate(home, '0.3.2', { stage, smoke: goodSmoke })).health.ok);
+  }
+);
+test('normal CLI shows cached notice once; a running MCP receives a later version', async (t) => {
+  const dir = await temp(t),
+    key = product.name.toUpperCase() + '_UPDATE_DIR',
+    orig = process.env[key];
+  process.env[key] = dir;
+  t.after(() => {
+    if (orig === undefined) delete process.env[key];
+    else process.env[key] = orig;
+  });
+  const ctx = await context(),
+    file = path.join(ctx.stateDir, 'cache.json'),
+    now = Date.now();
+  const cached = (v) => ({
+    release: { at: now, checked: now, value: readRelease(reported(v)) },
+    dependencies: { at: now, checked: now, value: [] }
+  });
+  await atomic(file, cached('60.0.0'));
+  const childEnv = { ...process.env };
+  for (const k of ['CI', 'NODE_TEST_CONTEXT', product.name.toUpperCase() + '_UPDATE_MODE'])
+    delete childEnv[k];
+  const normal = async () =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(source, product.cli), 'catalog'], {
+        env: childEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+      let err = '';
+      child.stdout.resume();
+      child.stderr.on('data', (s) => (err += s));
+      child.once('error', reject);
+      child.once('close', (code) => (code === 0 ? resolve(err) : reject(Error(err))));
+    });
+  assert.match(await normal(), /60\.0\.0 is available/);
+  assert.doesNotMatch(await normal(), /60\.0\.0 is available/);
+  const c = spawn(process.execPath, [path.join(source, product.mcp)], {
+    env: childEnv,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+  t.after(() => c.kill());
+  c.stdout.setEncoding('utf8');
+  c.stderr.resume();
+  const send = (m) => c.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('MCP did not deliver the changed release notice')), 15000);
+    let buffered = '',
+      initialized = false;
+    const finish = (e) => {
+      clearTimeout(timer);
+      e ? reject(e) : resolve();
+    };
+    c.once('error', finish);
+    c.once('exit', () => finish(Error('MCP exited early')));
+    c.stdout.on('data', (chunk) => {
+      buffered += chunk;
+      for (let end; (end = buffered.indexOf('\n')) >= 0; ) {
+        const line = buffered.slice(0, end);
+        buffered = buffered.slice(end + 1);
+        try {
+          const r = JSON.parse(line);
+          if (r.id === 1) {
+            assert.match(r.result.instructions, /60\.0\.0/);
+            assert(r.result.capabilities.logging);
+            send({ method: 'notifications/initialized' });
+            send({
+              id: 2,
+              method: 'tools/call',
+              params: {
+                name: product.name === 'Legatus' ? 'update_status' : 'devaiaye_update_status',
+                arguments: {}
+              }
+            });
+          } else if (r.id === 2) {
+            assert(!r.result.isError);
+            assert.match(JSON.stringify(r.result.content), /60\.0\.0/);
+            initialized = true;
+            atomic(file, cached('60.0.1')).catch(finish);
+          } else if (
+            r.method === 'notifications/message' &&
+            initialized &&
+            String(r.params.data).includes('60.0.1')
+          )
+            finish();
+        } catch (e) {
+          finish(e);
+        }
+      }
+    });
+    send({
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-11-25',
+        clientInfo: { name: 'notice-test', version: '1' },
+        capabilities: {}
+      }
+    });
+  });
+  c.stdin.end();
+  await new Promise((resolve) => {
+    if (c.exitCode !== null) resolve();
+    else c.once('exit', resolve);
+  });
+  assert.equal((await settings(ctx)).mode, 'notify');
+});
+test('unmanaged copies cannot enable auto, alter shipped files or roll back', async (t) => {
+  const root = await temp(t);
+  await atomic(path.join(root, product.meta), { version: '1.0.0' });
+  const name = product.name.toUpperCase() + '_UPDATE_DIR',
+    orig = process.env[name];
+  process.env[name] = path.join(root, 'state');
+  t.after(() => {
+    if (orig === undefined) delete process.env[name];
+    else process.env[name] = orig;
+  });
+  await assert.rejects(execute(['configure', '--mode', 'auto'], root), /managed/);
+  await assert.rejects(execute(['apply'], root), /managed/);
+  await assert.rejects(execute(['rollback'], root), /managed/);
+  assert.equal((await json(path.join(root, product.meta))).version, '1.0.0');
+});

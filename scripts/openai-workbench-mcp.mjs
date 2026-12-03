@@ -41,6 +41,10 @@ function emit(message) {
 }
 
 async function serve(checkpoints, results, powerShell) {
+    const { startup, cachedStatus, monitor } = await import('./update/notice.mjs');
+    const updateNotice = await startup({protocol:true});
+    const levels = ['debug','info','notice','warning','error','critical','alert','emergency'];
+    let monitorStarted=false, logLevel='info';
     const tools = [{
         name: 'find_action', description: 'Find a few local API operations by task intent.',
         inputSchema: { type: 'object', properties: { query: discoveryQuerySchema, limit: { type: 'integer', minimum: 1, maximum: 12 } },
@@ -60,8 +64,13 @@ async function serve(checkpoints, results, powerShell) {
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
 
+    tools.push({name:'update_status',description:'Read the cached local release and dependency status.',
+        inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     async function callTool({ name, arguments: args = {} }) {
         switch (name) {
+            case 'update_status':
+                if (Object.keys(args).length) throw new ToolInputError('No arguments expected.');
+                return cachedStatus(undefined, undefined, legatusVersion);
             case 'find_action': {
                 if (Object.keys(args).some(key => !['query', 'limit'].includes(key))) throw new ToolInputError('Use query and optional limit.');
                 if (!validDiscoveryQuery(args.query) ||
@@ -130,7 +139,15 @@ async function serve(checkpoints, results, powerShell) {
             Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error')) {
             return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
         }
-        if (!Object.hasOwn(message, 'id')) return;
+        if (!Object.hasOwn(message, 'id')) {
+            if (message.method==='notifications/initialized' && protocolVersion && !monitorStarted) {
+                monitorStarted=true;
+                await monitor(note=>levels.indexOf(logLevel)<=levels.indexOf('notice')
+                    ? emit({jsonrpc:'2.0',method:'notifications/message',params:{level:'notice',logger:'updates',data:note}})
+                    : undefined,updateNotice).catch(()=>{});
+            }
+            return;
+        }
         const id = message.id;
         const reply = result => ({ jsonrpc: '2.0', id, result });
         const rpcError = (code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, data } });
@@ -148,11 +165,15 @@ async function serve(checkpoints, results, powerShell) {
                 return rpcError(-32602, 'Supply a capabilities object and clientInfo with a name and version.');
             }
             protocolVersion = versions.includes(requested) ? requested : versions[0];
-            return reply({ protocolVersion,
+            return reply({ protocolVersion, ...(updateNotice ? {instructions:updateNotice} : {}),
                 serverInfo: { name: 'legatus-mcp', version: legatusVersion },
-                capabilities: { tools: {} } });
+                capabilities: { tools: {}, logging: {} } });
         }
         if (message.method === 'ping') return reply({});
+        if (protocolVersion && message.method==='logging/setLevel') {
+            if(!levels.includes(message.params?.level))return rpcError(-32602,'Unknown log level.');
+            logLevel=message.params.level;return reply({});
+        }
         if (protocolVersion && message.method === 'tools/list') {
             if (message.params && Object.hasOwn(message.params, 'cursor')) return rpcError(-32602, 'Unknown or invalid tools/list cursor.');
             return reply({ tools });

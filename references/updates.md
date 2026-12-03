@@ -1,0 +1,64 @@
+# Updating Legatus
+
+The default is **notify**. Normal CLI and MCP use can check for new stable releases and installed dependencies in the background. A notification never installs software. No GitHub account, GitHub CLI, system service or administrator access is required.
+
+```text
+node scripts/openai-agents.mjs update status
+node scripts/openai-agents.mjs update check --fresh
+node scripts/openai-agents.mjs update plan
+```
+
+`status` reads the last observation offline. `check --only product` and `check --only dependencies` select a scope. Results are JSON and include the installed version, source of an observation, available version, timestamp and errors. A failed refresh retains the last successful observation. Use `--fresh` to bypass normal expiry. Rate-limit backoff still applies. Routine checks normally run at most once per day for the product and once a week for dependencies, per installation. The CLI writes notices to stderr and keeps stdout for results. MCP supplies cached notices at initialize, fresh notices through protocol logging and a read-only `update_status` tool.
+
+## Select an update policy
+
+```text
+node scripts/openai-agents.mjs update configure --mode manual
+node scripts/openai-agents.mjs update configure --mode notify
+```
+
+`manual` leaves checks to explicit commands. An offline run can set `LEGATUS_UPDATE_MODE=manual`. CI and Node test processes skip passive checks. `LEGATUS_UPDATE_DIR` selects an absolute maintenance-state parent for unmanaged copies. Configuration follows the individual installation.
+
+## Managed installation
+
+From a trusted checkout or named release that includes the updater, run `node scripts/openai-agents.mjs update install --to ABSOLUTE_NEW_DIRECTORY`. Its parent must exist. Use `--version X.Y.Z` for a specific supported release. The installer places the official stable release beside the source copy. A Git checkout, local fork, package-manager installation or lab pin retains its original owner. No checkout is reset, no browser configuration is edited, and no global package is installed.
+
+Use the stable entry points in that directory. Pass separate arguments for paths containing spaces.
+
+```text
+node launch.mjs locate
+node launch.mjs cli version
+node launch.mjs update verify --expect X.Y.Z
+node launch.mjs mcp
+node launch.mjs update plan
+node launch.mjs update apply
+node launch.mjs update configure --mode auto
+node launch.mjs update configure --pin X.Y.Z
+node launch.mjs update rollback
+```
+
+Point the AI host at the stable `SKILL.md` and the MCP command `node /absolute/path/to/launch.mjs mcp`. `locate` reports the current full skill, CLI and MCP paths. Keep any existing MCP arguments after `mcp`. A skill-manager copy has its own update channel. Register the stable launcher or keep using that manager for the copy.
+
+`auto` is opt-in. It checks release identity, compatibility, the current source inventory, the candidate CLI and an MCP handshake before changing the active version. Within 0.x it follows patch releases in the same minor series. Later major series stay separate. A pin limits the selected version. Rollback rechecks a retained release and pauses automatic reactivation until `configure --unpin` or an explicit successful forward switch. Running clients keep their release. To recover work through a previously qualified version, use `node launch.mjs --release X.Y.Z cli …` or `mcp …`.
+
+Checkpoints and supplied result paths stay with their owner. Candidate qualification uses the local SDK fixture and an MCP handshake. It does not submit an OpenAI task. Existing PowerShell-selected SDKs retain their runtime installer and settings.
+
+## Trust, recovery and tools
+
+The update client fetches the named ZIP and manifest over HTTPS and verifies GitHub’s immutable release attestation, signer, signed timestamp, repository ID, tag object, commit and asset digests. Extraction checks every listed file and rejects duplicate, missing, oversized or nonportable entries. The old selection stays available after an interrupted download, failed candidate test or incompatible state contract. A private npm lock selects the verifier libraries. On older Node.js the apply operation can install a pinned verifier-only Node in user storage. Set `LEGATUS_VERIFIER_NODE` to an absolute compatible local Node if desired, for example on a musl system. The application keeps its original Node. The bundled GitHub TUF bootstrap root comes from [GitHub CLI](https://github.com/cli/cli/blob/529111a21612ff1e29dc45e567a157df24e0e243/pkg/cmd/attestation/verification/embed/tuf-repo.github.com/root.json). [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+
+### If installation, a restart or reconnection looks incomplete
+
+1. Run `node launch.mjs update verify --expect X.Y.Z` from the managed directory. This offline check launches a fresh CLI and opens a fresh MCP connection through that launcher. It checks both product identities and versions and waits for MCP to answer tool discovery. The two results are independent. An unexpected version, failed connection, incomplete tool list or a selection change during the check produces an unsuccessful exit. Omit `--expect` to test the version selected on disk. If the launcher itself cannot start, run `node scripts/openai-agents.mjs update verify --to ABSOLUTE_MANAGED_HOME --expect X.Y.Z` from a working checkout.
+2. Read `update status` for `lastInstallation`. A pending switch records the intended version before changing the selector. A failed attempt reports the phase, available OS evidence, selected version if readable, and recovery result. On a failed post-switch check the installer tries to restore the previous selection and retests both entry points. With a first install it clears the failed selection. If restoration is blocked, the result records the version still selected. A prepared directory alone is insufficient evidence of activation. After an interrupted check, `verify` provides a fresh observation and preserves the historical receipt.
+3. Check the client you actually use. Run its configured CLI with `version` and ask the connected MCP server for `update_status`. Compare `clientObservation.version`, `root` and `pid` with the intended installation. Older servers can supply their version at MCP initialization. If the host still starts a hard-coded release or an independent copy, point its command back at the stable launcher and reconnect that client. The installer observes the clients it starts. Another application's restart or a live connection needs evidence from that application.
+
+A read-only attribute on an installer file being replaced stops that write. Existing release files that only need reading may stay read-only. Filesystem errors include the operation and paths where the OS supplies them. On Windows, a failed replacement can trigger a read-only diagnostic using the system Windows PowerShell. It asks for the access needed to rename the existing file and immediately closes the handle. `replacementAccess` can confirm a sharing violation, a denial, or that access became available since the failure. If the check is unavailable the original error is retained. Check the named file, its parent and open handles before retrying. Installation uses the current user's rights and leaves unrelated processes running. [Windows file access and sharing](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+
+Each installation admits one maintenance writer. If work was forcibly terminated, inspect the PID and host in `update.lock`. Once the owner has exited, remove that exact stale lock. Use `verify` before retrying a failed or interrupted switch, including a failure releasing the writer lock. When access prevents saving a receipt, the current command's output is the available evidence.
+
+Dependency checks compare installed npm packages with their release pins and public registry versions. Native tools, browser extensions and host plugins follow their original installation channel. An absent optional tool is left alone. Some hosts do not expose presence, versions or the selected profile to a standalone CLI. To supply host observations use `update configure --inventory ABSOLUTE_JSON_PATH`, then `update check --only dependencies --fresh`. Use `--inventory none` to stop reading the file. The snapshot takes `observedAt` in ISO 8601 and a `components` array of `{ "name": "...", "present": true, "installed": "1.2.3", "latest": "1.2.4" }`. Use a component name from `update status`. The host observation and timestamp remain separate from directly sampled versions.
+
+Set `LEGATUS_UPDATE_PYTHON` to the absolute interpreter used for optional tiktoken. Other Python environments or WSL installations can differ. The OpenAI Developers/Platform and Plugin Eval entries reflect information the Codex host provides. Logging into a plugin or querying an OpenAI account is unnecessary for these checks.
+
+To check while the agent is closed, `update schedule` prints a daily current-user Task Scheduler action on Windows, a LaunchAgent on macOS, or systemd user unit templates on Linux. Register them only if desired. All invoke `update tick` and honor the selected policy.

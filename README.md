@@ -158,6 +158,8 @@ for action discovery, checkpoint inventory and reading saved results. Register
 it as `legatus-mcp` as part of standard Codex setup. Checkpoint and result
 access use dedicated local directories.
 
+Product and dependency updates default to notifications. Run `node scripts/openai-agents.mjs update check` for current versions. After a managed update, `node launch.mjs update verify --expect X.Y.Z` checks the CLI and MCP through the installed launcher. The [update guide](references/updates.md) covers update policies, rollback and checking which version your AI host loaded.
+
 ## Install from source
 
 Node.js **22+** and npm are required. A standard Legatus installation in OpenAI Codex

@@ -253,6 +253,8 @@ export function discover(query, limit = 5) {
     }
     const words = tokensOf(query);
     const catalogue = { ...operationCatalog(),
+        'update.status': { kind:'local', credential:'none', interface:'openai-agents.mjs update status', input:'cached versions, installation receipt and reporting process identity', mcp:{tool:'update_status'} },
+        'update.verify': { kind:'local', credential:'none', interface:'openai-agents.mjs update verify', input:'fresh offline CLI and MCP verification; optional --to managed directory and --expect X.Y.Z' },
         ...Object.fromEntries(Object.entries(localActions).map(([name, { input }]) =>
             [name, { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs', input }])),
         jobs: { kind: 'local', credential: 'none', interface: 'openai-jobs.ps1', input: 'checkpoint directory, -WithNext',

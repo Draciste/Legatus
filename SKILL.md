@@ -5,6 +5,8 @@ description: Use an OpenAI project key for Responses, Decisions, files, managed 
 
 # LEGATVS NATVS
 
+For update notices and the connected MCP process's version, use the read-only `update_status` tool. After a managed switch, `node launch.mjs update verify --expect X.Y.Z` tests fresh CLI and MCP clients. See [maintenance and recovery](references/updates.md) for partial installs, dependencies and update policies.
+
 > He who delegates and returns to the AI bearing the results.
 
 Legatus submits work through the OpenAI API, tracks it, and brings the results

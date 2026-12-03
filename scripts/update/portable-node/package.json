@@ -1,0 +1,12 @@
+{
+  "name": "private-update-verifier-node",
+  "private": true,
+  "optionalDependencies": {
+    "node-win-x64": "24.23.0",
+    "node-win-arm64": "24.23.0",
+    "node-darwin-x64": "24.23.0",
+    "node-bin-darwin-arm64": "24.23.0",
+    "node-linux-x64": "24.23.0",
+    "node-linux-arm64": "24.23.0"
+  }
+}

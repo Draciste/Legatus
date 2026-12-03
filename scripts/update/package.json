@@ -1,0 +1,11 @@
+{
+  "name": "portable-release-verifier",
+  "private": true,
+  "description": "Pinned verifier for GitHub immutable release attestations and ZIP inventories",
+  "dependencies": {
+    "@sigstore/bundle": "5.0.1",
+    "@sigstore/tuf": "5.0.2",
+    "@sigstore/verify": "4.1.4",
+    "yauzl": "3.4.0"
+  }
+}

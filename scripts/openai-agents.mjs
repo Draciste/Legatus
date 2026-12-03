@@ -2034,6 +2034,7 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
             checkSvgParser(client.SaxesParser);
         }
         await emit({ version: legatusVersion, sdk: client.runtimeVersion, endpoint, ...(action === 'catalog' ? {
+            maintenance: { cli: 'node scripts/openai-agents.mjs update help', cachedMcp: 'update_status', guide: 'references/updates.md' },
             actions: operationCatalog(), catalogueRevision: operationCatalogueRevision(), invocation: { allowedFields: Object.keys(invocationFields), types: invocationFields, requestField: 'request' },
         } : {
             ready: true, actionCount: Object.keys(operationCatalog()).length, node: process.version, nodeExecutable: process.execPath,
@@ -2936,7 +2937,10 @@ async function* interactiveInput() {
 
 const entry = process.argv[1];
 const isMain = import.meta.main ?? (entry && existsSync(entry) && realpathSync(entry) === fileURLToPath(import.meta.url));
-if (isMain) {
+if (isMain && process.argv[2] === 'update') {
+    await (await import('./update/cli.mjs')).cli(process.argv.slice(3));
+} else if (isMain) {
+    if (!['version', '--version', 'qualify'].includes(process.argv[2])) await (await import('./update/notice.mjs')).startup();
     let invocationStarted = false;
     const interactive = process.argv.at(-1) === '--interactive-steer';
     try {
