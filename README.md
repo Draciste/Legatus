@@ -43,12 +43,14 @@ independent AI lab without applying your usual personalization. It supports
 Linux, macOS and Windows. The [skill](SKILL.md) describes how an agent should
 select and use these routes.
 
-**Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP.
+**Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP, Autoupdate.
 
 **Open source.** Released under the [MIT License](LICENSE). The unobfuscated
 source is available for audit at any time and easy to customize. Legatus adds
 no fees, hosted intermediary, or vendor lock-in of its own. It connects
 directly to the OpenAI API, where OpenAI's usage charges may apply.
+
+**Autoupdate.** Notifications are the default. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. [Update guide](references/updates.md)
 
 **Remote work and execution.** Delegate code review, research, or data analysis
 through Responses. When a task needs a terminal or Python, use Hosted Shell or
