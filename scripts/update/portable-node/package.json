@@ -6,7 +6,7 @@
     "node-win-arm64": "24.23.0",
     "node-darwin-x64": "24.23.0",
     "node-bin-darwin-arm64": "24.23.0",
-    "node-linux-x64": "24.23.0",
+    "node-linux-x64": "26.13.1",
     "node-linux-arm64": "24.23.0"
   }
 }
