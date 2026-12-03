@@ -2940,7 +2940,6 @@ const isMain = import.meta.main ?? (entry && existsSync(entry) && realpathSync(e
 if (isMain && process.argv[2] === 'update') {
     await (await import('./update/cli.mjs')).cli(process.argv.slice(3));
 } else if (isMain) {
-    if (!['version', '--version', 'qualify'].includes(process.argv[2])) await (await import('./update/notice.mjs')).startup();
     let invocationStarted = false;
     const interactive = process.argv.at(-1) === '--interactive-steer';
     try {
@@ -2951,6 +2950,11 @@ if (isMain && process.argv[2] === 'update') {
         const invocation = normalizeInvocation(quickCheck ? { action: selected } :
             interactive ? (await frames.next()).value : await readStdin());
         if (interactive && invocation.action !== 'responses.steer') throw Error('Interactive input is only for responses.steer.');
+        // The PowerShell launcher and the installer pass the SDK path in argv and the action on stdin.
+        // Offline diagnostics must also work during repair when the updater is unavailable.
+        if (!['version', 'doctor', 'qualify'].includes(invocation.action)) {
+            await (await import('./update/notice.mjs')).startup();
+        }
         const receiveSteer = interactive ? async () => {
             const { value } = await frames.next();
             if (!plainObject(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, 'steer_input')) {

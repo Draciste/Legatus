@@ -19,6 +19,8 @@ node scripts/openai-agents.mjs update configure --mode notify
 
 `manual` leaves checks to explicit commands. An offline run can set `LEGATUS_UPDATE_MODE=manual`. CI and Node test processes skip passive checks. `LEGATUS_UPDATE_DIR` selects an absolute maintenance-state parent for unmanaged copies. Configuration follows the individual installation.
 
+The CLI actions `version`, `doctor` and `qualify` run without loading the updater, including through PowerShell and during runtime repair. They work with a disconnected network when their own local runtime requirements are met.
+
 ## Managed installation
 
 From a trusted checkout or named release that includes the updater, run `node scripts/openai-agents.mjs update install --to ABSOLUTE_NEW_DIRECTORY`. Its parent must exist. Use `--version X.Y.Z` for a specific supported release. The installer places the official stable release beside the source copy. A Git checkout, local fork, package-manager installation or lab pin retains its original owner. No checkout is reset, no browser configuration is edited, and no global package is installed.

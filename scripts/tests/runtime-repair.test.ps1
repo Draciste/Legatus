@@ -54,6 +54,8 @@ try {
     $fixtureScripts = Join-Path $workspace 'missing-selector'
     $fixtureManifest = Join-Path $fixtureScripts 'agents-sdk'
     [void][IO.Directory]::CreateDirectory($fixtureManifest)
+    # This partial installation has neither a selector nor the updater. Runtime qualification
+    # and offline diagnostics must still work through the actual PowerShell and Node entry points.
     Get-ChildItem -LiteralPath $scripts -File | Copy-Item -Destination $fixtureScripts
     $manifestDirectory = Join-Path $scripts 'agents-sdk'
     $recovered = & (Join-Path $fixtureScripts 'Install-OpenAiRuntime.ps1') @parameters -ManifestDirectory $manifestDirectory
@@ -62,9 +64,16 @@ try {
     if (!$recovered.selectionChanged -or !$recovered.selected -or !$confirmed.ready -or $confirmed.sdk -ne $selected.sdk) {
         throw 'Activation did not restore the missing selector and select the qualified runtime.'
     }
+    $fixtureEntry = Join-Path $fixtureScripts 'openai-agents.mjs'
+    $release = Get-Content -Raw -LiteralPath (Join-Path $fixtureScripts 'RELEASE.json') | ConvertFrom-Json
+    $directVersion = & $selected.nodeExecutable $fixtureEntry --version | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $directVersion.version -cne $release.version) { throw 'Offline CLI version lookup failed.' }
+    $inputVersion = '{"action":"version"}' | & $selected.nodeExecutable $fixtureEntry $recovered.runtime | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $inputVersion.version -cne $release.version) { throw 'Offline JSON version lookup failed.' }
     [pscustomobject]@{ repaired = $true; node = $selected.node; nodeExecutable = $selected.nodeExecutable; sdk = $selected.sdk;
         lockPreserved = $true; missingSelectorRestored = $true; damagedInstanceRetainedUntilCleanup = $true;
-        missingParserBlocked = $true; brokenParserBlocked = $true; svgRuntimeRecovered = $true } | ConvertTo-Json -Compress
+        missingParserBlocked = $true; brokenParserBlocked = $true; svgRuntimeRecovered = $true;
+        offlineChecksWithoutUpdater = $true } | ConvertTo-Json -Compress
 } finally {
     $env:LEGATUS_STATE_DIR = $previousState
     if (Test-Path -LiteralPath $workspace -PathType Container) {
