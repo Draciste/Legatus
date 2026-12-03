@@ -3,9 +3,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { watchFile, unwatchFile } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { context, digest, json, settings } from './core.mjs';
+import { context, digest, settings } from './core.mjs';
 import { product } from './product.mjs';
-import { announcement, needsRefresh, passiveDisabled, status } from './cli.mjs';
+import { announcement, cacheOf, needsRefresh, passiveDisabled, status } from './cli.mjs';
 
 export async function cachedStatus(root, managed, loadedVersion) {
   return status(await context(root, managed), undefined, loadedVersion);
@@ -46,7 +46,7 @@ export async function startup({ root, managed, protocol = false } = {}) {
     const ctx = await context(root, managed),
       cfg = await settings(ctx);
     if (cfg.mode === 'manual') return null;
-    const cache = await json(path.join(ctx.stateDir, 'cache.json'), {});
+    const cache = await cacheOf(ctx);
     const state = await status(ctx, cache),
       note = announcement(state);
     if (needsRefresh(cache) && !state.maintenanceLock) {

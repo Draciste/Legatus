@@ -8,9 +8,11 @@ import { compare, json, remoteJson, settings, validVersion } from './core.mjs';
 const exec = promisify(execFile);
 const packageURL = (name) => 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/latest';
 
-async function upstream(url, field) {
+async function upstream(url, field, valid) {
   try {
-    return { latest: field(await remoteJson(url)) };
+    const latest = field(await remoteJson(url));
+    if (!valid(latest)) return { latest: null, diagnostic: 'Source did not provide a usable version for this component' };
+    return { latest };
   } catch (e) {
     return { latest: null, diagnostic: e.message, ...([403,429].includes(e.status) ? {rateLimited:true, retryAt:e.retryAt} : {}) };
   }
@@ -129,9 +131,9 @@ const host = (name, owner, required) => ({
   latest: null
 });
 export async function dependencies(ctx, {now = Date.now(), force = false, prior = {}, sources = {}} = {}) {
-  async function observe(key, read) {
+  async function observe(key, read, valid = () => true) {
     const cached = prior[key];
-    if (cached?.until > now && (!force || cached.value?.rateLimited)) {
+    if (cached?.until > now && (cached.value?.diagnostic || valid(cached.value?.latest)) && (!force || cached.value?.rateLimited)) {
       sources[key] = cached;
       return cached.value;
     }
@@ -140,7 +142,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     sources[key] = {value, until: value.diagnostic ? Math.max(now + 3600000, Math.min(now + 7 * 86400000, value.retryAt || 0)) : now + 7 * 86400000};
     return value;
   }
-  const available = (url, field) => observe(url, () => upstream(url, field));
+  const available = (url, field, valid = validVersion) => observe(url, () => upstream(url, field, valid), valid);
   const runtime = path.join(ctx.root, product.runtime),
     rows = await npmRows(runtime, available);
   const versions = await available(
@@ -215,7 +217,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
             "import importlib.metadata as m; print(next((d.version for d in m.distributions(name='tiktoken')), ''))"
           ])) || null;
         if (py.installed)
-          Object.assign(py, await available('https://pypi.org/pypi/tiktoken/json', (v) => v.info.version));
+          Object.assign(py, await available('https://pypi.org/pypi/tiktoken/json', (v) => v.info.version, value => /^\d{1,8}(?:\.\d{1,8}){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?$/.test(value ?? '')));
         else py.presence = 'absent in selected environment';
       } catch {
         py.presence = 'interpreter unavailable';

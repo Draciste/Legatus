@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.12](https://github.com/Draciste/Legatus/releases/tag/v0.1.12) | 2026-12-03 | Verify HTTP read completeness and expired Batch results before declaring collection complete. Diagnose unreadable update observations and individual dependency retries. Improve local job cursor validation, MCP entry verification, and workflow discovery. [Notes](references/workbench.md) |
 | [0.1.11](https://github.com/Draciste/Legatus/releases/tag/v0.1.11) | 2026-12-03 | Page through local jobs with a stable cursor. Keep local discovery and result recovery available if maintenance is damaged. Explain ambiguous job queries, verify the MCP tool set and report effective update policy and partial dependency checks. [Notes](references/workbench.md) |
 | [0.1.10](https://github.com/Draciste/Legatus/releases/tag/v0.1.10) | 2026-12-03 | Notify about new releases and dependency versions by default. Verify CLI and MCP after a managed update or rollback. Keep offline version checks, diagnostics and runtime repair available when the updater is missing, including through PowerShell. [Notes](references/updates.md) |
 | [0.1.9 candidate](https://github.com/Draciste/Legatus/tree/v0.1.9) | 2026-12-03 | The [portability run](https://github.com/Draciste/Legatus/actions/runs/47053726335) caught an offline repair failure across all three operating systems. The fix ships in 0.1.10. |

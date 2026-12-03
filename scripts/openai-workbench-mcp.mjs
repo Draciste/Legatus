@@ -20,6 +20,17 @@ class PowerShellUnavailable extends Error {}
 class ToolInputError extends Error {}
 const recordObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+function validJobCursor(cursor) {
+    if (typeof cursor !== 'string' || cursor.length > 2048 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cursor))
+        return false;
+    const bytes = Buffer.from(cursor, 'base64');
+    if (bytes.toString('base64') !== cursor) return false;
+    try {
+        const match = /^(\d{1,19})\n([\s\S]+)$/.exec(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        return !!match && BigInt(match[1]) <= 3155378975999999999n;
+    } catch { return false; }
+}
+
 function powerShellCandidates(explicit) {
     if (explicit) return [explicit];
     const windows = process.platform === 'win32';
@@ -83,7 +94,7 @@ async function serve(checkpoints, results, powerShell) {
             }
             case 'list_jobs': {
                 if (Object.keys(args).some(key => !['limit','cursor'].includes(key))) throw new ToolInputError('Use optional limit and cursor.');
-                if (Object.hasOwn(args,'cursor') && (typeof args.cursor !== 'string' || !/^[A-Za-z0-9+/]{1,2048}={0,2}$/.test(args.cursor) || args.cursor.length>2048)) throw new ToolInputError('Invalid job cursor.');
+                if (Object.hasOwn(args,'cursor') && !validJobCursor(args.cursor)) throw new ToolInputError('Invalid job cursor. Restart listing without a cursor.');
                 const limit = Object.hasOwn(args, 'limit') ? args.limit : 10;
                 if (!Number.isInteger(limit) || limit < 1 || limit > 30) throw new ToolInputError('Choose a limit of 1–30.');
                 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>

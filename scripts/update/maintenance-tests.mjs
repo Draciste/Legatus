@@ -264,7 +264,7 @@ function fixtureStage(failure) {
           '  const names = ' + JSON.stringify([...product.baselineTools, product.updateTool]) + ';',
           '  if (fail === "substitute") names[0] = "local_test";',
           '  if (fail === "duplicate") names[0] = names[1];',
-          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name})) : []});',
+          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: fail === "schema" ? [] : {type:"object"}})) : []});',
           '}'
         ].join('\n'),
         [product.updater + '/contract.json']: JSON.stringify({ ...contract, state: v === '0.3.4' ? 999 : 1 })
@@ -322,7 +322,8 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     ['mcp', 'mcp', 'ENTRY_IDENTITY_MISMATCH'],
     ['tools', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['substitute', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
-    ['duplicate', 'mcp', 'MCP_TOOLS_UNAVAILABLE']
+    ['duplicate', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+      ['schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE']
   ]) {
     const home = await fixtureHome(t),
       stage = fixtureStage(failure);
@@ -810,6 +811,7 @@ test('partial dependency observation is retried and process-level mode is visibl
     const check = now => refresh(ctx, {now, scope:'dependencies', inventory});
     const first = await status(ctx, await check(day));
     assert.match(first.dependenciesError, /fixture/);
+    assert.equal(first.dependenciesRetryAt, day + 3600000);
     assert.equal(first.configuredMode, 'notify');
     assert.equal(first.effectiveMode, 'manual');
     assert.equal(first.passiveChecksEnabled, false);
@@ -822,4 +824,33 @@ test('partial dependency observation is retried and process-level mode is visibl
   } finally {
     if (original === undefined) delete process.env[key]; else process.env[key] = original;
   }
+});
+
+test('damaged observations report the cause and rebuild through an explicit refresh', async t => {
+  const root = await temp(t);
+  const ctx = {stateDir: root, root, local: '0.3.9', managed: null, ownership: 'git'};
+  await writeFile(path.join(root, 'cache.json'), '{"release":');
+  assert.match((await status(ctx)).cacheDiagnostic, /cache/);
+  const checked = await refresh(ctx, {scope: 'product', force: true,
+    fetchRelease: async () => ({status: 200, bytes: JSON.stringify(reported('0.3.9'))})});
+  assert.equal(checked.cacheDiagnostic, undefined);
+  assert.equal((await status(ctx)).latest, '0.3.9');
+});
+
+test('malformed nested dependency cache preserves a valid release observation', async t => {
+  const root = await temp(t);
+  const ctx = {stateDir: root, root, local: '0.3.9', managed: null, ownership: 'git'};
+  const now = Date.now();
+  await refresh(ctx, {scope: 'product', now,
+    fetchRelease: async () => ({status: 200, bytes: JSON.stringify(reported('0.3.9'))})});
+  const file = path.join(root, 'cache.json');
+  const data = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({...data, dependencies: {at: now, value: [null]}}));
+  const recovered = await status(ctx);
+  assert.equal(recovered.latest, '0.3.9');
+  assert.equal(recovered.dependencies, null);
+  assert.match(recovered.cacheDiagnostic, /dependencies/);
+  const rebuilt = await refresh(ctx, {scope: 'dependencies', now, inventory: async () => []});
+  assert.equal(rebuilt.cacheDiagnostic, undefined);
+  assert.deepEqual((await status(ctx)).dependencies, []);
 });

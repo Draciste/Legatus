@@ -229,6 +229,14 @@ function identity(name, version, expectedName, expectedVersion, component) {
     });
   return observed;
 }
+function validToolSchema(schema) {
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  return record(schema) && schema.type === 'object' &&
+    (schema.properties === undefined || record(schema.properties) &&
+      Object.values(schema.properties).every(record)) &&
+    (schema.required === undefined || Array.isArray(schema.required) &&
+      schema.required.every(name => typeof name === 'string'));
+}
 async function checkMcp(entry, args, version, options) {
   let observed, toolCount;
   const send = (stream, msg) => stream.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
@@ -262,6 +270,8 @@ async function checkMcp(entry, args, version, options) {
         const missing = required.filter((name) => !names.has(name));
         if (names.size !== tools.length || missing.length)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'Duplicate MCP names or missing required tools: ' + missing.join(', '));
+        if (tools.some(tool => !validToolSchema(tool.inputSchema)))
+          throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP advertised an invalid input schema.');
         toolCount = names.size;
         stdin.end();
       } else if (reply.id !== undefined || typeof reply.method !== 'string')

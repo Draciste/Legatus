@@ -818,5 +818,16 @@ test('MCP paginates equal-time checkpoints while newer files arrive', () => fixt
     const last = page(first.nextCursor);
     assert.deepEqual(last.jobs.map(j=>path.basename(j.checkpoint)), ['job-30.jsonl']);
     assert.equal(last.hasMore, false);
+    const [,invalid] = mcpReplies(dir,[['tools/call',{name:'list_jobs',arguments:{
+        cursor:Buffer.from('bad contents').toString('base64')
+    }}]]);
+    assert.equal(invalid.structuredContent?.code,'invalid_tool_input');
     assert.equal(new Set([...first.jobs,...last.jobs].map(j=>j.checkpoint)).size, 31);
 }));
+
+test('discovery scopes update status and a managed turn before ranking remote actions', () => {
+    for (const query of ['show cached update status','zobraz stav aktualizace'])
+        assert.equal(discover(query).matches[0]?.action,'update.status');
+    assert.equal(discover('inspect an agent turn').matches[0]?.action,'sessions.turns.retrieve');
+    assert.equal(discover('show batch status').matches[0]?.action,'batches.retrieve');
+});

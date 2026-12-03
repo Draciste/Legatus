@@ -127,7 +127,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
     } catch {
         return { state: signal?.aborted ? 'deadline' : 'invalid-results', expected, observed };
     }
-    let inputIdsCompared = false;
+    let inputIdsCompared = false, originalCount;
     if (input) {
         const original = new Set();
         try {
@@ -139,15 +139,18 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
             return { state: signal?.aborted ? 'deadline' : 'invalid-input', expected, observed, inputIdsCompared };
         }
         inputIdsCompared = true;
+        originalCount = original.size;
         if (Array.from(ids).some(id => !original.has(id)) || (batch.status === 'completed' && ids.size !== original.size)) {
             return { state: 'input-id-mismatch', expected, observed, inputIdsCompared };
         }
     }
-    if (batch.status !== 'completed' || batchCountIssue(batch, true)) {
+    if (!['completed', 'expired'].includes(batch.status) || batchCountIssue(batch, true)) {
         return { state: 'counts-unconfirmed', expected, observed, inputIdsCompared };
     }
-    const matches = expected.returned + expected.errors === batch.request_counts.total &&
-        expected.returned === observed.returned && expected.errors === observed.errors;
+    const rows = observed.returned + observed.errors + observed.expiredUnexecuted;
+    const matches = rows === batch.request_counts.total && expected.returned === observed.returned &&
+        [observed.errors, observed.errors + observed.expiredUnexecuted].includes(expected.errors) &&
+        (!inputIdsCompared || ids.size === originalCount);
     return { state: matches ? (inputIdsCompared ? 'input-ids-verified' : 'counts-verified') : 'count-mismatch',
         expected, observed, inputIdsCompared };
 }

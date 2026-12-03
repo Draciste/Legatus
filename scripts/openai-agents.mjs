@@ -650,8 +650,9 @@ function speechOutput(response, params) {
 }
 
 async function saveDownload(response, destination, signal, { speech, recording, target } = {}) {
+    if (response.status !== 200 || response.headers.has('content-range'))
+        throw Object.assign(Error('Expected a complete HTTP 200 download.'), {code:'unexpected_http_representation'});
     if (!response.body) throw Error('API returned no downloadable body.');
-    if (response.status === 206 || response.headers.has('content-range')) throw Error('API returned only part of the requested file.');
     if (target) await checkPublicationTarget(target);
     else target = await pinPublicationTarget(destination);
     const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
@@ -698,6 +699,11 @@ async function saveImage(result, format, destination, signal, SaxesParser, targe
     const details = verifyImageStructure(bytes, format, SaxesParser);
     return { ...await saveDownload(new Response(bytes), destination, signal, { target }),
         format, validation: format === 'svg' ? 'well-formed-svg-xml' : 'raster-container-structure', ...details };
+}
+
+function assertCompleteRead(response) {
+    if (response.status !== 200 || response.headers.has('content-range'))
+        throw Object.assign(Error('Expected a complete HTTP 200 representation for this read.'), {code:'unexpected_http_representation'});
 }
 
 async function readJsonResponse(response, allowEmpty = false) {
@@ -781,6 +787,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
             if (headerScope === 'failure-observation') receipt.batchReadError = { apiCode, apiType };
             return receipt.headerObservedAt;
         });
+        assertCompleteRead(response);
         batch = await readJsonResponse(response);
         if (batch?.id !== id || batch.object !== 'batch' || !safeToken(batch.status)) {
             throw Error('Expected the requested Batch object and its status.');
@@ -857,16 +864,18 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
     const clean = batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
         counts.completed === counts.total && counts.failed === 0 &&
         (!outputDirectory || verified);
-    const artifactsCollected = outputDirectory ? files.length > 0 && !files.some(file => file.error) &&
-        (verified || (batch.status !== 'completed' &&
-            artifactVerification.state === 'counts-unconfirmed' && !(counts?.completed > 0 &&
-                !files.some(file => file.type === 'output')))) : null;
-    return { batch, files, artifactsCollected, artifactVerification, outcome: clean ? 'completed' : 'review-required' };
+    const artifactsCollected = outputDirectory ? files.length > 0 && !files.some(file => file.error) && verified : null;
+    const recovery = batch.status === 'expired' && outputDirectory ? {
+        action: 'batch.plan',
+        guidance: 'Compare the downloaded originals against the input and recover only explicitly expired requests.'
+    } : undefined;
+    return { batch, files, artifactsCollected, artifactVerification, recovery, outcome: clean ? 'completed' : 'review-required' };
 }
 
 function safeState(data) {
     const recognized = data?.object === 'response' ? responseStatuses.has(data.status) :
-        data?.object === 'batch' ? batchPending.has(data.status) || batchTerminal.has(data.status) : true;
+        data?.object === 'batch' ? batchPending.has(data.status) || batchTerminal.has(data.status) :
+        data?.object === 'file' ? ['uploaded','processed','error'].includes(data.status) : true;
     if (!recognized && safeToken(data.status)) {
         return { resourceId: identifier(data.id), observedResourceStatus: data.status, resourceStatusClassification: 'unknown' };
     }
@@ -2369,6 +2378,7 @@ async function runApiInvocation(client, invocation, emit) {
         });
         if (daybreak && response.ok) daybreak.acceptanceState = 'accepted';
         await recordResult('http_received');
+        if (operation.kind === read || streaming && operation.kind === watch) assertCompleteRead(response);
         if ([download, render].includes(operation.kind)) {
             stage = 'download';
             const speech = action === 'audio.speech.create' ? speechOutput(response, params) : undefined;

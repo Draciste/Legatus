@@ -70,3 +70,10 @@ checks are enabled or suppressed in this process. A partial dependency observati
 identifies the affected rows and schedules another check after one hour. Healthy
 sources keep their normal cache lifetime. Rate-limited sources respect their retry
 window. Verification checks the required MCP tool names and rejects duplicates.
+
+Status reports the product retry separately from dependenciesRetryAt. Each
+failed cached source has its own retry time under dependenciesSources. Missing
+or invalid version data retains the last valid observation when available.
+An unreadable JSON observation cache is reported separately from installation
+state. Use update check --fresh to rebuild recoverable observations.
+MCP qualification validates the object-shaped input schema of each tool.

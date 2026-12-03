@@ -199,6 +199,11 @@ function discoverSubjects(words) {
     const job = words.some(word => ['job', 'jobs', 'uloha', 'ulohu', 'ulohy', 'uloh', 'uloze'].includes(word));
     const remote = words.some(word => ['remote', 'server', 'vzdaleny', 'vzdalenou', 'vzdalenych'].includes(word));
     if (checkpoint && !remote || local && job) return ['jobs'];
+    if (words.some(word => ['update','updates','aktualizace','aktualizaci'].includes(word)) &&
+        words.some(word => ['status','stav','stavu','cached'].includes(word)) &&
+        !subjects.length) return ['update.status'];
+    if (subjects.includes('agents') && subjects.includes('turns') && !subjects.includes('sessions'))
+        subjects = [...subjects.filter(subject => subject !== 'agents'), 'sessions'];
     if (job && !subjects.length && !checkpoint) return ['unspecified-jobs'];
     if (checkpoint) subjects.push('jobs');
     if (subjects.includes('responses.multiagent') && !subjects.includes('sessions')) {
@@ -275,6 +280,11 @@ export function discover(query, limit = 5) {
         if (!intents.includes('read')) intents.push('read');
     }
     const subjects = discoverSubjects(words.filter(word => word !== 'upload' || intents.includes('read')));
+    if (subjects[0] === 'update.status' && intents.includes('edit') &&
+        !words.some(word => word !== 'update' && intentWords.edit.split(' ').includes(word))) {
+        intents.splice(intents.indexOf('edit'), 1);
+        if (!intents.length) intents.push('read');
+    }
     const metadataRequested = words.includes('metadata');
     const contentRequested = words.some(word => ['content', 'contents', 'obsah', 'obsahu', 'bytes', 'bajty'].includes(word)) ||
         (!metadataRequested && words.some(word => ['download', 'stahni', 'stahnout'].includes(word)));

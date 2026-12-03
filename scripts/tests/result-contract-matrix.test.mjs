@@ -840,3 +840,19 @@ test('Live recording verifies stereo WAV while generic files preserve bytes', as
         assert.deepEqual(await readFile(outputFile), body);
     } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('acknowledgements and partial representations cannot certify a read or create a download', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'legatus-http-status-'));
+    const result = { id: 'resp_fixture', object: 'response', status: 'completed', output: [] };
+    try {
+        for (const status of [200, 202, 206]) {
+            const response = await run('responses.retrieve', Response.json(result, {status}), {id: result.id});
+            assert.equal(response.exit, status === 200 ? 0 : 1);
+            const outputFile = join(folder, 'download-' + status);
+            const file = await run('files.content', new Response('fixture', {status}), {id: 'file-fixture',outputFile});
+            assert.equal(file.exit, status === 200 ? 0 : 1);
+            if (status === 200) assert.equal(await readFile(outputFile,'utf8'),'fixture');
+            else await assert.rejects(readFile(outputFile),{code:'ENOENT'});
+        }
+    } finally { await rm(folder,{recursive:true,force:true}); }
+});

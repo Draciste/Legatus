@@ -36,8 +36,35 @@ function due(row, ttl, now) {
 export function needsRefresh(cache, now = Date.now()) {
   return due(cache.release, productTTL, now) || due(cache.dependencies, dependencyTTL, now);
 }
-async function cacheOf(ctx) {
-  return await json(cacheFile(ctx), {});
+const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+export async function cacheOf(ctx) {
+  try {
+    const cache = await json(cacheFile(ctx), {});
+    if (isRecord(cache)) {
+      const invalid = [];
+      const release = cache.release;
+      if (Object.hasOwn(cache, 'release') &&
+          (!isRecord(release) || (Object.hasOwn(release, 'value') && !validVersion(release.value?.version)))) {
+        delete cache.release;
+        invalid.push('release');
+      }
+      const dependencies = cache.dependencies;
+      if (Object.hasOwn(cache, 'dependencies') &&
+          (!isRecord(dependencies) ||
+           (Object.hasOwn(dependencies, 'value') &&
+            (!Array.isArray(dependencies.value) || !dependencies.value.every(isRecord))) ||
+           (Object.hasOwn(dependencies, 'sources') && !isRecord(dependencies.sources)))) {
+        delete cache.dependencies;
+        invalid.push('dependencies');
+      }
+      if (invalid.length)
+        cache.cacheDiagnostic = 'Invalid cache observations (' + invalid.join(', ') + '). Run update check --fresh to rebuild.';
+      return cache;
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return { cacheDiagnostic: 'Unreadable update observations. Run update check --fresh to rebuild the cache.' };
 }
 export async function refresh(
   ctx,
@@ -87,10 +114,11 @@ export async function refresh(
         const prior = old.value?.find(
           (r) => r.name === row.name && r.source === row.source && r.installed === row.installed
         );
-        if (row.diagnostic && prior?.latest) {
+        const knownVersion = value => validVersion(value) || /^\d{1,8}(?:\.\d{1,8}){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?$/.test(value ?? '');
+        if (row.diagnostic && knownVersion(prior?.latest)) {
           row.lastKnownLatest = prior.latest;
           row.lastKnownAt = prior.upstreamObservedAt ?? old.at;
-        } else if (row.diagnostic && prior?.lastKnownLatest) {
+        } else if (row.diagnostic && knownVersion(prior?.lastKnownLatest)) {
           row.lastKnownLatest = prior.lastKnownLatest;
           row.lastKnownAt = prior.lastKnownAt;
         }
@@ -101,6 +129,8 @@ export async function refresh(
         retryAt: now + 3600000
       } : {}) };
     });
+  if ([cache.release, cache.dependencies].some(row => row?.at === now))
+    delete cache.cacheDiagnostic;
   await atomic(cacheFile(ctx), cache);
   return cache;
 }
@@ -175,6 +205,11 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
     dependencies: cache.dependencies?.value ?? null,
     dependenciesCheckedAt: cache.dependencies?.checked ?? null,
     dependenciesError: cache.dependencies?.error ?? null,
+    dependenciesRetryAt: cache.dependencies?.retryAt ?? null,
+    dependenciesSources: Object.entries(cache.dependencies?.sources ?? {})
+      .filter(([, row]) => row?.value?.diagnostic && row.until)
+      .map(([source, row]) => ({ source, retryAt: row.until, rateLimited: row.value.rateLimited === true })),
+    cacheDiagnostic: cache.cacheDiagnostic ?? null,
     lastWorkerError: await json(path.join(ctx.stateDir, 'last-worker-error.json'), null),
     guidance: ctx.managed
       ? 'Use update verify for a fresh test of both entry points. Compare clientObservation from the actual host after reconnecting.'
@@ -189,6 +224,7 @@ export function announcement(s) {
     .map((r) => r.name + ' ' + (r.newer ? r.latest : r.host.latest))
     .sort();
   const notes = [];
+  if (s.cacheDiagnostic) notes.push(s.cacheDiagnostic);
   if (s.lastInstallation?.state === 'switch-pending' || s.lastInstallation?.state === 'preparing') {
     if (!s.maintenanceLock)
       notes.push('Installation has no final receipt. Use update verify for fresh evidence.');

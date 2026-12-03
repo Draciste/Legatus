@@ -316,3 +316,9 @@ Application bytes exclude transport framing and compression. See the
 response usage and actual billing before attributing savings. The regular
 Responses launcher retains its existing transport.
 [Responses WebSocket guide](https://developers.openai.com/api/docs/guides/websocket-mode)
+
+For expired Batch jobs, check artifactVerification and artifactsCollected.
+The collection flag requires matching counts and successful local downloads.
+An expired job still needs review. Use the local batch.plan route to compare
+all original request IDs before producing a file of explicitly expired requests.
+A successful HTTP request and the model's completion status have separate evidence.

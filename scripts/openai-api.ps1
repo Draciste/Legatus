@@ -1266,6 +1266,12 @@ try {
         if ($details.outcomeUnconfirmed) { $message += ' Reconcile the outcome before repeating the request.' }
         Stop-LocalApiCall $message $details
     }
+    if ($status -eq 206 -or ($status -ne 200 -and (
+        $Operation -in 'Models','RetrieveResponse','InputTokens' -or
+        ($Operation -eq 'Batch' -and $BatchAction -in 'List','Get','File')))) {
+        $details.kind = 'unexpected_http_representation'
+        Stop-LocalApiCall "Expected a complete HTTP 200 representation for this read. Received HTTP $status." $details
+    }
     Write-LocalApiResult $response.Output $details $response.ContentType -Capture $response.BodyCapture
 } finally {
     Close-LocalApiCheckpoint
