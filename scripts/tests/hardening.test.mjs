@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rmdir, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {runInvocation} from '../openai-agents.mjs';
@@ -105,7 +105,9 @@ test('event file carries raw withheld observations and checkpoint advances after
             const result=spawnSync('pwsh',['-NoProfile','-File',jobs,'-Directory',dir],{encoding:'utf8'});
             assert.equal(result.status,0,result.stderr);
             const rows=JSON.parse(result.stdout);
-            return [rows].flat().find(row=>row.checkpoint===checkpointPath);
+            const checkpoint=[rows].flat().find(row=>basename(row.checkpoint)==='checkpoint.jsonl');
+            assert.ok(checkpoint,'Expected the fixture checkpoint in the isolated inventory');
+            return checkpoint;
         };
         if(spawnSync('pwsh',['-NoProfile','-Command','exit 0']).status===0) {
             assert.equal(list().lastDurableContiguousSequence,1);
