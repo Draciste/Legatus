@@ -261,7 +261,10 @@ function fixtureStage(failure) {
           '  if (fail === "hang") { writeFileSync(fileURLToPath(import.meta.url) + ".pid", String(process.pid)); setInterval(() => {}, 60000); continue; }',
           '  if (method === "initialize") reply(id, {protocolVersion:"2025-11-25", capabilities:{tools:{}}, serverInfo:{name, version: fail === "mcp" ? "0.1.0" : version}});',
           '  if (method === "notifications/initialized") ready = true;',
-          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? [{name:"local_test"}] : []});',
+          '  const names = ' + JSON.stringify([...product.baselineTools, product.updateTool]) + ';',
+          '  if (fail === "substitute") names[0] = "local_test";',
+          '  if (fail === "duplicate") names[0] = names[1];',
+          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name})) : []});',
           '}'
         ].join('\n'),
         [product.updater + '/contract.json']: JSON.stringify({ ...contract, state: v === '0.3.4' ? 999 : 1 })
@@ -317,7 +320,9 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
   for (const [failure, component, code] of [
     ['cli', 'cli', 'ENTRY_IDENTITY_MISMATCH'],
     ['mcp', 'mcp', 'ENTRY_IDENTITY_MISMATCH'],
-    ['tools', 'mcp', 'MCP_TOOLS_UNAVAILABLE']
+    ['tools', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['substitute', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['duplicate', 'mcp', 'MCP_TOOLS_UNAVAILABLE']
   ]) {
     const home = await fixtureHome(t),
       stage = fixtureStage(failure);
@@ -332,7 +337,7 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     });
     const journal = await json(journalAt(home));
     assert.equal(journal.state, 'failed');
-    assert.equal(journal.failure.recovery.health.mcp.toolCount, 1);
+    assert.equal(journal.failure.recovery.health.mcp.toolCount, product.baselineTools.length + 1);
     const check = await execute(['verify', '--to', home, '--expect', '0.3.2']);
     assert.equal(check.ok, false);
     assert.equal(check.selected, '0.3.1');
@@ -790,4 +795,31 @@ test('unmanaged copies cannot enable auto, alter shipped files or roll back', as
   await assert.rejects(execute(['apply'], root), /managed/);
   await assert.rejects(execute(['rollback'], root), /managed/);
   assert.equal((await json(path.join(root, product.meta))).version, '1.0.0');
+});
+
+test('partial dependency observation is retried and process-level mode is visible', async t => {
+  const dir = await temp(t);
+  const ctx = {stateDir: dir, root: dir, local: '0.3.9', managed: null, ownership: 'git'};
+  const key = product.name.toUpperCase() + '_UPDATE_MODE';
+  const original = process.env[key];
+  try {
+    process.env[key] = 'manual';
+    let calls = 0;
+    const inventory = async () => [{name: 'fixture', installed: '1.0', source: 'fixture',
+      ...(calls++ ? {latest: '2.0'} : {latest: null, diagnostic: 'temporary outage'})}];
+    const check = now => refresh(ctx, {now, scope:'dependencies', inventory});
+    const first = await status(ctx, await check(day));
+    assert.match(first.dependenciesError, /fixture/);
+    assert.equal(first.configuredMode, 'notify');
+    assert.equal(first.effectiveMode, 'manual');
+    assert.equal(first.passiveChecksEnabled, false);
+    await check(day + 100);
+    assert.equal(calls, 1);
+    const recovered = await status(ctx, await check(2 * day));
+    assert.equal(recovered.dependenciesError, null);
+    assert.equal(recovered.dependencies[0].latest, '2.0');
+    assert.equal(calls, 2);
+  } finally {
+    if (original === undefined) delete process.env[key]; else process.env[key] = original;
+  }
 });

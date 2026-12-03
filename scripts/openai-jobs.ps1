@@ -6,6 +6,8 @@ param(
     [int]$Limit = 100,
     [ValidateRange(1, 64)]
     [int]$MaxCheckpointMiB = 2,
+    [switch]$Page,
+    [string]$Cursor,
     [switch]$WithNext
 )
 
@@ -296,12 +298,38 @@ function Get-KnownJobId($Job, [string]$Field, [string]$Pattern, [string]$Request
 
 $folder = Get-Item -LiteralPath $Directory
 if (!$folder.PSIsContainer -or $folder.PSProvider.Name -ne 'FileSystem') { throw 'Select a local checkpoint directory.' }
-$jobs = @(Get-ChildItem -LiteralPath $folder.FullName -File -Filter '*.jsonl' |
-    Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
-    Sort-Object LastWriteTimeUtc -Descending |
-    ForEach-Object { Read-Checkpoint $_ } |
-    Where-Object { $_.state -ne 'no_checkpoint_records' } |
-    Select-Object -First $Limit)
+$afterTicks = 0L
+$afterName = ''
+if ($Cursor) {
+    if (!$Page -or $Cursor.Length -gt 2048) { throw 'Invalid job cursor.' }
+    $decoded = [Text.UTF8Encoding]::new($false,$true).GetString([Convert]::FromBase64String($Cursor))
+    $cut = $decoded.IndexOf([char]10)
+    if ($cut -le 0 -or ![long]::TryParse($decoded.Substring(0,$cut),[ref]$afterTicks)) { throw 'Invalid job cursor.' }
+    $afterName = $decoded.Substring($cut+1)
+    if (!$afterName -or $afterTicks -lt 0 -or $afterTicks -gt [datetime]::MaxValue.Ticks) { throw 'Invalid job cursor.' }
+}
+[IO.FileInfo[]]$files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Filter '*.jsonl' |
+    Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+[Array]::Sort($files,[Comparison[IO.FileInfo]]{
+    param($left,$right)
+    $order = $right.LastWriteTimeUtc.CompareTo($left.LastWriteTimeUtc)
+    if ($order) { return $order }
+    return [string]::CompareOrdinal($left.Name,$right.Name)
+})
+$returned = 0
+$hasMore = $false
+$jobs = @(foreach ($file in $files) {
+    $ticks = $file.LastWriteTimeUtc.Ticks
+    if ($Cursor -and ($ticks -gt $afterTicks -or ($ticks -eq $afterTicks -and [string]::CompareOrdinal($file.Name,$afterName) -le 0))) { continue }
+    $job = Read-Checkpoint $file
+    if ($job.state -eq 'no_checkpoint_records') { continue }
+    $job
+    if (++$returned -eq $Limit) {
+        $boundary = "$ticks" + [char]10 + $file.Name
+        if (!$Page) { break }
+    } elseif ($returned -gt $Limit) { $hasMore = $true; break }
+})
+if ($hasMore) { $jobs = @($jobs[0..($Limit-1)]) }
 if ($WithNext) {
     foreach ($job in $jobs) {
         $remoteId = $null
@@ -398,4 +426,7 @@ if ($WithNext) {
         }
     }
 }
-ConvertTo-Json -InputObject $jobs -Depth 5
+if ($Page) {
+    $next = if ($hasMore) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($boundary)) }
+    ConvertTo-Json -InputObject @{ jobs=$jobs; hasMore=$hasMore; nextCursor=$next } -Depth 7
+} else { ConvertTo-Json -InputObject $jobs -Depth 5 }

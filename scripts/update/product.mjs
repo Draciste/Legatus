@@ -1,5 +1,8 @@
 export const product = {
   name: 'Legatus',
+  baselineTools: ["find_action", "list_jobs", "read_result"],
+  updateTool: "update_status",
+  updateToolsSince: "0.1.9",
   mcpName: 'legatus-mcp',
   repo: 'Draciste/Legatus',
   id: 1470803594,

@@ -77,10 +77,11 @@ export async function refresh(
     });
   if (scope !== 'product')
     await check('dependencies', dependencyTTL, async (old) => {
-      const rows = await inventory(ctx);
+      const sources = {};
+      const rows = await inventory(ctx, {now, force, prior: old.sources ?? {}, sources});
       for (const row of rows) {
         if (row.latest) {
-          row.upstreamObservedAt = now;
+          row.upstreamObservedAt ??= now;
           continue;
         }
         const prior = old.value?.find(
@@ -94,7 +95,11 @@ export async function refresh(
           row.lastKnownAt = prior.lastKnownAt;
         }
       }
-      return { value: rows };
+      const failed = rows.filter(row => row.diagnostic && !row.latest);
+      return { value: rows, sources, ...(failed.length ? {
+        error: 'Incomplete dependency observations: ' + failed.map(row => row.name).join(', '),
+        retryAt: now + 3600000
+      } : {}) };
     });
   await atomic(cacheFile(ctx), cache);
   return cache;
@@ -134,6 +139,11 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
         : 'outside-managed-installation'
     },
     mode: cfg.mode,
+    configuredMode: cfg.mode,
+    effectiveMode: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'manual' : cfg.mode,
+    passiveChecksEnabled: cfg.mode !== 'manual' && !passiveDisabled(),
+    passiveCheckReason: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
+      : cfg.mode === 'manual' ? 'configured-manual' : process.env.CI ? 'ci' : process.env.NODE_TEST_CONTEXT ? 'node-test' : 'enabled',
     pin: specified,
     active: current?.active ?? null,
     previous: current?.previous ?? null,

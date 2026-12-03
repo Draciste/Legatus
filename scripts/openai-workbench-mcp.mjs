@@ -41,8 +41,9 @@ function emit(message) {
 }
 
 async function serve(checkpoints, results, powerShell) {
-    const { startup, cachedStatus, monitor } = await import('./update/notice.mjs');
-    const updateNotice = await startup({protocol:true});
+    const maintenance = await import('./update/notice.mjs').catch(() => null);
+    const updateNotice = maintenance ? await maintenance.startup({protocol:true}) :
+        'Update diagnostics unavailable. Reinstall the updater to restore maintenance capabilities.';
     const levels = ['debug','info','notice','warning','error','critical','alert','emergency'];
     let monitorStarted=false, logLevel='info';
     const tools = [{
@@ -53,7 +54,7 @@ async function serve(checkpoints, results, powerShell) {
     }];
     if (checkpoints) tools.push({
         name: 'list_jobs', description: 'Read local checkpoints and suggest how to verify or resume. Entries do not attest to server state.',
-        inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 } }, additionalProperties: false },
+        inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 }, cursor: { type:'string', minLength:1, maxLength:2048 } }, additionalProperties: false },
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
     if (results) tools.push({
@@ -64,13 +65,14 @@ async function serve(checkpoints, results, powerShell) {
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
 
-    tools.push({name:'update_status',description:'Read the cached local release and dependency status.',
+    if (maintenance) tools.push({name:'update_status',description:'Read the cached local release and dependency status.',
         inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     async function callTool({ name, arguments: args = {} }) {
         switch (name) {
             case 'update_status':
                 if (Object.keys(args).length) throw new ToolInputError('No arguments expected.');
-                return cachedStatus(undefined, undefined, legatusVersion);
+                if (!maintenance) throw new ToolInputError(updateNotice);
+                return maintenance.cachedStatus(undefined, undefined, legatusVersion);
             case 'find_action': {
                 if (Object.keys(args).some(key => !['query', 'limit'].includes(key))) throw new ToolInputError('Use query and optional limit.');
                 if (!validDiscoveryQuery(args.query) ||
@@ -80,7 +82,8 @@ async function serve(checkpoints, results, powerShell) {
                 return discover(args.query, args.limit);
             }
             case 'list_jobs': {
-                if (Object.keys(args).some(key => key !== 'limit')) throw new ToolInputError('Use optional limit only.');
+                if (Object.keys(args).some(key => !['limit','cursor'].includes(key))) throw new ToolInputError('Use optional limit and cursor.');
+                if (Object.hasOwn(args,'cursor') && (typeof args.cursor !== 'string' || !/^[A-Za-z0-9+/]{1,2048}={0,2}$/.test(args.cursor) || args.cursor.length>2048)) throw new ToolInputError('Invalid job cursor.');
                 const limit = Object.hasOwn(args, 'limit') ? args.limit : 10;
                 if (!Number.isInteger(limit) || limit < 1 || limit > 30) throw new ToolInputError('Choose a limit of 1–30.');
                 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -89,14 +92,15 @@ async function serve(checkpoints, results, powerShell) {
                     LEGATUS_MCP_JOBS_SCRIPT: jobsScript,
                     LEGATUS_MCP_CHECKPOINT_DIR: checkpoints,
                     LEGATUS_MCP_JOB_LIMIT: String(limit),
+                    LEGATUS_MCP_JOB_CURSOR: args.cursor ?? '',
                 });
                 const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
-                    '& $env:LEGATUS_MCP_JOBS_SCRIPT -Directory $env:LEGATUS_MCP_CHECKPOINT_DIR -Limit $env:LEGATUS_MCP_JOB_LIMIT -WithNext';
+                    '& $env:LEGATUS_MCP_JOBS_SCRIPT -Directory $env:LEGATUS_MCP_CHECKPOINT_DIR -Limit $env:LEGATUS_MCP_JOB_LIMIT -Page -Cursor $env:LEGATUS_MCP_JOB_CURSOR -WithNext';
                 for (const executable of powerShellCandidates(powerShell)) {
                     try {
                         const { stdout } = await exec(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
                             { env, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 256 * 1024 });
-                        return { jobs: JSON.parse(stdout) };
+                        return JSON.parse(stdout);
                     } catch (error) {
                         // Try the next installation only when the process could not start.
                         if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOEXEC'].includes(error.code)) throw error;
@@ -142,7 +146,7 @@ async function serve(checkpoints, results, powerShell) {
         if (!Object.hasOwn(message, 'id')) {
             if (message.method==='notifications/initialized' && protocolVersion && !monitorStarted) {
                 monitorStarted=true;
-                await monitor(note=>levels.indexOf(logLevel)<=levels.indexOf('notice')
+                if (maintenance) await maintenance.monitor(note=>levels.indexOf(logLevel)<=levels.indexOf('notice')
                     ? emit({jsonrpc:'2.0',method:'notifications/message',params:{level:'notice',logger:'updates',data:note}})
                     : undefined,updateNotice).catch(()=>{});
             }

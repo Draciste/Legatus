@@ -64,3 +64,9 @@ Dependency checks compare installed npm packages with their release pins and pub
 Set `LEGATUS_UPDATE_PYTHON` to the absolute interpreter used for optional tiktoken. Other Python environments or WSL installations can differ. The OpenAI Developers/Platform and Plugin Eval entries reflect information the Codex host provides. Logging into a plugin or querying an OpenAI account is unnecessary for these checks.
 
 To check while the agent is closed, `update schedule` prints a daily current-user Task Scheduler action on Windows, a LaunchAgent on macOS, or systemd user unit templates on Linux. Register them only if desired. All invoke `update tick` and honor the selected policy.
+
+The offline status shows the configured mode, the effective mode and why passive
+checks are enabled or suppressed in this process. A partial dependency observation
+identifies the affected rows and schedules another check after one hour. Healthy
+sources keep their normal cache lifetime. Rate-limited sources respect their retry
+window. Verification checks the required MCP tool names and rejects duplicates.

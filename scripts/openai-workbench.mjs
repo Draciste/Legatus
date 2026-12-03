@@ -330,7 +330,7 @@ export function discover(query, limit = 5) {
         version: legatusVersion, catalogueRevision: operationCatalogueRevision(),
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
-        ...(!matches.length ? { guidance: constrainedMutation
+        ...(!matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
             : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
             : 'No action matched this intent and subject. Try an exact action name or the full catalog.' } : {}) };

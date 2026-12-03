@@ -4,7 +4,7 @@ import { access, lstat, open, realpath, readFile, mkdir, copyFile, rename, mkdte
 import { constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { product } from './product.mjs';
-import { digest, isCurrentVerifier, marker } from './core.mjs';
+import { compare, digest, isCurrentVerifier, marker } from './core.mjs';
 import { at, diagnostic, fault, withCleanup } from './diagnostics.mjs';
 export const codeDir = fileURLToPath(new URL('.', import.meta.url));
 export function cleanEnv() {
@@ -256,7 +256,13 @@ async function checkMcp(entry, args, version, options) {
           !tools.every((t) => typeof t?.name === 'string' && t.name.length)
         )
           throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP initialized but did not return a usable tool list');
-        toolCount = tools.length;
+        const names = new Set(tools.map((tool) => tool.name));
+        const required = [...product.baselineTools];
+        if (compare(version, product.updateToolsSince) >= 0) required.push(product.updateTool);
+        const missing = required.filter((name) => !names.has(name));
+        if (names.size !== tools.length || missing.length)
+          throw fault('MCP_TOOLS_UNAVAILABLE', 'Duplicate MCP names or missing required tools: ' + missing.join(', '));
+        toolCount = names.size;
         stdin.end();
       } else if (reply.id !== undefined || typeof reply.method !== 'string')
         throw fault('MCP_PROTOCOL_ERROR', 'Unexpected MCP response during verification');
@@ -305,7 +311,7 @@ export async function probeEntries(dir, version, { launcher = false, timeout = 2
     );
     return identity(data.name, data.version, product.name, version, 'cli');
   });
-  const mcp = await observe('mcp', () => checkMcp(entry('mcp'), launcher ? ['mcp'] : [], version, options));
+  const mcp = await observe('mcp', () => checkMcp(entry('mcp'), [...(launcher ? ['mcp'] : []), ...(product.name === 'Legatus' ? [dir, dir] : [])], version, options));
   return {
     ok: cli.state === 'verified' && mcp.state === 'verified',
     expected: version,

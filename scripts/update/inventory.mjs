@@ -8,14 +8,14 @@ import { compare, json, remoteJson, settings, validVersion } from './core.mjs';
 const exec = promisify(execFile);
 const packageURL = (name) => 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/latest';
 
-async function available(url, field) {
+async function upstream(url, field) {
   try {
     return { latest: field(await remoteJson(url)) };
   } catch (e) {
-    return { latest: null, diagnostic: e.message };
+    return { latest: null, diagnostic: e.message, ...([403,429].includes(e.status) ? {rateLimited:true, retryAt:e.retryAt} : {}) };
   }
 }
-async function npmRows(directory) {
+async function npmRows(directory, available) {
   const manifest = await json(path.join(directory, 'package.json'));
   const out = [],
     entries = Object.entries(manifest.dependencies ?? {});
@@ -128,9 +128,21 @@ const host = (name, owner, required) => ({
   installed: null,
   latest: null
 });
-export async function dependencies(ctx) {
+export async function dependencies(ctx, {now = Date.now(), force = false, prior = {}, sources = {}} = {}) {
+  async function observe(key, read) {
+    const cached = prior[key];
+    if (cached?.until > now && (!force || cached.value?.rateLimited)) {
+      sources[key] = cached;
+      return cached.value;
+    }
+    const value = await read();
+    if (value.latest) value.upstreamObservedAt = now;
+    sources[key] = {value, until: value.diagnostic ? Math.max(now + 3600000, Math.min(now + 7 * 86400000, value.retryAt || 0)) : now + 7 * 86400000};
+    return value;
+  }
+  const available = (url, field) => observe(url, () => upstream(url, field));
   const runtime = path.join(ctx.root, product.runtime),
-    rows = await npmRows(runtime);
+    rows = await npmRows(runtime, available);
   const versions = await available(
     'https://nodejs.org/dist/index.json',
     (data) =>
@@ -228,7 +240,7 @@ export async function dependencies(ctx) {
           row.owner = 'configured external installation';
         row.installed = (await output(row.source, ['-version'])).split(/\r?\n/)[0].slice(0, 200);
         if (row.owner === 'release media toolchain') {
-          feed ??= mediaUpstream(mediaPlatform, mediaBuild).catch((e) => ({ diagnostic: e.message }));
+          feed ??= observe('media/' + mediaPlatform + '/' + mediaBuild.archives.map(a => a.sha256).join('-'), () => mediaUpstream(mediaPlatform, mediaBuild).catch(e => ({diagnostic:e.message, rateLimited:[403,429].includes(e.status), retryAt:e.retryAt})));
           Object.assign(row, await feed);
         } else row.availability = 'Compare through the owner of the configured external executable.';
       } catch (e) {
@@ -237,7 +249,7 @@ export async function dependencies(ctx) {
       rows.push(row);
     }
     rows.push(
-      await chromeVersion(output),
+      await chromeVersion(output, available),
       host('Microsoft Playwright Extension', 'selected Chrome profile', true),
       host('uBlock', 'selected browser profile', false)
     );

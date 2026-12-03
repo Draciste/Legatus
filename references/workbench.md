@@ -246,8 +246,10 @@ fingerprint for the SDK action catalogue. These checks stay offline.
 An older server may omit the discovery fields. Save checkpoints and results you want
 the MCP tools to read in the corresponding directory.
 
-It offers `find_action`, `list_jobs` when a checkpoint directory is configured,
-and `read_result` when a result directory is configured. Both CLI discovery
+It offers `find_action` and `update_status` (cached maintenance diagnostics), `list_jobs` when a checkpoint directory is configured,
+and `read_result` when a result directory is configured. For older jobs pass
+the returned `nextCursor` to `list_jobs` while `hasMore` is true. New or
+modified checkpoints may appear ahead of the cursor. Restart the listing to see them. Both CLI discovery
 and `find_action` accept a nonblank query up to 512 Unicode code points.
 For a constrained mutation, discovery can ask for clarification. An exact
 action name shows its contract. Use the provider documentation to check

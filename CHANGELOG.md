@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.11](https://github.com/Draciste/Legatus/releases/tag/v0.1.11) | 2026-12-03 | Page through local jobs with a stable cursor. Keep local discovery and result recovery available if maintenance is damaged. Explain ambiguous job queries, verify the MCP tool set and report effective update policy and partial dependency checks. [Notes](references/workbench.md) |
 | [0.1.10](https://github.com/Draciste/Legatus/releases/tag/v0.1.10) | 2026-12-03 | Notify about new releases and dependency versions by default. Verify CLI and MCP after a managed update or rollback. Keep offline version checks, diagnostics and runtime repair available when the updater is missing, including through PowerShell. [Notes](references/updates.md) |
 | [0.1.9 candidate](https://github.com/Draciste/Legatus/tree/v0.1.9) | 2026-12-03 | The [portability run](https://github.com/Draciste/Legatus/actions/runs/47053726335) caught an offline repair failure across all three operating systems. The fix ships in 0.1.10. |
 | [0.1.8](https://github.com/Draciste/Legatus/releases/tag/v0.1.8) | 2026-12-02 | Update the pinned OpenAI SDK from 7.65.0 to 7.68.0. Distribute the same verified ZIP tested on Windows, macOS and Linux, with source identity, a file inventory and checksums. Include the credit, deferred-work and recovery documentation updates since 0.1.7. |

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -790,3 +790,33 @@ test('recorded Response counts do not become observed costs or benchmark measure
     assert.equal(measured.samples[0].usageVerification.reason, 'token-total');
     assert.equal(measured.profiles[0].inputTokens, null);
 });
+
+test('MCP paginates equal-time checkpoints while newer files arrive', () => fixture(async dir => {
+    const stamp = new Date('2025-01-01T00:00:00Z');
+    async function add(name, time) {
+        const file = path.join(dir, name + '.jsonl');
+        await writeFile(file, JSON.stringify({action:'responses.retrieve', phase:'response_received',
+            clientRequestId:name, resourceId:'resp_fixture', resourceStatus:'completed'}) + '\n');
+        await utimes(file, time, time);
+    }
+    function page(cursor) {
+        const [, result] = mcpReplies(dir, [['tools/call', {name:'list_jobs', arguments:{limit:30, ...(cursor ? {cursor} : {})}}]]);
+        return JSON.parse(result.content[0].text);
+    }
+    for (let i=0; i<29; i++) await add('job-' + String(i).padStart(2,'0'), stamp);
+    for (const n of [29,30]) {
+        const result = page();
+        assert.equal(result.jobs.length, n);
+        assert.equal(result.hasMore, false);
+        assert.equal(result.nextCursor, null);
+        await add('job-' + n, stamp);
+    }
+    const first = page();
+    assert.equal(first.jobs.length, 30);
+    assert.equal(first.hasMore, true);
+    await add('novější', new Date(stamp.getTime()+10000));
+    const last = page(first.nextCursor);
+    assert.deepEqual(last.jobs.map(j=>path.basename(j.checkpoint)), ['job-30.jsonl']);
+    assert.equal(last.hasMore, false);
+    assert.equal(new Set([...first.jobs,...last.jobs].map(j=>j.checkpoint)).size, 31);
+}));

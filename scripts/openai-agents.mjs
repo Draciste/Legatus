@@ -2953,7 +2953,9 @@ if (isMain && process.argv[2] === 'update') {
         // The PowerShell launcher and the installer pass the SDK path in argv and the action on stdin.
         // Offline diagnostics must also work during repair when the updater is unavailable.
         if (!['version', 'doctor', 'qualify'].includes(invocation.action)) {
-            await (await import('./update/notice.mjs')).startup();
+            const notifier = await import('./update/notice.mjs').catch(() => null);
+            if (notifier) await notifier.startup();
+            else process.stderr.write('Legatus update notifications unavailable. Check the installed updater.\n');
         }
         const receiveSteer = interactive ? async () => {
             const { value } = await frames.next();
