@@ -268,7 +268,14 @@ export function discover(query, limit = 5) {
             mutatesRemoteState: true, startsJob: true, cost: 'provider-dependent',
             input: 'Submit/Status; shared local pool; background=true and store=true for Submit' },
     };
-    const exact = query.trim().toLowerCase();
+    const exact = query.trim().toLowerCase()
+        .replace(/^work\.estimate$/, 'estimate');
+    const estimation = words.some(word => ['cost','price','cena','cenu','naklady'].includes(word)) &&
+        words.some(word => ['advisory','estimate','odhad','orientacni','calculate','spocitej'].includes(word));
+    const continuation = words.some(word => ['resume','continue','pokracuj','navaz'].includes(word)) &&
+        words.some(word => ['stream','toku','tok'].includes(word)) &&
+        words.some(word => ['response','odpoved','odpovedi'].includes(word));
+    const recognized = estimation ? 'estimate' : continuation ? 'responses.retrieve' : exact;
     const intents = matchesVocabulary(words, intentWords);
     if (intents.includes('read') && words.includes('upload') && intents.includes('start') &&
         !words.some(word => word !== 'upload' && intentWords.start.split(' ').includes(word))) {
@@ -300,14 +307,16 @@ export function discover(query, limit = 5) {
     const ambiguous = intents.length > 1 || subjects.length > 1 || negated || constrainedMutation;
     const combined = !ambiguous && !listRequested && (!intents.length || intents[0] === 'read') &&
         contentRequested && metadataRequested && contentActions[subjects[0]];
-    const candidates = Object.hasOwn(catalogue, exact) ? [[exact, catalogue[exact]]] : ambiguous ? [] :
+    const lookup = !negated && !constrainedMutation && (estimation || continuation) &&
+        !intents.some(intent => ['start','stop','delete','edit','steer'].includes(intent)) ? recognized : exact;
+    const candidates = Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
         combined ? [combined, subjects[0] + '.retrieve'].map(action => [action, catalogue[action]]) :
             Object.entries(catalogue);
     const matches = candidates.flatMap(([action, meta]) => {
         const [summary, tags] = recipes[action] ?? [];
         const actionWords = tokensOf(action);
         const recipeWords = tags ? tokensOf(tags) : [];
-        const exactMatch = action === exact;
+        const exactMatch = action === lookup;
         const { resource, intent: routeIntent } = routeFor(action);
         const intent = intents[0];
         const subject = subjects[0];
@@ -460,10 +469,13 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const windowPeak = validWindows ? windows.reduce(
         (peak, window) => Math.max(peak, window.modelInputTokens + window.modelOutputTokens), 0) : null;
     const explicit = validCount(forecast.tpm) ? forecast.tpm : null;
+    const singleRequest = mode === 'standard' && !forecast.multiStep
+        ? forecast.inputTokens + forecast.outputTokens : 0;
     let baseTpm = null;
     if ((forecast.tpm == null || explicit !== null) && (windows === undefined || validWindows)) {
-        if (explicit !== null || windowPeak !== null) baseTpm = Math.max(explicit ?? 0, windowPeak ?? 0);
-        else if (mode === 'standard' && !forecast.multiStep) baseTpm = forecast.inputTokens + forecast.outputTokens;
+        if (explicit !== null || windowPeak !== null || singleRequest) {
+            baseTpm = Math.max(explicit ?? 0, windowPeak ?? 0, singleRequest);
+        }
     }
     const tpmHeadroom = forecast.tpmHeadroomTokens ?? 0;
     const tpmNeeded = validCount(baseTpm) && validCount(tpmHeadroom) ? baseTpm + tpmHeadroom : null;
@@ -508,7 +520,8 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         pricingEvidence: matchingPrice ? { source: pricing.source, checkedAt: pricing.checkedAt, validUntil: pricing.validUntil,
             fresh: priceCheckedAt <= now && priceValidUntil >= now && priceValidUntil >= priceCheckedAt } : null,
         peakTpm: { explicit, windowPeak, base: validCount(baseTpm) ? baseTpm : null,
-            inputsDisagree: explicit !== null && windowPeak !== null && explicit !== windowPeak,
+            inputsDisagree: explicit !== null && windowPeak !== null && explicit !== windowPeak ||
+                 (explicit !== null || windowPeak !== null) && singleRequest > Math.max(explicit ?? 0, windowPeak ?? 0),
             headroom: validCount(tpmHeadroom) ? tpmHeadroom : null },
         capacityEvidence: Object.keys(capacity).length ? { source: capacity.source, sourceAction: capacity.sourceAction,
             sourceMethod: capacity.sourceMethod,

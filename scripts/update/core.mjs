@@ -162,11 +162,13 @@ export async function context(root = source, managed = null) {
 export async function settings(ctx) {
   const cfg = await json(path.join(ctx.stateDir, 'settings.json'), { mode: 'notify', pin: null });
   if (
+    !cfg || typeof cfg !== 'object' || Array.isArray(cfg) ||
     !modes.includes(cfg.mode) ||
     !(cfg.pin === null || validVersion(cfg.pin)) ||
-    (cfg.mode === 'auto' && !ctx.managed)
+    (cfg.mode === 'auto' && !ctx.managed) ||
+    (cfg.inventory != null && (typeof cfg.inventory !== 'string' || !path.isAbsolute(cfg.inventory)))
   )
-    throw Error('Invalid update settings for this installation');
+    throw Object.assign(Error('Invalid update settings for this installation'), { code: 'INVALID_UPDATE_SETTINGS' });
   return cfg;
 }
 export async function request(url, { limit = 2 * 1024 * 1024, etag, asset = false } = {}) {

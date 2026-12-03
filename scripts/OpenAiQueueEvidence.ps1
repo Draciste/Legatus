@@ -62,7 +62,16 @@ function Get-OpenAiResponseObservation([string]$Wire) {
             ($receipt['resourceStatus'] -and $receipt['resourceStatus'] -cne $status)) {
             throw 'Response identity or status does not match its receipt.'
         }
-        @{ id=$id; status=$status; terminal=$status -cin 'completed','failed','incomplete','cancelled'
+        if (($receipt.Contains('httpStatus') -and $null -ne $receipt['httpStatus'] -and
+             $receipt['httpStatus'] -notin 200,201)) {
+            throw 'Response transport evidence is incomplete.'
+        }
+        $store = [Text.Json.JsonElement]::new()
+        $storage = if ($data.TryGetProperty('store', [ref]$store) -and $store.ValueKind -in 'True','False') {
+            if ($store.GetBoolean()) { 'matching' } else { 'conflicting' }
+        } else { 'not-reported' }
+        if ($receipt['storeVerification'] -ceq 'conflicting') { $storage = 'conflicting' }
+        @{ id=$id; status=$status; storage=$storage; terminal=$status -cin 'completed','failed','incomplete','cancelled'
            receipt=$receipt; error=$failure }
     } finally { $document.Dispose() }
 }

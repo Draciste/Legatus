@@ -25,7 +25,7 @@ $expectedChecks = 'exact-json','multipart-bytes','split-utf8-sse','partial-sse',
 $loadLock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
 [Threading.Monitor]::Enter($loadLock)
 try {
-    if (!('OpenAiLocalTransportV6' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot 'OpenAiLocalTransport.cs') }
+    if (!('OpenAiLocalTransportV7' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot 'OpenAiLocalTransport.cs') }
 } finally { [Threading.Monitor]::Exit($loadLock) }
 
 function Invoke-RuntimeProcess([string]$Executable, [string[]]$Arguments, [string]$Directory, [string]$InputText) {
@@ -51,9 +51,9 @@ function Invoke-RuntimeProcess([string]$Executable, [string[]]$Arguments, [strin
         if ($InputText) {
             $budget = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(45))
             try {
-                $capture = [OpenAiLocalTransportV6+NativeCapture]::new()
+                $capture = [OpenAiLocalTransportV7+NativeCapture]::new()
                 $payload = [Text.Encoding]::UTF8.GetBytes($InputText)
-                $pending = [OpenAiLocalTransportV6]::ReadNativeAsync($process, $payload, 64KB, $budget.Token, $capture)
+                $pending = [OpenAiLocalTransportV7]::ReadNativeAsync($process, $payload, 64KB, $budget.Token, $capture)
                 $result = $pending.WaitAsync($budget.Token).GetAwaiter().GetResult()
                 return [pscustomobject]@{ exitCode = $result.ExitCode; output = $result.Output }
             } catch { throw "Runtime qualification exceeded its local budget or failed to produce a report. Directory: $Directory" }

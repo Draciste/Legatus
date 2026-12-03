@@ -122,6 +122,10 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                 ids.add(row.custom_id);
                 const result = classifyArtifactRow(row, batch.status, file.type);
                 observed[result === 'reviewError' ? 'errors' : result]++;
+                if (result === 'returned' && (row.response.status_code === 202 || row.response.status_code === 206 ||
+                    row.response.body?.object === 'response' && row.response.body.status !== 'completed')) {
+                    observed.nonfinalResponses = (observed.nonfinalResponses ?? 0) + 1;
+                }
             }, signal);
         }
     } catch {

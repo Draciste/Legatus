@@ -17,7 +17,8 @@ import {
   validVersion
 } from './core.mjs';
 import { product } from './product.mjs';
-import { realpath } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { copyFile, realpath } from 'node:fs/promises';
 import { at, diagnostic } from './diagnostics.mjs';
 import { dependencies } from './inventory.mjs';
 const productTTL = day,
@@ -37,34 +38,73 @@ export function needsRefresh(cache, now = Date.now()) {
   return due(cache.release, productTTL, now) || due(cache.dependencies, dependencyTTL, now);
 }
 const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const sectionNames = ['release', 'dependencies'];
+const validCachedVersion = value => typeof value === 'string' &&
+  /^\d{1,8}(?:\.\d{1,8}){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?$/.test(value);
+const validRelease = release => isRecord(release) && validVersion(release.version) &&
+  release.tag === 'v' + release.version && Number.isSafeInteger(release.id) && release.id > 0 &&
+  release.url === 'https://github.com/' + product.repo + '/releases/tag/' + release.tag &&
+  typeof release.immutable === 'boolean' &&
+  (release.manifestSha256 === null || /^[a-f0-9]{64}$/.test(release.manifestSha256 ?? ''));
+const mediaVersion = value => typeof value === 'string' &&
+  (/^\d{10}_\d+(?:\.\d+){1,2}$/.test(value) ||
+    /^ffmpeg-n[\d.a-z-]+-(?:win|linux)(?:64|arm64)-gpl-\d+(?:\.\d+){0,2}\.(?:zip|tar\.xz)$/.test(value));
+const mediaRow = row => ['ffmpeg', 'ffprobe'].includes(row.name) && row.owner === 'release media toolchain';
+const mediaUpdate = row => mediaRow(row) && row.newer === true && mediaVersion(row.latest) &&
+  mediaVersion(row.installedBuild) && row.latest !== row.installedBuild;
+const validDependency = row => isRecord(row) && typeof row.name === 'string' && row.name.length > 0 &&
+  (row.latest == null || validCachedVersion(row.latest) || mediaRow(row) && mediaVersion(row.latest)) &&
+  (row.host == null || isRecord(row.host) && (row.host.latest == null || validCachedVersion(row.host.latest)));
+
 export async function cacheOf(ctx) {
   try {
     const cache = await json(cacheFile(ctx), {});
     if (isRecord(cache)) {
-      const invalid = [];
-      const release = cache.release;
-      if (Object.hasOwn(cache, 'release') &&
-          (!isRecord(release) || (Object.hasOwn(release, 'value') && !validVersion(release.value?.version)))) {
-        delete cache.release;
-        invalid.push('release');
+      const issues = new Set(Array.isArray(cache.cacheIssues) ? cache.cacheIssues.filter(key => sectionNames.includes(key)) : []);
+      for (const key of sectionNames) {
+        if (!Object.hasOwn(cache, key)) continue;
+        const row = cache[key];
+        const damaged = !isRecord(row) || (!Object.hasOwn(row, 'value') && typeof row.error !== 'string') ||
+          (Object.hasOwn(row, 'value') && (key === 'release' ? !validRelease(row.value)
+            : !Array.isArray(row.value) || !row.value.every(validDependency))) ||
+          (key === 'dependencies' && Object.hasOwn(row, 'sources') && !isRecord(row.sources));
+        if (damaged) {
+          issues.add(key);
+          delete cache[key];
+        }
       }
-      const dependencies = cache.dependencies;
-      if (Object.hasOwn(cache, 'dependencies') &&
-          (!isRecord(dependencies) ||
-           (Object.hasOwn(dependencies, 'value') &&
-            (!Array.isArray(dependencies.value) || !dependencies.value.every(isRecord))) ||
-           (Object.hasOwn(dependencies, 'sources') && !isRecord(dependencies.sources)))) {
-        delete cache.dependencies;
-        invalid.push('dependencies');
+      if (issues.size) {
+        cache.cacheIssues = [...issues];
+        cache.cacheDiagnostic = 'Invalid cache observations (' + cache.cacheIssues.join(', ') +
+          '). Run update check --fresh to rebuild.';
       }
-      if (invalid.length)
-        cache.cacheDiagnostic = 'Invalid cache observations (' + invalid.join(', ') + '). Run update check --fresh to rebuild.';
       return cache;
     }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
   }
   return { cacheDiagnostic: 'Unreadable update observations. Run update check --fresh to rebuild the cache.' };
+}
+async function policy(ctx) {
+  try { return { config: await settings(ctx) }; }
+  catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== 'INVALID_UPDATE_SETTINGS') throw error;
+    return { config: { mode: 'manual', pin: null },
+      settingsDiagnostic: 'Update settings are invalid. Use update configure --mode manual (or notify) to rebuild the policy.' };
+  }
+}
+function newerCached(latest, installed) {
+  if (!validCachedVersion(latest) || !validCachedVersion(installed)) return false;
+  const toNumeric = value => /^\d+(?:\.\d+)+$/.test(value) ? value.split('.').map(Number) : null;
+  const a = toNumeric(latest), b = toNumeric(installed);
+  if (!a || !b) return false;
+  for (let i = 0; i < Math.max(a.length, b.length); i++)
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return false;
+}
+async function workerStatus(ctx) {
+  try { return await json(path.join(ctx.stateDir, 'last-worker-error.json'), null); }
+  catch (error) { return { state: 'unreadable', diagnostic: diagnostic(error) }; }
 }
 export async function refresh(
   ctx,
@@ -78,6 +118,7 @@ export async function refresh(
     try {
       const fields = await read(old);
       cache[key] = { ...fields, at: now, checked: now };
+      if (!fields.error && cache.cacheIssues) cache.cacheIssues = cache.cacheIssues.filter(issue => issue !== key);
     } catch (e) {
       const rateLimited = [403, 429].includes(e.status);
       const retry = Number.isFinite(e.retryAt) ? Math.min(e.retryAt, now + 7 * day) : 0;
@@ -93,7 +134,7 @@ export async function refresh(
   if (scope !== 'dependencies')
     await check('release', productTTL, async (old) => {
       const url = api('releases/latest'),
-        etag = typeof old.etag === 'string' && validVersion(old.value?.version) ? old.etag : undefined;
+        etag = typeof old.etag === 'string' && validRelease(old.value) ? old.etag : undefined;
       let r = await fetchRelease(url, { etag });
       if (r.status === 304) {
         if (etag) return { value: old.value, etag };
@@ -129,13 +170,18 @@ export async function refresh(
         retryAt: now + 3600000
       } : {}) };
     });
-  if ([cache.release, cache.dependencies].some(row => row?.at === now))
+  if (cache.cacheIssues?.length) {
+    cache.cacheDiagnostic = 'Invalid cache observations (' + cache.cacheIssues.join(', ') +
+      '). Run update check --fresh to rebuild.';
+  } else if ([cache.release, cache.dependencies].some(row => row?.at === now && !row.error)) {
+    delete cache.cacheIssues;
     delete cache.cacheDiagnostic;
+  }
   await atomic(cacheFile(ctx), cache);
   return cache;
 }
 export async function status(ctx, cache, loadedVersion = ctx.local) {
-  const cfg = await settings(ctx);
+  const { config: cfg, settingsDiagnostic } = await policy(ctx);
   cache ??= await cacheOf(ctx);
   const release = cache.release?.value,
     latest = release?.version;
@@ -169,10 +215,11 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
         : 'outside-managed-installation'
     },
     mode: cfg.mode,
-    configuredMode: cfg.mode,
+    configuredMode: settingsDiagnostic ? null : cfg.mode,
+    settingsDiagnostic: settingsDiagnostic ?? null,
     effectiveMode: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'manual' : cfg.mode,
     passiveChecksEnabled: cfg.mode !== 'manual' && !passiveDisabled(),
-    passiveCheckReason: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
+    passiveCheckReason: settingsDiagnostic ? 'invalid-settings' : process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
       : cfg.mode === 'manual' ? 'configured-manual' : process.env.CI ? 'ci' : process.env.NODE_TEST_CONTEXT ? 'node-test' : 'enabled',
     pin: specified,
     active: current?.active ?? null,
@@ -210,7 +257,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
       .filter(([, row]) => row?.value?.diagnostic && row.until)
       .map(([source, row]) => ({ source, retryAt: row.until, rateLimited: row.value.rateLimited === true })),
     cacheDiagnostic: cache.cacheDiagnostic ?? null,
-    lastWorkerError: await json(path.join(ctx.stateDir, 'last-worker-error.json'), null),
+    lastWorkerError: await workerStatus(ctx),
     guidance: ctx.managed
       ? 'Use update verify for a fresh test of both entry points. Compare clientObservation from the actual host after reconnecting.'
       : ctx.ownership === 'git'
@@ -220,11 +267,12 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
 }
 export function announcement(s) {
   const changed = (s.dependencies ?? [])
-    .filter((r) => r.newer || r.host?.newer)
-    .map((r) => r.name + ' ' + (r.newer ? r.latest : r.host.latest))
+    .flatMap(row => (newerCached(row.latest, row.installed) || mediaUpdate(row)) ? [row.name + ' ' + row.latest]
+      : newerCached(row.host?.latest, row.host?.installed) ? [row.name + ' ' + row.host.latest] : [])
     .sort();
   const notes = [];
   if (s.cacheDiagnostic) notes.push(s.cacheDiagnostic);
+  if (s.settingsDiagnostic) notes.push(s.settingsDiagnostic);
   if (s.lastInstallation?.state === 'switch-pending' || s.lastInstallation?.state === 'preparing') {
     if (!s.maintenanceLock)
       notes.push('Installation has no final receipt. Use update verify for fresh evidence.');
@@ -322,10 +370,11 @@ export async function execute(argv, root = source, managed = null) {
   if (cmd === 'status') return status(ctx);
   if (cmd === 'schedule') return (await import('./schedule.mjs')).schedule(ctx);
   return lock(ctx.stateDir, async () => {
-    const cfg = await settings(ctx),
+    const { config: cfg, settingsDiagnostic } = await policy(ctx),
       state = ctx.managed ? await marker(ctx.managed) : null;
     if (cmd === 'configure') {
       if (!Object.keys(opts).length) throw Error('Specify a mode or pin to change');
+      if (settingsDiagnostic && !opts.mode) throw Error(settingsDiagnostic);
       if (opts.mode === 'auto' && !ctx.managed)
         throw Error('Automatic installation is available in a managed directory only');
       if (opts.inventory && opts.inventory !== 'none' && !path.isAbsolute(opts.inventory))
@@ -333,7 +382,9 @@ export async function execute(argv, root = source, managed = null) {
       const next = { ...cfg, mode: opts.mode ?? cfg.mode, pin: opts.unpin ? null : (opts.pin ?? cfg.pin) };
       if (opts.inventory) next.inventory = opts.inventory === 'none' ? null : opts.inventory;
       const file = path.join(ctx.stateDir, 'settings.json');
-      const changed = Object.keys(next).some((key) => next[key] !== cfg[key]);
+      const backup = settingsDiagnostic ? path.join(ctx.stateDir, 'invalid-settings-' + randomUUID() + '.json') : null;
+      if (backup) await at('preserve-invalid-policy', () => copyFile(file, backup));
+      const changed = Boolean(backup) || Object.keys(next).some((key) => next[key] !== cfg[key]);
       if (changed) await at('write-update-policy', () => atomic(file, next));
       if (opts.unpin && state?.rollbackHold) {
         try {
@@ -343,7 +394,8 @@ export async function execute(argv, root = source, managed = null) {
         } catch (e) {
           if (changed) {
             try {
-              await atomic(file, cfg);
+              if (backup) await copyFile(backup, file);
+              else await atomic(file, cfg);
               e.recovery = { state: 'previous-policy-restored' };
             } catch (other) {
               e.recovery = { state: 'policy-recovery-failed', diagnostic: diagnostic(other) };
@@ -352,8 +404,9 @@ export async function execute(argv, root = source, managed = null) {
           throw e;
         }
       }
-      return next;
+      return backup ? { ...next, previousInvalidSettings: backup } : next;
     }
+    if (settingsDiagnostic && !['check', 'plan', 'rollback'].includes(cmd)) throw Error(settingsDiagnostic);
     if (['apply', 'rollback'].includes(cmd) && (!state || state.active !== ctx.local))
       throw Error('Use the active managed installation. This copy is owned by another installer.');
     if (cmd === 'rollback') return (await import('./managed.mjs')).rollback(ctx.managed);
@@ -376,7 +429,7 @@ export async function execute(argv, root = source, managed = null) {
         validVersion(s.latest) &&
         compare(target, ctx.local) > 0 &&
         compare(target, s.latest) <= 0;
-      const action = !state
+      const action = settingsDiagnostic ? 'repair-update-settings' : !state
         ? 'use-installation-owner'
         : s.available === 'identity-conflict'
           ? 'inspect-release-identity'

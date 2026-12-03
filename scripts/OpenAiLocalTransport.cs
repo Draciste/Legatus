@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-public static class OpenAiLocalTransportV6
+public static class OpenAiLocalTransportV7
 {
     private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
@@ -71,6 +71,7 @@ public static class OpenAiLocalTransportV6
         public string ContentType { get; set; }
         public string Method { get; set; }
         public string ObservedAt { get; set; }
+        public bool HasContentRange { get; set; }
         public Dictionary<string, string> Headers { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public double? RetryAfterSeconds { get; set; }
         public string ClientRequestId { get; set; }
@@ -167,6 +168,7 @@ public static class OpenAiLocalTransportV6
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
                                                    token).ConfigureAwait(false);
         result.Status = (int)response.StatusCode;
+        result.HasContentRange = response.Content.Headers.NonValidated.Contains("Content-Range") || response.Headers.NonValidated.Contains("Content-Range");
         result.Method = request.Method.Method;
         result.ObservedAt = DateTimeOffset.UtcNow.ToString("o");
         foreach (var name in new[] { "x-request-id", "retry-after", "retry-after-ms",

@@ -24,7 +24,37 @@ function Get-ReceiptField([System.Collections.IDictionary]$Row, [string[]]$Field
     }
 }
 
+$journalBudget = 32MB
+function Test-EventJournalPrefix([IO.FileInfo]$Checkpoint, $Journal) {
+    if ($Journal -isnot [System.Collections.IDictionary]) { return 'journal-unreported' }
+    $name = $Journal['basename']
+    $size = $Journal['prefixBytes']
+    $digest = $Journal['sha256']
+    if ($name -isnot [string] -or $name -in '.', '..' -or
+        $name -match '[\\/:<>|"*?\x00-\x1f]' -or $digest -cnotmatch '\A[a-f0-9]{64}\z' -or
+        ($size -isnot [int] -and $size -isnot [long]) -or $size -le 0) { return 'invalid-journal-reference' }
+    if ($size -gt 8MB -or $size -gt $script:journalBudget) { return 'journal-verification-budget' }
+    $script:journalBudget -= $size
+    $journalPath = Join-Path $Checkpoint.DirectoryName $name
+    try {
+        $entry = Get-Item -LiteralPath $journalPath -Force -ErrorAction Stop
+        if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return 'journal-unavailable'
+        }
+        $stream = [IO.File]::Open($journalPath, 'Open', 'Read', [IO.FileShare]::ReadWrite)
+        try {
+            if ($stream.Length -lt $size) { return 'journal-prefix-missing' }
+            $bytes = [byte[]]::new($size)
+            $stream.ReadExactly($bytes, 0, $size)
+            $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            if ($actual -cne $digest) { return 'journal-prefix-changed' }
+            return 'verified-prefix'
+        } finally { $stream.Dispose() }
+    } catch { return 'journal-unavailable' }
+}
+
 function Read-Checkpoint([IO.FileInfo]$File) {
+    $pendingJournal = $null
     $snapshot = [ordered]@{ checkpoint = $File.FullName; lastWriteUtc = $File.LastWriteTimeUtc.ToString('o') }
     try {
         $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
@@ -120,6 +150,9 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 $verification = Get-OpenAiResponseVerification $row $facet
                 if ($verification) { $snapshot['response' + $facet + 'Verification'] = $verification }
             }
+            if ($row['storeVerification'] -cin 'matching','conflicting','not-reported') {
+                $snapshot.storageVerification = $row['storeVerification']
+            }
             $effect = $row['actionEffect']
             if ($effect -is [Collections.IDictionary]) { $effect = $effect['state'] }
             if ($effect -cin 'confirmed','pending','unconfirmed','ended-without-confirmed-effect') {
@@ -214,10 +247,13 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 $snapshot.streamIntegrity = Get-ReceiptField $integrity @('state')
                 $snapshot.streamOrigin = Get-ReceiptField $integrity @('origin')
                 $snapshot.Remove('lastDurableContiguousSequence')
+                $snapshot.Remove('recordedDurableSequence')
+                $snapshot.Remove('cursorVerification')
                 $durable = $integrity['lastDurableContiguousSequence']
                 if ($snapshot.streamOrigin -cin 'creation-observed','requested-cursor' -and
                     ($durable -is [int] -or $durable -is [long]) -and $durable -ge 0) {
-                    $snapshot.lastDurableContiguousSequence = $durable
+                    $snapshot.recordedDurableSequence = $durable
+                    $pendingJournal = $row['eventJournal']
                 }
             }
             foreach ($field in 'outcomeUnconfirmed','dispatch','apiCode','apiType','httpStatus','headers','errorObservedAt',
@@ -283,6 +319,12 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         if ($conflict) { $snapshot.conflictFields = $conflicts }
     } catch {
         return [pscustomobject]@{ checkpoint = $File.FullName; state = 'checkpoint_unreadable' }
+    }
+    if ($snapshot.Contains('recordedDurableSequence')) {
+        $snapshot.cursorVerification = Test-EventJournalPrefix $File $pendingJournal
+        if ($snapshot.cursorVerification -eq 'verified-prefix') {
+            $snapshot.lastDurableContiguousSequence = $snapshot.recordedDurableSequence
+        }
     }
     [pscustomobject]$snapshot
 }
@@ -411,7 +453,10 @@ if ($WithNext) {
             $field = $job.PSObject.Properties[$_]
             $field -and $field.Value.state -eq 'unverified'
         }).Count -gt 0
-        if ($operation -and $unverifiedResponse) {
+        if ($job.PSObject.Properties['storageVerification'] -and $job.storageVerification -eq 'conflicting') {
+            $category = 'review_storage'
+            $hint = 'Storage evidence conflicts with the original request. Inspect the same Response ID before considering any new work.'
+        } elseif ($operation -and $unverifiedResponse) {
             $category = 'review_response'
             $hint = 'Review the recorded output and usage checks. Retrieve the same stored Response if needed before considering any new request.'
         } elseif ($operation -and $job.PSObject.Properties['actionEffect'] -and

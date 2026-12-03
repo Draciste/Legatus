@@ -66,7 +66,9 @@ function Save-LocalText([string]$Destination, [string]$Value, [switch]$PublishRe
 }
 
 function Read-LocalResult {
-    if ($current['resultPublicationError']) { throw 'Existing result needs review after a publication error.' }
+    if ($current['resultPublicationError'] -and $current['resultPublicationError'] -ne 'publication-pending') {
+        throw 'Existing result needs review after a publication error.'
+    }
     $source = Read-OpenAiLocalBytes $resultPath 66MB
     if ($current['resultSha256']) {
         $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($source.bytes)).ToLowerInvariant()
@@ -177,6 +179,16 @@ function Save-Observation([string]$Wire, $Observed, [switch]$FromDisk) {
          $Observed.receipt['clientRequestId'] -cne $current['clientRequestId'])) {
         throw 'An independent acceptance or matching create correlation is required.'
     }
+    if ($Observed.storage -eq 'conflicting' -or
+        ($current['storageVerification'] -eq 'conflicting' -and $Observed.storage -ne 'matching')) {
+        $current.responseId = $Observed.id
+        $current.responseStatus = $Observed.status
+        $current['storageVerification'] = 'conflicting'
+        $current.state = 'active'
+        Save-Current
+        return
+    }
+    $current['storageVerification'] = $Observed.storage
     $terminal = $Observed.terminal
     if (($FromDisk -or $current.state -eq 'terminal') -and !$terminal) {
         throw 'Expected the known terminal Response status.'
@@ -199,7 +211,11 @@ function Save-Observation([string]$Wire, $Observed, [switch]$FromDisk) {
         $current.state = 'terminal'
         if (!$FromDisk) {
             try {
-                $current['resultSha256'] = Save-LocalText $resultPath $Wire -PublishResult
+                $bytes = [Text.Encoding]::UTF8.GetBytes($Wire + "`n")
+                $current['resultSha256'] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+                $current['resultPublicationError'] = 'publication-pending'
+                Save-Current
+                [void](Save-LocalText $resultPath $Wire -PublishResult)
                 [void]$current.Remove('resultPublicationError')
             } catch {
                 $current['resultPublicationError'] = $_.Exception.GetType().Name
@@ -254,16 +270,23 @@ function Show-Current([string]$State, $Submitted = $false) {
     $verifiedPath = $null
     $fileResult = $null
     $resultState = 'missing'
-    if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
+    if ($current['storageVerification'] -eq 'conflicting') {
+        $State = 'review_storage'
+        $resultState = 'unverified'
+    } elseif (Test-Path -LiteralPath $resultPath -PathType Leaf) {
         try {
-            if ($current['resultPublicationError']) { throw 'Existing result needs review after a publication error.' }
             $fileResult = Get-OpenAiResponseObservation (Read-LocalResult)
-            if ($current.state -ne 'terminal' -or !$fileResult.terminal -or $fileResult.id -cne $current.responseId -or
+            if ($current.state -ne 'terminal' -or !$fileResult.terminal -or $fileResult.storage -eq 'conflicting' -or $fileResult.id -cne $current.responseId -or
                 $fileResult.status -cne $current.responseStatus) {
                 throw 'Stored result does not match the recorded terminal Response.'
             }
-            $resultState = 'verified'
-            $verifiedPath = $resultPath
+            if ($current['resultSha256']) {
+                $resultState = 'verified'
+                $verifiedPath = $resultPath
+            } else {
+                $resultState = 'unverified'
+                $State = 'local_result_unverified'
+            }
         } catch {
             $State = 'local_result_invalid'
             $resultState = 'invalid'
@@ -284,7 +307,7 @@ function Show-Current([string]$State, $Submitted = $false) {
         responseStatus = $current.responseStatus; providerError = $current.providerError
         providerHttpStatus = $current['providerHttpStatus']; providerErrorType = $current['providerErrorType']
         quotaCategory = $current['quotaCategory']; quotaReview = $current['quotaReview']
-        safetyOutcome = $current['safetyOutcome']
+        safetyOutcome = $current['safetyOutcome']; storageVerification = $current['storageVerification']
         rateHeaders = $current.rateHeaders; observedAt = $current.observedAt; receiptPath = $checkpoint
         headerAction = $current['headerAction']; headerMethod = $current['headerMethod']; headerScope = $current['headerScope']
         submitHeaders = $current['submitHeaders']; submitHeaderMethod = $current['submitHeaderMethod']; submitHeaderScope = $current['submitHeaderScope']
@@ -292,11 +315,13 @@ function Show-Current([string]$State, $Submitted = $false) {
         recoveredAt = $current['recoveredAt']; resultState = $resultState; resultPath = $verifiedPath
         resultPublicationError = $current['resultPublicationError']; observationPersistence = $current['observationPersistence']
         resultSha256 = if ($resultState -eq 'verified') { $current['resultSha256'] }
-        resultIntegrity = if ($resultState -eq 'verified') { if ($current['resultSha256']) { 'sha256' } else { 'identity-only' } }
+        resultIntegrity = if ($resultState -eq 'verified') { 'sha256' } elseif ($resultState -eq 'unverified') { 'identity-only' }
         responseOutputVerification = $outputVerification
         responseUsageVerification = $usageVerification
         retrievalFailure = $current['retrievalFailure']
         next = if ($State -eq 'local_result_pending') { 'Recover the saved Response by ID using Status after resolving the local destination.' }
+            elseif ($State -eq 'review_storage') { 'The provider reported conflicting storage evidence. Check the same Response or reconcile the original attempt before any new submission.' }
+            elseif ($State -eq 'local_result_unverified') { 'Retain the identity-only result for review. After moving that copy aside, use Status to retrieve the same Response by its saved ID.' }
             elseif ($State -eq 'review_retrieval') { 'Review the effective project, authorization and Response availability, then use Status on the same attempt.' }
             elseif (($outputVerification -and $outputVerification.state -eq 'unverified') -or
                 ($usageVerification -and $usageVerification.state -eq 'unverified')) {
@@ -543,7 +568,7 @@ try {
         if ($reviewState -and !(Confirm-QuotaReview $reviewState)) { return (Show-Current $reviewState) }
         if ($current.state -eq 'terminal' -and $hasResult) {
             $localResult = Show-Current $current.state
-            if ($localResult.resultState -eq 'invalid') { return $localResult }
+            if ($localResult.resultState -ne 'verified') { return $localResult }
         }
         if ($current['workId']) {
             Save-LocalText (Get-HistoryPath $current['workId']) ($current | ConvertTo-Json -Compress -Depth 16)

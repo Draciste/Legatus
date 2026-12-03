@@ -1,10 +1,11 @@
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { access, lstat, open, realpath, readFile, mkdir, copyFile, rename, mkdtemp } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { product } from './product.mjs';
-import { compare, digest, isCurrentVerifier, marker } from './core.mjs';
+import { compare, digest, isCurrentVerifier, marker, source } from './core.mjs';
 import { at, diagnostic, fault, withCleanup } from './diagnostics.mjs';
 export const codeDir = fileURLToPath(new URL('.', import.meta.url));
 export function cleanEnv() {
@@ -229,16 +230,37 @@ function identity(name, version, expectedName, expectedVersion, component) {
     });
   return observed;
 }
+const requireRuntime = createRequire(path.join(source, product.runtime, 'package.json'));
+let validators;
 function validToolSchema(schema) {
-  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  return record(schema) && schema.type === 'object' &&
-    (schema.properties === undefined || record(schema.properties) &&
-      Object.values(schema.properties).every(record)) &&
-    (schema.required === undefined || Array.isArray(schema.required) &&
-      schema.required.every(name => typeof name === 'string'));
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return false;
+  const dialect = schema.$schema;
+  const name = dialect == null || /^https?:\/\/json-schema\.org\/draft\/2020-12\/schema#?$/.test(dialect)
+    ? '2020' : /^https?:\/\/json-schema\.org\/draft-07\/schema#?$/.test(dialect) ? '07'
+    : /^https?:\/\/json-schema\.org\/draft\/2019-09\/schema#?$/.test(dialect) ? '2019' : null;
+  if (!name) return false;
+  validators ??= new Map();
+  if (!validators.has(name)) {
+    const module = name === '07' ? 'ajv' : 'ajv/dist/' + name;
+    const Ajv = requireRuntime(module).default;
+    validators.set(name, new Ajv({ strict: false }));
+  }
+  try { return validators.get(name).validateSchema(schema); }
+  catch { return false; }
+}
+function statusWitness(result, version) {
+  if (result?.isError === true) return false;
+  let value = result?.structuredContent;
+  if (!value) {
+    const content = result?.content?.find?.(entry => entry?.type === 'text');
+    try { value = JSON.parse(content?.text); } catch { return false; }
+  }
+  return value?.product === product.name && value.installed === version &&
+    value.clientObservation?.version === version;
 }
 async function checkMcp(entry, args, version, options) {
-  let observed, toolCount;
+  let observed, toolCount, functional = false;
+  const checkStatus = compare(version, product.updateToolsSince) >= 0;
   const send = (stream, msg) => stream.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
   await run(process.execPath, [entry, ...args], {
     ...options,
@@ -266,21 +288,29 @@ async function checkMcp(entry, args, version, options) {
           throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP initialized but did not return a usable tool list');
         const names = new Set(tools.map((tool) => tool.name));
         const required = [...product.baselineTools];
-        if (compare(version, product.updateToolsSince) >= 0) required.push(product.updateTool);
+        if (checkStatus) required.push(product.updateTool);
         const missing = required.filter((name) => !names.has(name));
         if (names.size !== tools.length || missing.length)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'Duplicate MCP names or missing required tools: ' + missing.join(', '));
-        if (tools.some(tool => !validToolSchema(tool.inputSchema)))
-          throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP advertised an invalid input schema.');
+        const invalid = tools.find(tool => !validToolSchema(tool.inputSchema));
+        if (invalid)
+          throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP advertised an invalid input schema for ' + invalid.name.slice(0, 100));
         toolCount = names.size;
+        if (checkStatus) send(stdin, { id: 3, method: 'tools/call',
+          params: { name: product.updateTool, arguments: {} } });
+        else stdin.end();
+      } else if (reply.id === 3 && toolCount && checkStatus && !functional) {
+        if (!statusWitness(reply.result, version))
+          throw fault('MCP_STATUS_CALL_FAILED', 'The read-only status call did not identify this running version.');
+        functional = true;
         stdin.end();
       } else if (reply.id !== undefined || typeof reply.method !== 'string')
         throw fault('MCP_PROTOCOL_ERROR', 'Unexpected MCP response during verification');
     }
   });
-  if (!toolCount)
+  if (!toolCount || checkStatus && !functional)
     throw fault('MCP_HANDSHAKE_INCOMPLETE', 'MCP exited before completing initialization and tool discovery');
-  return { ...observed, toolCount };
+  return { ...observed, toolCount, statusCall: functional ? 'verified' : 'unavailable-in-this-release' };
 }
 // Exercise the two entry points independently so one broken route cannot hide the other.
 export async function probeEntries(dir, version, { launcher = false, timeout = 20000 } = {}) {

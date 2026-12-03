@@ -43,13 +43,12 @@ export async function monitor(deliver, initial = null) {
 export async function startup({ root, managed, protocol = false } = {}) {
   if (passiveDisabled()) return null;
   try {
-    const ctx = await context(root, managed),
-      cfg = await settings(ctx);
-    if (cfg.mode === 'manual') return null;
+    const ctx = await context(root, managed);
     const cache = await cacheOf(ctx);
     const state = await status(ctx, cache),
       note = announcement(state);
-    if (needsRefresh(cache) && !state.maintenanceLock) {
+    if (state.effectiveMode === 'manual' && !state.settingsDiagnostic) return null;
+    if (state.passiveChecksEnabled && needsRefresh(cache) && !state.maintenanceLock) {
       // The worker serializes check/apply and rechecks freshness after acquiring the lock.
       const env = Object.fromEntries(
         Object.entries(process.env).filter(([k]) =>

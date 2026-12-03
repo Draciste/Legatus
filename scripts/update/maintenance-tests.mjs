@@ -264,7 +264,8 @@ function fixtureStage(failure) {
           '  const names = ' + JSON.stringify([...product.baselineTools, product.updateTool]) + ';',
           '  if (fail === "substitute") names[0] = "local_test";',
           '  if (fail === "duplicate") names[0] = names[1];',
-          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: fail === "schema" ? [] : {type:"object"}})) : []});',
+          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: fail === "schema" ? [] : fail === "nested-schema" ? {type:"object",properties:{label:{type:"string",minLength:-1}}} : {type:"object"}})) : []});',
+          '  if (method === "tools/call") reply(id, {isError: fail === "call", structuredContent: {product:' + JSON.stringify(product.name) + ',installed:version,clientObservation:{version}}});',
           '}'
         ].join('\n'),
         [product.updater + '/contract.json']: JSON.stringify({ ...contract, state: v === '0.3.4' ? 999 : 1 })
@@ -323,7 +324,9 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     ['tools', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['substitute', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['duplicate', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
-      ['schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE']
+    ['schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['nested-schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['call', 'mcp', 'MCP_STATUS_CALL_FAILED']
   ]) {
     const home = await fixtureHome(t),
       stage = fixtureStage(failure);

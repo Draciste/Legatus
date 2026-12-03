@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rmdir, unlink} from 'node:fs/promises';
+import {mkdtemp, readFile, rmdir, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {runInvocation} from '../openai-agents.mjs';
 import {trackResponseStream} from '../openai-stream-integrity.mjs';
 
@@ -98,6 +100,25 @@ test('event file carries raw withheld observations and checkpoint advances after
         assert.equal(saved.resourceStatus,'completed');
         assert.equal(saved.streamIntegrity.lastDurableContiguousSequence,1);
         assert.equal(final.observedEventsSaved,true);
+        const jobs=fileURLToPath(new URL('../openai-jobs.ps1',import.meta.url));
+        const list=()=>{
+            const result=spawnSync('pwsh',['-NoProfile','-File',jobs,'-Directory',dir],{encoding:'utf8'});
+            assert.equal(result.status,0,result.stderr);
+            const rows=JSON.parse(result.stdout);
+            return [rows].flat().find(row=>row.checkpoint===checkpointPath);
+        };
+        if(spawnSync('pwsh',['-NoProfile','-Command','exit 0']).status===0) {
+            assert.equal(list().lastDurableContiguousSequence,1);
+            const journal=await readFile(eventFile);
+            await writeFile(eventFile,journal.subarray(0,journal.length-1));
+            const shortened=list();
+            assert.equal(shortened.cursorVerification,'journal-prefix-missing');
+            assert.equal(shortened.recordedDurableSequence,1);
+            assert.equal(shortened.lastDurableContiguousSequence,undefined);
+            journal[0]^=1;
+            await writeFile(eventFile,journal);
+            assert.equal(list().cursorVerification,'journal-prefix-changed');
+        }
     } finally {
         await unlink(eventFile).catch(()=>{});
         await unlink(checkpointPath).catch(()=>{});
@@ -158,4 +179,22 @@ test('receipts report file format coverage cues and scoped headers without inclu
     assert.deepEqual(receipt.inputCoverage.formats.map(item=>item.mode),
         ['document-text-only','unknown','spreadsheet-prefix-augmentation']);
     assert.doesNotMatch(JSON.stringify(receipt),/private-slides|do-not-record|fixture\.invalid/);
+});
+
+test('a storage contradiction retains identity and withholds successful completion',async()=>{
+    for(const streamed of [false,true]) {
+        const response={object:'response',id,status:'completed',output:[],store:false};
+        const create=streamed?()=>Object.assign(Promise.resolve((async function*(){
+            yield created;
+            yield {...terminal(1),response};
+        })()),{asResponse:async()=>new Response('',{headers:{'content-type':'text/event-stream'}})}):
+            ()=>({asResponse:async()=>Response.json(response)});
+        const {final,exit}=await run({responses:{create}},{action:'responses.create',request:{
+            model:'fixture',input:'Small fixture',store:true,stream:streamed,
+        }});
+        assert.equal(exit,1);
+        assert.equal(final.receipt.resourceId,id);
+        assert.equal(final.receipt.storeVerification,'conflicting');
+        if(streamed)assert.equal(final.outcome,'response-storage-unverified');
+    }
 });

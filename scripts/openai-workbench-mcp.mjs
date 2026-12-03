@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -94,7 +95,17 @@ async function serve(checkpoints, results, powerShell) {
             }
             case 'list_jobs': {
                 if (Object.keys(args).some(key => !['limit','cursor'].includes(key))) throw new ToolInputError('Use optional limit and cursor.');
-                if (Object.hasOwn(args,'cursor') && !validJobCursor(args.cursor)) throw new ToolInputError('Invalid job cursor. Restart listing without a cursor.');
+                const source = async () => {
+                    const identity = await lstat(checkpoints, { bigint: true });
+                    if (!identity.isDirectory() || !identity.ino || await realpath(checkpoints) !== checkpoints)
+                        throw new ToolInputError('Checkpoint source is unavailable. Restart listing from the configured directory.');
+                    return createHash('sha256').update(JSON.stringify([checkpoints, String(identity.dev), String(identity.ino)])).digest('hex');
+                };
+                const sourceId = await source();
+                const cursor = typeof args.cursor === 'string' && args.cursor.startsWith(sourceId + '.')
+                    ? args.cursor.slice(sourceId.length + 1) : '';
+                if (Object.hasOwn(args,'cursor') && (!validJobCursor(cursor) || args.cursor.length > 2048))
+                    throw new ToolInputError('Invalid cursor or checkpoint source changed. Restart listing without a cursor.');
                 const limit = Object.hasOwn(args, 'limit') ? args.limit : 10;
                 if (!Number.isInteger(limit) || limit < 1 || limit > 30) throw new ToolInputError('Choose a limit of 1–30.');
                 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -103,7 +114,7 @@ async function serve(checkpoints, results, powerShell) {
                     LEGATUS_MCP_JOBS_SCRIPT: jobsScript,
                     LEGATUS_MCP_CHECKPOINT_DIR: checkpoints,
                     LEGATUS_MCP_JOB_LIMIT: String(limit),
-                    LEGATUS_MCP_JOB_CURSOR: args.cursor ?? '',
+                    LEGATUS_MCP_JOB_CURSOR: cursor,
                 });
                 const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
                     '& $env:LEGATUS_MCP_JOBS_SCRIPT -Directory $env:LEGATUS_MCP_CHECKPOINT_DIR -Limit $env:LEGATUS_MCP_JOB_LIMIT -Page -Cursor $env:LEGATUS_MCP_JOB_CURSOR -WithNext';
@@ -111,7 +122,11 @@ async function serve(checkpoints, results, powerShell) {
                     try {
                         const { stdout } = await exec(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
                             { env, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 256 * 1024 });
-                        return JSON.parse(stdout);
+                        if (await source() !== sourceId)
+                            throw new ToolInputError('Checkpoint source changed during listing. Restart without a cursor.');
+                        const page = JSON.parse(stdout);
+                        if (validJobCursor(page.nextCursor)) page.nextCursor = sourceId + '.' + page.nextCursor;
+                        return page;
                     } catch (error) {
                         // Try the next installation only when the process could not start.
                         if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOEXEC'].includes(error.code)) throw error;

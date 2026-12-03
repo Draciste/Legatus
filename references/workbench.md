@@ -248,8 +248,10 @@ the MCP tools to read in the corresponding directory.
 
 It offers `find_action` and `update_status` (cached maintenance diagnostics), `list_jobs` when a checkpoint directory is configured,
 and `read_result` when a result directory is configured. For older jobs pass
-the returned `nextCursor` to `list_jobs` while `hasMore` is true. New or
-modified checkpoints may appear ahead of the cursor. Restart the listing to see them. Both CLI discovery
+the returned `nextCursor` to `list_jobs` while `hasMore` is true.
+A cursor belongs to the configured checkpoint directory instance. Restart
+without a cursor after replacing the directory or updating an older client.
+New or modified checkpoints may appear ahead of the cursor. Restart the listing to see them. Both CLI discovery
 and `find_action` accept a nonblank query up to 512 Unicode code points.
 For a constrained mutation, discovery can ask for clarification. An exact
 action name shows its contract. Use the provider documentation to check
@@ -322,3 +324,13 @@ The collection flag requires matching counts and successful local downloads.
 An expired job still needs review. Use the local batch.plan route to compare
 all original request IDs before producing a file of explicitly expired requests.
 A successful HTTP request and the model's completion status have separate evidence.
+
+### Verifying a resumable local stream
+
+Write the Responses events and checkpoint as distinct files in the same
+directory. The checkpoint records the digest and length of the synchronized
+journal prefix. Inventory reports the last recorded sequence separately
+from a resume cursor whose prefix it could verify. For large prefixes or
+older receipts without a digest, check the original journal separately
+before passing a cursor. Incomplete HTTP acknowledgements or contradictory
+storage metadata leave a response or delegation attempt pending review.

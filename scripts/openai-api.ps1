@@ -223,8 +223,8 @@ function Invoke-LocalApiReadinessProbe {
     $process = $null
     try {
         $process = [Diagnostics.Process]::Start($start)
-        $capture = [OpenAiLocalTransportV6+NativeCapture]::new()
-        $pending = [OpenAiLocalTransportV6]::ReadNativeAsync($process, $null, 16KB, $budget.Token, $capture)
+        $capture = [OpenAiLocalTransportV7+NativeCapture]::new()
+        $pending = [OpenAiLocalTransportV7]::ReadNativeAsync($process, $null, 16KB, $budget.Token, $capture)
         $result = Read-LocalApiResult $pending $budget.Token
         $match = [regex]::Match($result.Output.Trim(), $Expected)
         if ($result.ExitCode -eq 0 -and $match.Success) {
@@ -248,7 +248,7 @@ function Test-LocalApiReadiness {
     $lock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
     [Threading.Monitor]::Enter($lock)
     try {
-        if (!('OpenAiLocalTransportV6' -as [type])) {
+        if (!('OpenAiLocalTransportV7' -as [type])) {
             Add-Type -LiteralPath (Join-Path $PSScriptRoot 'OpenAiLocalTransport.cs')
         }
     } finally { [Threading.Monitor]::Exit($lock) }
@@ -988,14 +988,14 @@ if ($cli -and !(Test-Path -LiteralPath $cli -PathType Leaf)) {
 }
 
 if (($needsWindowsCredential -and -not ('OpenAiWindowsCredentialV2' -as [type])) -or
-    (-not ('OpenAiLocalTransportV6' -as [type]))) {
+    (-not ('OpenAiLocalTransportV7' -as [type]))) {
     $loadLock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
     [Threading.Monitor]::Enter($loadLock)
     try {
         if ($needsWindowsCredential -and -not ('OpenAiWindowsCredentialV2' -as [type])) {
             Add-Type -LiteralPath (Join-Path $PSScriptRoot 'OpenAiLocalCredential.cs')
         }
-        if (-not ('OpenAiLocalTransportV6' -as [type])) {
+        if (-not ('OpenAiLocalTransportV7' -as [type])) {
             Add-Type -LiteralPath (Join-Path $PSScriptRoot 'OpenAiLocalTransport.cs')
         }
     } catch {
@@ -1077,7 +1077,7 @@ if ($cli) {
     }
     $process = $null
     $budget = $null
-    $capture = [OpenAiLocalTransportV6+NativeCapture]::new()
+    $capture = [OpenAiLocalTransportV7+NativeCapture]::new()
     $batchSnapshot = $null
     $details = [ordered]@{ operation = $Operation; transport = $Transport }
     if ($Operation -eq 'Batch' -and $BatchAction -eq 'Submit') { $details.batchCreateState = 'unknown' }
@@ -1102,7 +1102,7 @@ if ($cli) {
         $grace = if ($Transport -eq 'Wsl') { 8 } else { 0 }
         $budget = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds + $grace))
         try {
-            $pending = [OpenAiLocalTransportV6]::ReadNativeAsync($process, $payload, $outputLimit, $budget.Token, $capture)
+            $pending = [OpenAiLocalTransportV7]::ReadNativeAsync($process, $payload, $outputLimit, $budget.Token, $capture)
             $result = Read-LocalApiResult $pending $budget.Token
         } catch {
             $kind = Get-LocalApiFailureKind $_.Exception
@@ -1217,7 +1217,7 @@ $resource = switch ($Operation) {
     'RetrieveResponse' { "responses/$ResponseId" }
 }
 
-$response = [OpenAiLocalTransportV6+HttpResult]::new()
+$response = [OpenAiLocalTransportV7+HttpResult]::new()
 $response.ClientRequestId = $effectiveClientRequestId
 $details = [ordered]@{ operation = $Operation; transport = 'Http'; clientRequestId = $effectiveClientRequestId }
 $pending = $null
@@ -1225,7 +1225,7 @@ try {
     Start-LocalApiCheckpoint
     $budget = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds))
     try {
-        $pending = [OpenAiLocalTransportV6]::RequestAsync("$apiBaseUrl/$resource", $key, $payload, $outputLimit, $budget.Token, $response)
+        $pending = [OpenAiLocalTransportV7]::RequestAsync("$apiBaseUrl/$resource", $key, $payload, $outputLimit, $budget.Token, $response)
         Remove-Variable key
         $null = Read-LocalApiResult $pending $budget.Token
     } catch {
@@ -1266,10 +1266,11 @@ try {
         if ($details.outcomeUnconfirmed) { $message += ' Reconcile the outcome before repeating the request.' }
         Stop-LocalApiCall $message $details
     }
-    if ($status -eq 206 -or ($status -ne 200 -and (
+    if ($response.HasContentRange -or $status -in 202,206 -or ($status -ne 200 -and (
         $Operation -in 'Models','RetrieveResponse','InputTokens' -or
         ($Operation -eq 'Batch' -and $BatchAction -in 'List','Get','File')))) {
         $details.kind = 'unexpected_http_representation'
+        $details.outcomeUnconfirmed = $uncertainOnFailure
         Stop-LocalApiCall "Expected a complete HTTP 200 representation for this read. Received HTTP $status." $details
     }
     Write-LocalApiResult $response.Output $details $response.ContentType -Capture $response.BodyCapture

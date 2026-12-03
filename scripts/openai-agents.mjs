@@ -582,7 +582,14 @@ async function discardReservation(entry) {
 }
 
 async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings) {
-    const reserved = [];
+    const reserved = [], leases = [];
+    async function release() {
+        for (const lease of leases) {
+            if (!await discardStagedArtifact(lease.file, lease.identity, lease.target)) {
+                warnings.push({ resource: 'local-output', phase: 'reservation-cleanup', reservationName: path.basename(lease.file) });
+            }
+        }
+    }
     try {
         for (const requested of [checkpointPath, eventFile]) {
             requireOrdinaryWindowsPath(requested);
@@ -598,6 +605,15 @@ async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warni
             if (destinations.has(admitted.destination)) throw outputConflict();
             destinations.add(admitted.destination);
             targets.set(target, admitted);
+            const name = path.basename(admitted.destination);
+            const key = process.platform === 'linux' ? name : name.normalize('NFC').toLowerCase();
+            const file = path.join(admitted.parent, '.legatus-reservation-' + createHash('sha256').update(key).digest('hex'));
+            const handle = await openStagedArtifact(file, 'wx', admitted).catch(error => {
+                if (error.code === 'EEXIST') throw Object.assign(Error('Output is reserved by another or interrupted invocation. Check the original operation and reservation before trying again.'), { code: 'output_paths_conflict' });
+                throw error;
+            });
+            try { leases.push({ file, identity: await handle.stat({ bigint: true }), target: admitted }); }
+            finally { await handle.close(); }
             try {
                 await lstat(target);
                 throw outputConflict();
@@ -622,8 +638,9 @@ async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warni
                 throw error;
             }
         }
-        return [reserved[0]?.file, reserved[1]?.file, targets];
+        return [reserved[0]?.file, reserved[1]?.file, targets, release];
     } catch (error) {
+        await release();
         for (const entry of reserved.filter(entry => entry && !entry.removed)) {
             try { await discardReservation(entry); }
             catch (cleanup) {
@@ -701,9 +718,18 @@ async function saveImage(result, format, destination, signal, SaxesParser, targe
         format, validation: format === 'svg' ? 'well-formed-svg-xml' : 'raster-container-structure', ...details };
 }
 
-function assertCompleteRead(response) {
-    if (response.status !== 200 || response.headers.has('content-range'))
-        throw Object.assign(Error('Expected a complete HTTP 200 representation for this read.'), {code:'unexpected_http_representation'});
+function assertRepresentation(response, statuses = [200]) {
+    if (!statuses.includes(response.status) || response.headers.has('content-range'))
+        throw Object.assign(Error('Expected a complete HTTP representation with status ' + statuses.join(' or ') + '.'),
+            {code:'unexpected_http_representation'});
+}
+
+function recordResponseStorage(receipt, response) {
+    if (typeof receipt.storeRequested !== 'boolean') return;
+    if (typeof response.store === 'boolean') receipt.storeObserved = response.store;
+    receipt.storeVerification = typeof response.store !== 'boolean' ? 'not-reported'
+      : receipt.storeRequested === response.store ? 'matching' : 'conflicting';
+    if (receipt.storeVerification === 'conflicting') process.exitCode = 1;
 }
 
 async function readJsonResponse(response, allowEmpty = false) {
@@ -751,8 +777,9 @@ async function readBatchWithBackoff(client,id,options,record,observeDispatch,obs
             if (billing || options.signal.aborted || attempt>=2 || !(throttle || [408,425,500,502,503,504].includes(httpStatus))) throw error;
             const after=headers['retry-after'];
             const millis=headers['retry-after-ms'];
-            const suggested=millis && /^\d+$/.test(millis) ? Number(millis) :
-                after && /^\d+$/.test(after) ? Number(after)*1000 : Date.parse(after)-Date.now();
+            const standard=after && /^\d+$/.test(after) ? Number(after)*1000 : Date.parse(after)-Date.now();
+            const extension=millis && /^\d+$/.test(millis) ? Number(millis) : NaN;
+            const suggested=Math.max(0, ...[standard, extension].filter(value => !Number.isNaN(value)));
             if (suggested===Infinity) throw error;
             const minimum=Number.isFinite(suggested) ? Math.max(0,suggested) : 0;
             if (minimum>=2_147_480_000) throw error;
@@ -787,7 +814,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
             if (headerScope === 'failure-observation') receipt.batchReadError = { apiCode, apiType };
             return receipt.headerObservedAt;
         });
-        assertCompleteRead(response);
+        assertRepresentation(response);
         batch = await readJsonResponse(response);
         if (batch?.id !== id || batch.object !== 'batch' || !safeToken(batch.status)) {
             throw Error('Expected the requested Batch object and its status.');
@@ -805,6 +832,10 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
     }
     const files = [];
     if (!batchTerminal.has(batch.status)) return { batch, files, artifactsCollected: outputDirectory ? false : null, outcome: 'unconfirmed' };
+    if (batch.output_file_id != null && batch.output_file_id === batch.error_file_id) {
+        return { batch, files, artifactsCollected: outputDirectory ? false : null, outcome: 'review-required',
+            artifactVerification: { state: 'conflicting-file-identities' } };
+    }
     for (const file of destinations) {
         const suppliedId = batch[file.name + '_file_id'];
         if (!file.path || suppliedId == null) continue;
@@ -863,13 +894,15 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
     const verified = ['counts-verified', 'input-ids-verified'].includes(artifactVerification.state);
     const clean = batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
         counts.completed === counts.total && counts.failed === 0 &&
-        (!outputDirectory || verified);
+        (!outputDirectory || verified && !artifactVerification.observed?.nonfinalResponses);
     const artifactsCollected = outputDirectory ? files.length > 0 && !files.some(file => file.error) && verified : null;
     const recovery = batch.status === 'expired' && outputDirectory ? {
         action: 'batch.plan',
         guidance: 'Compare the downloaded originals against the input and recover only explicitly expired requests.'
     } : undefined;
-    return { batch, files, artifactsCollected, artifactVerification, recovery, outcome: clean ? 'completed' : 'review-required' };
+    return { batch, files, artifactsCollected, artifactVerification,
+        responseCompletion: artifactVerification.observed?.nonfinalResponses ? 'review-required' : 'not-assessed',
+        recovery, outcome: clean ? 'completed' : 'review-required' };
 }
 
 function safeState(data) {
@@ -1964,7 +1997,7 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         receipt.headers = headersOf(response.headers);
         try { await record('http_received'); }
         catch (error) { warnings.push({ resource: 'checkpoint', phase: 'http_received', ...errorDetails(error) }); }
-        if (response.status !== (triggers ? 202 : 200)) {
+        if (response.status !== (triggers ? 202 : 200) || response.headers.has('content-range')) {
             let data;
             try { data = await readJsonResponse(response); } catch {}
             throw Object.assign(Error('Workspace Agents returned an unexpected HTTP status.'), {
@@ -2217,11 +2250,14 @@ async function runApiInvocation(client, invocation, emit) {
     let inputHandle;
     let eventOutput;
     let eventOutputFailed = false;
+    let releaseOutputs;
     let observedEventPrefix = 0;
     let stage = 'prepare';
     let finalResult;
     const warnings = [];
     let eventsSinceSync = 0;
+    const eventHash = createHash('sha256');
+    let eventBytes = 0;
     async function record(phase, fields = {}) {
         if (!checkpoint) return;
         await checkpoint.writeFile(JSON.stringify({ ...receipt, ...fields, phase, at: new Date().toISOString() }) + '\n');
@@ -2242,7 +2278,12 @@ async function runApiInvocation(client, invocation, emit) {
         }
         if (eventOutputFailed) return false;
         try {
-            await eventOutput.writeFile(JSON.stringify(eventRecord) + '\n');
+            const line = Buffer.from(JSON.stringify(eventRecord) + '\n');
+            await eventOutput.writeFile(line);
+            if (transcript) {
+                eventHash.update(line);
+                eventBytes += line.length;
+            }
             observedEventPrefix++;
             if (terminal) await eventOutput.sync();
             return !withheld;
@@ -2258,6 +2299,10 @@ async function runApiInvocation(client, invocation, emit) {
         try {
             await eventOutput.sync();
             transcript.synced();
+            if (checkpointPath && path.dirname(path.resolve(checkpointPath)) === path.dirname(path.resolve(eventFile))) {
+                receipt.eventJournal = { basename: path.basename(eventFile), prefixBytes: eventBytes,
+                    sha256: eventHash.copy().digest('hex') };
+            }
             eventsSinceSync = 0;
         } catch (error) {
             eventOutputFailed = true;
@@ -2319,7 +2364,7 @@ async function runApiInvocation(client, invocation, emit) {
         }
         if (invocation.markupFile) receipt.markup = await addImageMarkup(client, invocation.markupFile, params, signal);
         let targets;
-        [checkpoint, eventOutput, targets] = await preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings);
+        [checkpoint, eventOutput, targets, releaseOutputs] = await preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings);
         if (operation.kind === 'transfer') {
             const data = await transferUpload(client, inputHandle, inputFile, params, options, async (name, makeRequest) => {
                 stage = name;
@@ -2331,6 +2376,7 @@ async function runApiInvocation(client, invocation, emit) {
                 receipt.httpStatus = response.status;
                 receipt.headers = headersOf(response.headers);
                 await recordResult('http_received');
+                assertRepresentation(response, name === 'upload_create' ? [200, 201] : [200]);
                 return readJsonResponse(response);
             }, receipt, (phase, extra) => phase === 'upload_completed' ? recordResult(phase, extra) : record(phase, extra));
             finalResult = { receipt, data };
@@ -2376,9 +2422,12 @@ async function runApiInvocation(client, invocation, emit) {
             httpStatus: response.status, headers: headersOf(response.headers),
             headerObservedAt: new Date().toISOString(), headerScope: 'response-observation',
         });
-        if (daybreak && response.ok) daybreak.acceptanceState = 'accepted';
         await recordResult('http_received');
-        if (operation.kind === read || streaming && operation.kind === watch) assertCompleteRead(response);
+        const successStatuses = operation.emptyStatus === 202 ? [202]
+            : operation.kind === read || streaming || [download, render].includes(operation.kind) ? [200]
+            : operation.emptyStatus ? [200, operation.emptyStatus] : [200, 201];
+        assertRepresentation(response, successStatuses);
+        if (daybreak && response.ok) daybreak.acceptanceState = 'accepted';
         if ([download, render].includes(operation.kind)) {
             stage = 'download';
             const speech = action === 'audio.speech.create' ? speechOutput(response, params) : undefined;
@@ -2422,7 +2471,10 @@ async function runApiInvocation(client, invocation, emit) {
             }
             if (receipt.resourceStatusClassification === 'unknown') process.exitCode = 1;
             recordActionEffect(action, result, receipt);
-            if (result?.object === 'response') recordResponseOutput(receipt, result);
+            if (result?.object === 'response') {
+                recordResponseOutput(receipt, result);
+                recordResponseStorage(receipt, result);
+            }
             if (['sessions.create', 'sessions.retrieve'].includes(action) || responseStream) {
                 observeDaybreak(receipt, result, 'api-resource');
                 if (receipt.daybreak && action.startsWith('sessions.')) {
@@ -2441,6 +2493,7 @@ async function runApiInvocation(client, invocation, emit) {
                     receipt.fileId = checkUploadedFile(result, receipt, uploadEvidence.sourceBytes,
                         { filename: path.basename(inputFile), purpose: params.purpose });
                     Object.assign(receipt, safeState(result));
+                    if (receipt.resourceStatusClassification === 'unknown') process.exitCode = 1;
                 }
             }
             if (result?.object === 'response' || action === 'responses.compact') {
@@ -2579,6 +2632,7 @@ async function runApiInvocation(client, invocation, emit) {
                 if (state.resourceStatus) receipt.resourceStatus = state.resourceStatus;
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
                     recordResponseOutput(receipt, event.response);
+                    recordResponseStorage(receipt, event.response);
                     recordResponseUsage(receipt, event.response);
                     recordCacheDiagnostics(receipt, event.response, params.prompt_cache_options?.comparison_response_id);
                     observeDaybreak(receipt, event.response, 'response-terminal-event');
@@ -2693,8 +2747,11 @@ async function runApiInvocation(client, invocation, emit) {
         if (receipt.responseOutputVerification?.state === 'unverified') receipt.observedResponseOutcome = outcome;
         const usageUnverified = receipt.responseUsageVerification?.state === 'unverified';
         if (usageUnverified) receipt.observedResponseOutcome = outcome;
-        finalResult = { kind: 'result', receipt, end, outcome: receipt.responseOutputVerification?.state === 'unverified'
-            ? 'response-output-unverified' : usageUnverified ? 'response-usage-unverified' : outcome ?? 'unconfirmed',
+        const storeConflict = receipt.storeVerification === 'conflicting';
+        if (storeConflict) receipt.observedResponseOutcome = outcome;
+        finalResult = { kind: 'result', receipt, end, outcome: storeConflict ? 'response-storage-unverified'
+            : receipt.responseOutputVerification?.state === 'unverified' ? 'response-output-unverified'
+                : usageUnverified ? 'response-usage-unverified' : outcome ?? 'unconfirmed',
             lastTerminalTurn, eventFile: eventFile || undefined,
             ...(eventOutput ? { observedEventsSaved: !eventOutputFailed } : {}) };
         if (eventOutputFailed || receipt.responseOutputVerification?.state === 'unverified' ||
@@ -2755,6 +2812,7 @@ async function runApiInvocation(client, invocation, emit) {
                 ? { [responseStream ? 'responseOutcome' : 'turnOutcome']: 'unconfirmed' } : {}), ...details };
         const localCode = safeToken(error.code);
         if (localCode === 'daybreak_correlation_mismatch' || localCode === 'invalid_stream_utf8' ||
+            localCode === 'unexpected_http_representation' ||
             localCode?.startsWith('ARTIFACT_')) failure.localCode = localCode;
         else if (stage === 'prepare' || (stage === 'stream' && error.message === 'Event session identity changed.')) {
             failure.localCode = localCode ?? 'local_check_failed';
@@ -2770,6 +2828,7 @@ async function runApiInvocation(client, invocation, emit) {
         await closeLocalResources(warnings, [
             ['upload', () => upload?.destroy()], ['input', () => inputHandle?.close()],
             ['events', () => eventOutput?.close()], ['checkpoint', () => checkpoint?.close()],
+            ['output-reservation', () => releaseOutputs?.()],
         ]);
         if (finalResult?.kind === 'result' && eventOutput && warnings.some(warning => warning.resource === 'events')) {
             finalResult.observedEventsSaved = false;
