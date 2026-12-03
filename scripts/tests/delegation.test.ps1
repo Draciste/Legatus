@@ -33,9 +33,14 @@ if ($Action -eq 'responses.create') {
     if ($mode -eq 'publish-blocked') {
         [void][IO.Directory]::CreateDirectory((Join-Path (Split-Path -Parent $CheckpointPath) 'result.json'))
     }
-    if ($mode -in 'rejected','billing-http','unknown') {
-        $status = if ($mode -eq 'rejected') {400} elseif ($mode -eq 'billing-http') {429}
-        $code = if ($mode -eq 'rejected') {'invalid_request_error'} elseif ($mode -eq 'billing-http') {'credit_balance_exhausted'}
+    if ($mode -in 'rejected','billing-http','billing-key','billing-project','unknown') {
+        $status = if ($mode -eq 'rejected') {400} elseif ($mode -like 'billing-*') {429}
+        $code = switch ($mode) {
+            'rejected' { 'invalid_request_error' }
+            'billing-http' { 'credit_balance_exhausted' }
+            'billing-key' { 'api_key_spend_limit_exceeded' }
+            'billing-project' { 'project_spend_limit_exceeded' }
+        }
         $failure = @{
             action=$Action; phase='error'; clientRequestId=$ClientRequestId; httpStatus=$status
             dispatch='attempted'; apiCode=$code; outcomeUnconfirmed=($mode -eq 'unknown')
@@ -160,12 +165,17 @@ $payload
         Assert-Equals $locked.state 'busy' 'An actual file-share lock enforces one caller'
     } finally { $poolLock.Dispose() }
 
-    foreach ($mode in 'billing-http','billing-terminal') {
+    foreach ($mode in 'billing-http','billing-terminal','billing-key','billing-project') {
         $quotaDirectory = Join-Path $root $mode
         Set-Content -LiteralPath $fixtureState -Value $mode
         $quota = & $delegate Submit -Directory $quotaDirectory -Request $request -WarningAction SilentlyContinue
         $held = & $delegate Submit -Directory $quotaDirectory -Request $request
-        Assert-Equals $quota.providerError 'credit_balance_exhausted' 'Original billing code is retained'
+        $scope = switch ($mode) {
+            'billing-key' { 'api-key' }
+            'billing-project' { 'project' }
+            default { 'organization' }
+        }
+        Assert-Equals $quota.billing.scope $scope 'The correct billing scope is retained'
         Assert-Equals $held.state 'review_billing' 'Billing requires review in both phases'
         Set-Content -LiteralPath $fixtureState -Value 'complete'
         $admitted = & $delegate Submit -Directory $quotaDirectory -Request $request -BillingReviewed -ExpectedAttempt $quota.attempt

@@ -22,13 +22,12 @@ cost; a long cache write is only useful when repeated use pays for it.
 
 ```powershell
 $request = @{ model = $model; input = $caseText; instructions = $turnGuidance }
-& $api responses.inputtokens -Request $request -StableInstructionsPath $auditGuidance
+& $api responses.inputtokens -Request $request -CountFromResponse -StableInstructionsPath $auditGuidance
 & $api responses.create -Request $request -StableInstructionsPath $auditGuidance
 ```
 
 The launcher prepends one developer message using the selected UTF-8 text file
-and preserves top-level instructions for both paths. Include only the fields
-supported by each endpoint when using additional request parameters. Pass either plain string input or an
+and preserves top-level instructions for both paths. Pass either plain string input or an
 ordered item array. Own the prefix only once. Existing developer messages
 are left intact. Use this option on a fresh or full-input request. On a
 stored continuation, rely on the already-established prefix or supply the
@@ -36,6 +35,46 @@ full context deliberately. Verify support for the model in use rather than extra
 GPT-6.2 placement to older models.
 [GPT-6.2 migration](https://developers.openai.com/api/docs/guides/latest-model#migration-quickstart) ·
 [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+## Request-level input token counts
+
+When context or cost matters, count the same standard Responses request body
+and prefix snapshot you plan to submit. Counting is a separate API request.
+
+```powershell
+& $api responses.inputtokens -RequestPath $responsesRequestPath -CountFromResponse
+```
+
+Pass the same `-StableInstructionsPath` as on creation when adding the prefix
+at launch. The count keeps input items, model, instructions, stored context
+references, tool configuration, and the text schema. The helper omits known
+generation, dispatch, and response-only controls, including `max_output_tokens`,
+`store`, and `stream`. `receipt.inputCountRequest` lists the top-level
+`forwardedFields`, `omittedFields`, and `unclassifiedFields`. Unclassified
+fields reach the API unchanged. If a provider rejects one, check the operation's
+schema and decide whether a count with narrower scope is useful. Treat wrapped
+tools, templates and new provider features according to the actual count
+endpoint result. Budget output separately and use completed usage for the
+observed token totals.
+
+When you already have count-compatible JSON, the buffered route uses HTTP by
+default. For a diagnostic fallback, explicitly allow CLI-managed retries:
+
+```powershell
+$helper = Join-Path $scripts 'openai-api.ps1'
+$countJson = Get-Content -LiteralPath $countRequestPath -Raw -Encoding utf8
+& $helper -Operation InputTokens -Json $countJson -IncludeReceipt
+& $helper -Operation InputTokens -Json $countJson -Transport Cli -AllowCliManagedRetries -IncludeReceipt
+```
+
+The fallback probes the installed CLI's help for `--request-file`, sends the
+whole JSON document through `--request-file -` and validates the returned count.
+It records `requestInput` and `retryPolicy` in the receipt. For an independent
+native comparison use `openai responses input-tokens count --request-file request.json`.
+An implicit pipe can finish probing stdin before input arrives. A local
+tokenizer measures plain text with its chosen encoding. Use the API count
+when you need the model request's additional framing.
+[OpenAI Input Tokens API](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count)
 
 ## Responses containers and Agent artifacts
 
@@ -209,7 +248,9 @@ whether the run is pending or terminal. `completed` with an embedded error
 is an unverified observation. Local job inventory and MCP retain the run ID,
 observed status and available error code for follow-up.
 Checkpoint setup failure reports that dispatch was unattempted. A conflict
-or early-retry response can leave the dispatch outcome uncertain. If an
+or early-retry response can leave the dispatch outcome uncertain. A structured
+`409 insufficient_workspace_credits` identifies a workspace billing rejection.
+Check that workspace's spend controls and credit balance. If an
 accepted response identifies a run but its conversation link is unusable or
 unrecognized, `conversationLinkVerification` describes the issue and the run
 ID remains available for a status lookup. A recognized link describes the

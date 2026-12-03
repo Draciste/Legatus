@@ -95,13 +95,15 @@ function Remember-Retired {
 }
 
 function Get-QuotaReviewState($AttemptRecord) {
-    $category = $AttemptRecord['quotaCategory']
+    $billing = Get-OpenAiBillingFailure $AttemptRecord.providerError $AttemptRecord['providerErrorType']
+    $category = if ($billing) { 'billing' } else { $AttemptRecord['quotaCategory'] }
     if (!$category) {
         $category = Get-OpenAiQuotaCategory $AttemptRecord.providerError $null $(if ($AttemptRecord['capacityReview']) {429})
     }
     switch ($category) {
         'billing' { 'review_billing' }
         'capacity' { 'review_shared_capacity' }
+        'traffic_ramp' { 'review_shared_capacity' }
         'unclassified_429' { 'review_rate_limit' }
     }
 }
@@ -149,7 +151,7 @@ function Set-QuotaObservation($Code, $Type, $HttpStatus, $Headers, [string]$Acti
     $current['providerErrorType'] = $Type
     $current['providerHttpStatus'] = $HttpStatus
     $current['quotaCategory'] = Get-OpenAiQuotaCategory $Code $Type $HttpStatus
-    $current.capacityReview = $current['quotaCategory'] -in 'capacity','unclassified_429'
+    $current.capacityReview = $current['quotaCategory'] -in 'capacity','unclassified_429','traffic_ramp'
     if (!$FromDisk -or $Headers -or $OriginalTime) { $current.rateHeaders = $Headers }
     if (!$FromDisk -or $OriginalTime) {
         $current.observedAt = $OriginalTime
@@ -307,6 +309,7 @@ function Show-Current([string]$State, $Submitted = $false) {
         responseStatus = $current.responseStatus; providerError = $current.providerError
         providerHttpStatus = $current['providerHttpStatus']; providerErrorType = $current['providerErrorType']
         quotaCategory = $current['quotaCategory']; quotaReview = $current['quotaReview']
+        billing = Get-OpenAiBillingFailure $current.providerError $current['providerErrorType']
         safetyOutcome = $current['safetyOutcome']; storageVerification = $current['storageVerification']
         rateHeaders = $current.rateHeaders; observedAt = $current.observedAt; receiptPath = $checkpoint
         headerAction = $current['headerAction']; headerMethod = $current['headerMethod']; headerScope = $current['headerScope']

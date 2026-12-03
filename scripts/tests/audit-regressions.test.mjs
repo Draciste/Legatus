@@ -219,4 +219,9 @@ test('Catalog and discovery describe streaming, billing, models and token counti
         ['spočítat počet tokenů', 'responses.inputtokens']]) {
         assert.equal(discover(query).matches[0].action, action);
     }
+    const count = discover('responses.inputtokens').matches[0];
+    assert.equal(count.countFromResponse.receipt, 'receipt.inputCountRequest');
+    assert.ok(count.localOptions.includes('countFromResponse'));
+    assert.ok(count.countFromResponse.omittedFields.includes('max_output_tokens'));
+    assert.ok(!count.countFromResponse.omittedFields.includes('text'));
 });

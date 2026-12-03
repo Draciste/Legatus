@@ -18,6 +18,15 @@ unverified billing details unknown.
 
 ## On-demand information and diagnostics
 
+Use [the funding guide](funding.md) to compare account-scoped balances and
+current offers. For a billing rejection retain the provider code. A hard
+monthly limit can apply at organization, project or API-key scope. A rate
+limit, an OpenAI-assigned usage limit, a low balance and a hard spend cap each
+have different recovery paths. Provider overload does not establish the
+outcome of a write. Reconcile the original job before replay where needed.
+[Spend limits](https://developers.openai.com/api/docs/guides/spend-limits) ·
+[API errors](https://developers.openai.com/api/docs/guides/error-codes)
+
 Inspect whichever relevant information the connected app currently exposes
 when it helps with API work or troubleshooting. Use the panel and available
 read-only tools, and discover additional views or fields when a task benefits
@@ -108,6 +117,17 @@ Platform panel or signed-in
 billing views for remaining credits, individual grants and expiration.
 [Admin APIs](https://developers.openai.com/api/docs/guides/admin-apis) ·
 [Usage and costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage)
+
+## Health alerts
+
+For Health alerts, read the eligible rule and notification in Platform.
+With a separately authorized Admin key, `admin.health.alerts.retrieve -Id
+$notificationId` reads an organization-owned notification and
+`admin.projects.health.alerts.retrieve -Id $notificationId -Request @{project_id=$projectId}`
+reads a project-owned notification. Supply the alert notification ID and
+rule owner rather than the webhook event ID or the impacted traffic's project.
+The response contains the original measurement and an identity receipt.
+[Health alerts](https://developers.openai.com/api/docs/guides/health-alerts)
 
 ## Choosing a model for live API tests
 

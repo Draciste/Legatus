@@ -129,9 +129,16 @@ and program before sending authorized work.
 
 For a single analysis without a managed session, the SDK path
 `responses.create` accepts the same explicit field on a standalone request.
-Through Legatus, select an explicit program on `sessions.create`. The current
-Legatus adapter rejects program changes on `sessions.update`. Provider
-tracing and managed session retention apply.
+Use the session-level field on `sessions.create` or `sessions.update`. On
+update it applies to subsequent turns. Omit the field to retain the current
+selection. Send `null` to restore the model default and inspect the returned
+configuration. If the provider omits that observation, the reset remains
+unconfirmed as a configuration result. Existing turns can keep their prior
+model, effort and service tier. Updating tools replaces their full list.
+The provider's request matrix governs model compatibility. For example,
+GPT‑6.2 Astra/Sol require an approved Red project while the request field
+uses `daybreak_blue` for the documented configuration. Provider tracing
+and managed session retention apply.
 [Agents configuration](https://developers.openai.com/api/docs/guides/agents-api/configuration#use-daybreak-in-a-session) ·
 [Tracing](https://developers.openai.com/api/docs/guides/agents-api/tracing)
 

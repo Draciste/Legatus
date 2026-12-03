@@ -341,6 +341,9 @@ function Add-LocalApiErrorFields {
     $quotaCategory = Get-OpenAiQuotaCategory $Details['errorCode'] $Details['errorType'] $Details['status']
     if ($quotaCategory -eq 'billing') {
         $Details.kind = 'quota'
+        $Details.billing = Get-OpenAiBillingFailure $Details['errorCode'] $Details['errorType']
+    } elseif ($quotaCategory -cin 'traffic_ramp','provider_overloaded') {
+        $Details.kind = $quotaCategory
     } elseif ($quotaCategory) {
         $Details.kind = 'rate_limit'
     } elseif ($Details['status'] -eq 401 -or $Details['errorCode'] -ceq 'invalid_api_key') {
@@ -820,11 +823,15 @@ if ($PSBoundParameters.ContainsKey('Transport')) {
 } elseif ($Operation -in 'Batch', 'Security', 'SecurityLogin') {
     $Transport = 'Cli'
 }
-if ($AllowCliManagedRetries -and ($Operation -ne 'Responses' -or $Transport -ne 'Cli')) {
-    Stop-LocalApiSetup '-AllowCliManagedRetries applies only to Responses with -Transport Cli.'
+if ($AllowCliManagedRetries -and ($Operation -notin 'Responses', 'InputTokens' -or $Transport -ne 'Cli')) {
+    Stop-LocalApiSetup '-AllowCliManagedRetries applies only to Responses or InputTokens with -Transport Cli.'
 }
 if ($Operation -eq 'Responses' -and $Transport -eq 'Cli' -and !$AllowCliManagedRetries) {
     Stop-LocalApiSetup 'The native CLI can repeat a Responses POST after a transport failure. Use -Transport Http for a single attempt, or explicitly select -AllowCliManagedRetries if duplicate work is acceptable.'
+}
+$nativeInputCount = $Operation -eq 'InputTokens' -and $Transport -eq 'Cli'
+if ($nativeInputCount -and !$AllowCliManagedRetries) {
+    Stop-LocalApiSetup 'The native CLI may retry an input count. Use Http for a single attempt or explicitly select -AllowCliManagedRetries.'
 }
 if ($Operation -ne 'Batch' -and ($PSBoundParameters.ContainsKey('BatchAction') -or
     $PSBoundParameters.ContainsKey('BatchTarget') -or $PSBoundParameters.ContainsKey('BatchAfter'))) {
@@ -873,14 +880,12 @@ if (!$IsWindows) {
     }
 }
 
-if ($Operation -eq 'InputTokens' -and $Transport -eq 'Cli') {
-    Stop-LocalApiSetup 'Native input-tokens count may omit delayed piped input. Use the default Http route or SDK responses.inputtokens.'
-}
 $apiBaseUrl = 'https://api.openai.com/v1'
 $cli = $null
 $usesCredential = $Operation -ne 'Security'
 $needsWindowsCredential = $IsWindows -and $usesCredential
-$usesOpenAiCli = $Operation -eq 'Batch' -or ($Transport -eq 'Cli' -and $Operation -in 'Models', 'Responses', 'RetrieveResponse')
+$usesOpenAiCli = $Operation -eq 'Batch' -or $nativeInputCount -or
+    ($Transport -eq 'Cli' -and $Operation -in 'Models', 'Responses', 'RetrieveResponse')
 $securityCommand = if ($Operation -eq 'Security') { $SecurityArgs[0] }
 $attemptId = [Guid]::NewGuid().ToString('N')
 $effectiveClientRequestId = if ($Operation -in 'Models', 'Responses', 'RetrieveResponse', 'InputTokens', 'Batch') {
@@ -976,6 +981,7 @@ if ($Operation -eq 'Batch') {
         'Models' { @('models', 'list') }
         'Responses' { @('responses', 'create', '--request-file', '-') }
         'RetrieveResponse' { @('responses', 'retrieve', '--response-id', $ResponseId) }
+        'InputTokens' { @('responses', 'input-tokens', 'count', '--request-file', '-') }
     }
 }
 if ($usesOpenAiCli) {
@@ -1002,6 +1008,13 @@ if (($needsWindowsCredential -and -not ('OpenAiWindowsCredentialV2' -as [type]))
         Stop-LocalApiSetup 'The local API runtime could not be loaded. Check PowerShell and the installed helper files.' 'dependency'
     } finally {
         [Threading.Monitor]::Exit($loadLock)
+    }
+}
+
+if ($nativeInputCount) {
+    $capability = Invoke-LocalApiReadinessProbe $cli @('help', '--all', 'responses', 'input-tokens', 'count') '(?m)^[ \t]*--request-file(?:=|[ \t]|\r?$)'
+    if ($capability.status -ne 'passed') {
+        Stop-LocalApiSetup "The native CLI input count could not verify --request-file support ($($capability.status)). Use Http or SDK counting." 'dependency'
     }
 }
 
@@ -1082,7 +1095,8 @@ if ($cli) {
     $details = [ordered]@{ operation = $Operation; transport = $Transport }
     if ($Operation -eq 'Batch' -and $BatchAction -eq 'Submit') { $details.batchCreateState = 'unknown' }
     if ($usesOpenAiCli) { $details.clientRequestId = $effectiveClientRequestId }
-    if ($Operation -eq 'Responses') { $details.retryPolicy = 'cli_managed' }
+    if ($Operation -eq 'Responses' -or $nativeInputCount) { $details.retryPolicy = 'cli_managed' }
+    if ($nativeInputCount) { $details.requestInput = 'explicit_request_file_stdin' }
     try {
         if ($Operation -eq 'Batch' -and $BatchAction -eq 'Submit') {
             $limit = if ($PSBoundParameters.ContainsKey('MaxInputMiB')) { $MaxInputMiB * 1MB } else { [long]::MaxValue }

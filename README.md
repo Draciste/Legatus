@@ -68,10 +68,13 @@ service tier, and shared queued input-token limit before submission. Save the
 returned ID to retrieve the result after an interruption.
 See the [deferred work guide](references/deferred-work.md).
 
-**Plan cost and capacity.** Count input tokens for a supported request,
-estimate cost and rate-limit headroom before submission, and inspect prompt-cache
+**Plan cost and capacity.** Count input tokens from a prepared Responses
+request and inspect which fields the count included. Use that result to
+estimate cost and rate-limit headroom before submission. Inspect prompt-cache
 diagnostics on demand. A connected OpenAI Platform app can also show account
 details such as remaining credits and recorded usage. Estimates are advisory.
+[Funding routes and promotions](references/funding.md) ·
+[Input token counts](references/extended-workflows.md#request-level-input-token-counts) ·
 [Forecasts and usage](references/workbench.md#advisory-forecast-and-observed-usage) ·
 [Platform billing](references/platform-billing.md)
 
@@ -266,8 +269,11 @@ for updates, offline installation and separate state roots, and
   runs defensive repository reviews from a local checkout and returns
   findings and coverage for inspection. Legatus can call it through its
   native or Windows WSL route.
-- [OpenAI Plugin Eval](SKILL.md#optional-integrations) evaluates Codex skills and
-  plugins, including whether Codex discovers and uses the intended workflows.
+- [OpenAI Plugin Eval](SKILL.md#optional-integrations) is an optional static
+  review tool for local Codex skills and plugins. Treat its scores as estimates.
+- [OpenAI Daybreak Defense Factory](references/funding.md#daybreak-defense-factory)
+  provides optional on-demand scan status, findings and allowance checks in a
+  connected Codex host. Its allowance belongs to the scan service.
 - [OpenAI tiktoken](SKILL.md#token-counts) counts tokens in local text offline
   when the matching encoding is cached. Legatus uses the API input-count
   operation to count complete request framing.

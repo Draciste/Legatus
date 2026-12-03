@@ -22,7 +22,7 @@ import { hasInvalidCompactionInput, responseOutputIssue, trackResponseStream } f
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
-import { classifyOpenAiFailure, describeDaybreak, observeDaybreak, prepareDaybreak, responseSafetyOutcome,
+import { billingFailure, classifyOpenAiFailure, describeDaybreak, observeDaybreak, prepareDaybreak, responseSafetyOutcome,
     verifyDaybreakSession } from './openai-daybreak.mjs';
 
 const endpoint = 'https://api.openai.com/v1';
@@ -88,7 +88,9 @@ expose('responses.inputitems', { list: [read, true, true] }, 'responses.inputIte
 expose('responses.multiagent', { create: crud.create, retrieve: [read, true, true] }, 'beta.responses');
 const responseCreates = new Set(['responses.create', 'responses.multiagent.create']);
 const responseRetrieves = new Set(['responses.retrieve', 'responses.multiagent.retrieve']);
-const adminActions = new Set(['admin.usage.completions', 'admin.usage.costs']);
+const adminUsageActions = new Set(['admin.usage.completions', 'admin.usage.costs']);
+const adminAlertActions = new Set(['admin.health.alerts.retrieve', 'admin.projects.health.alerts.retrieve']);
+const adminActions = new Set([...adminUsageActions, ...adminAlertActions]);
 const providerWorkActions = new Set([
     'responses.compact', 'decisions.create', 'embeddings.create', 'moderations.create', 'provenance.create',
     'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
@@ -97,6 +99,8 @@ const providerWorkActions = new Set([
     'uploads.parts.create', 'uploads.complete', 'uploads.transfer', 'vectorstores.files.create',
 ]);
 expose('admin.usage', { completions: [read, false, true], costs: [read, false, true] }, 'admin.organization.usage');
+expose('admin.health.alerts', { retrieve: [read, true] }, 'admin.organization.health.alerts');
+expose('admin.projects.health.alerts', { retrieve: [read, true, true, ['project_id']] }, 'admin.organization.projects.health.alerts');
 expose('batches', { create: crud.create, list: crud.list, retrieve: crud.retrieve, cancel: [write, true] }, 'batches');
 operations.set('batches.wait', { ...operations.get('batches.retrieve'), kind: 'wait' });
 expose('conversations', { create: crud.create, retrieve: crud.retrieve, update: crud.update,
@@ -238,8 +242,6 @@ const longActions = new Set(['sessions.events.stream', 'sessions.create', ...res
     'batches.wait', 'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
     'uploads.transfer', 'live.audio']);
 const speechFormats = new Set(['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm']);
-const billingErrors = new Set(['insufficient_quota', 'credit_balance_exhausted', 'billing_hard_limit_reached',
-    'organization_spend_limit_exceeded', 'organization_usage_limit_exceeded']);
 const batchPending = new Set(['validating', 'in_progress', 'finalizing', 'cancelling']);
 const batchTerminal = new Set(['completed', 'failed', 'expired', 'cancelled']);
 const responseTerminal = new Set(['response.completed', 'response.failed', 'response.incomplete', 'error']);
@@ -265,6 +267,12 @@ const metadataKeys = ['x-request-id', 'retry-after', 'retry-after-ms', 'x-rateli
     'x-ratelimit-limit-project-tokens', 'x-ratelimit-remaining-project-tokens', 'x-ratelimit-reset-project-tokens',
     'openai-organization', 'openai-processing-ms'];
 
+const inputCountFields = new Set(['conversation', 'input', 'instructions', 'model', 'parallel_tool_calls',
+    'personality', 'previous_response_id', 'reasoning', 'text', 'tool_choice', 'tools', 'truncation']);
+const inputCountOmissions = new Set(['background', 'background_options', 'include', 'max_output_tokens',
+    'metadata', 'prompt_cache_key', 'prompt_cache_options', 'prompt_cache_retention', 'safety_identifier',
+    'service_tier', 'store', 'stream', 'stream_options', 'temperature', 'top_logprobs', 'top_p', 'user']);
+
 function plainObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -274,7 +282,7 @@ const invocationFields = {
     inputMediaType: 'string', stableInstructions: 'string', outputFile: 'string', outputDirectory: 'string', markupFile: 'string',
     eventFile: 'string', checkpointPath: 'string', projectHint: 'string', includeApiMessage: 'boolean',
     idempotencyKey: 'string', clientRequestId: 'string', stopOnTurn: 'boolean', turnId: 'string',
-    pollSeconds: 'number', timeoutSeconds: 'number', verifyInputIds: 'boolean',
+    pollSeconds: 'number', timeoutSeconds: 'number', verifyInputIds: 'boolean', countFromResponse: 'boolean',
 };
 
 const pilotOptions = ['checkpointPath', 'projectHint', 'timeoutSeconds'];
@@ -299,6 +307,10 @@ function normalizeInvocation(invocation) {
     }
     if (invocation.verifyInputIds && (invocation.action !== 'batches.wait' || !invocation.outputDirectory)) {
         throw Error('verifyInputIds requires batches.wait and an existing outputDirectory.');
+    }
+    if (invocation.countFromResponse !== undefined &&
+        (typeof invocation.countFromResponse !== 'boolean' || (invocation.countFromResponse && invocation.action !== 'responses.inputtokens'))) {
+        throw Error('countFromResponse is a boolean option for responses.inputtokens.');
     }
     const { action, request = {}, timeoutSeconds = action === 'responses.pilot' ? 120 : longActions.has(action) ? 600 : 60 } = invocation;
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400) {
@@ -328,7 +340,7 @@ function resolveOperation(client, { sdkPath, method }) {
 
 function parseInvocation(invocation) {
     const { action, id, request, inputFile, markupFile, outputFile, outputDirectory, eventFile, inputMediaType, stableInstructions,
-        pollSeconds, idempotencyKey, stopOnTurn, turnId } = invocation;
+        pollSeconds, idempotencyKey, stopOnTurn, turnId, countFromResponse } = invocation;
     const operation = operations.get(action);
     if (!operation) throw Error('Unknown action. Use catalog for the local operation list.');
     if (operation.id ? !identifier(id) : id != null && id !== '') throw Error('Invalid or missing -Id for ' + action);
@@ -346,6 +358,13 @@ function parseInvocation(invocation) {
         const hasFileId = Object.hasOwn(request, 'file_id');
         if ((hasFileId && !identifier(request.file_id)) || Boolean(inputFile) === hasFileId) {
             throw Error('Supply exactly one of -InputFile or a valid file_id for attaching to the container.');
+        }
+    } else if (action === 'images.edit') {
+        if (Object.hasOwn(request, 'image') ||
+            (inputFile ? Object.hasOwn(request, 'images') :
+                !Array.isArray(request.images) || request.images.length < 1 || request.images.length > 16 ||
+                    !request.images.every(validImageReference))) {
+            throw Error('Supply one local -InputFile or 1–16 image references with one file_id or HTTPS image_url each.');
         }
     } else if (Boolean(inputFile) !== inputActions.has(action)) {
         throw Error('Supply -InputFile exactly for the upload actions shown in catalog.');
@@ -365,7 +384,7 @@ function parseInvocation(invocation) {
     const responseStream = responseStreamActions.has(action);
     const streamCapable = streamCapableActions.has(action);
     const streaming = operation.kind === watch || (streamCapable && request.stream === true);
-    if (Object.hasOwn(request, 'stream') && (!streamCapable || typeof request.stream !== 'boolean')) {
+    if (Object.hasOwn(request, 'stream') && ((!streamCapable && !countFromResponse) || typeof request.stream !== 'boolean')) {
         throw Error('Use a boolean stream option only with a supported streaming action.');
     }
     if (eventFile && !streaming) throw Error('-EventFile requires a streaming action.');
@@ -399,6 +418,14 @@ function parseInvocation(invocation) {
         params.input = items[0]?.role === 'developer' && items[0].content === stableInstructions
             ? items : [{ role: 'developer', content: stableInstructions }, ...items];
     }
+    let inputCountRequest;
+    if (countFromResponse) {
+        const omittedFields = Object.keys(params).filter(field => inputCountOmissions.has(field)).sort();
+        for (const field of omittedFields) delete params[field];
+        const forwardedFields = Object.keys(params).sort();
+        inputCountRequest = { source: 'responses-create-request', forwardedFields, omittedFields,
+            unclassifiedFields: forwardedFields.filter(field => !inputCountFields.has(field)) };
+    }
     if (responseCreates.has(action) && params.background !== true && params.store == null) params.store = false;
     if (action.startsWith('responses.multiagent.')) {
         if (Object.hasOwn(params, 'betas') || Object.hasOwn(params, 'access_programs')) {
@@ -420,7 +447,11 @@ function parseInvocation(invocation) {
         (typeof cacheBaseline !== 'string' || !/^resp_[A-Za-z0-9_-]{1,251}$/.test(cacheBaseline))) {
         throw Error('Prompt-cache diagnostics require a valid baseline response ID.');
     }
-    if (adminActions.has(action)) {
+    if (adminAlertActions.has(action) && (!/^alertnotif_[A-Za-z0-9_-]{1,250}$/.test(id) ||
+        (action === 'admin.projects.health.alerts.retrieve' && !/^proj_[A-Za-z0-9_-]{1,250}$/.test(params.project_id)))) {
+        throw Error('Supply the alertnotif_ notification ID and, for a project-owned notification, its proj_ owner.');
+    }
+    if (adminUsageActions.has(action)) {
         if (!Number.isSafeInteger(params.start_time) || params.start_time < 0 ||
             (params.end_time !== undefined && (!Number.isSafeInteger(params.end_time) || params.end_time <= params.start_time)) ||
             (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit < 1)) ||
@@ -436,7 +467,7 @@ function parseInvocation(invocation) {
             throw Error('spend_control.limit must be positive whole USD cents, or null to set an unlimited session.');
         }
     }
-    if (markupFile && action !== 'images.edit') throw Error('MarkupFile is for images.edit only.');
+    if (markupFile && (action !== 'images.edit' || !inputFile)) throw Error('MarkupFile requires images.edit with a local InputFile.');
     if (imageActions.has(action)) {
         if (params.n != null && (!Number.isSafeInteger(params.n) || params.n < 1)) {
             throw Error('Image result count must be a positive integer.');
@@ -453,8 +484,10 @@ function parseInvocation(invocation) {
             (params.frame_duration_ms != null && (!Number.isSafeInteger(params.frame_duration_ms) || params.frame_duration_ms < 1))) {
             throw Error('GIF uses 2–16 frames and optional positive frame duration, without partial images, masks or compression.');
         }
-        if (action === 'images.edit' && (params.markup != null || params.mask != null)) {
-            throw Error('Use MarkupFile for a local overlay, or the native CLI image edit route for masks.');
+        if (action === 'images.edit' && (params.markup != null || params.mask != null) &&
+            (inputFile || (params.markup != null && params.mask != null) ||
+                !validImageReference(params.markup ?? params.mask))) {
+            throw Error('Use a local MarkupFile or one valid JSON image reference for markup or mask.');
         }
     }
     if (action === 'live.create' && (params.transport?.type !== 'webrtc' ||
@@ -490,7 +523,16 @@ function parseInvocation(invocation) {
         throw Error('Decisions requires model, input, and 1–400 typed questions with valid instructions, choices or score levels.');
     }
     const daybreak = prepareDaybreak(action, params);
-    return { operation, streaming, responseStream, params, daybreak };
+    return { operation, streaming, responseStream, params, daybreak, inputCountRequest };
+}
+
+function validImageReference(reference) {
+    if (!plainObject(reference) || Object.keys(reference).length !== 1) return false;
+    if (Object.hasOwn(reference, 'file_id')) return typeof reference.file_id === 'string' &&
+        /^file[-_][A-Za-z0-9_-]{1,250}$/.test(reference.file_id);
+    if (typeof reference.image_url !== 'string' || reference.image_url.length > 8192 || !URL.canParse(reference.image_url)) return false;
+    const url = new URL(reference.image_url);
+    return url.protocol === 'https:' && !url.username && !url.password;
 }
 
 function validDecisionQuestion(question) {
@@ -771,9 +813,8 @@ async function readBatchWithBackoff(client,id,options,record,observeDispatch,obs
                 observeDispatch('response-received');
                 observedAt = observeHttp(details, 'failure-observation');
             }
-            const billing = billingErrors.has(apiCode) || billingErrors.has(apiType);
-            const throttle = httpStatus === 429 && (apiCode === 'rate_limit_exceeded' ||
-                ['rate_limit_exceeded', 'rate_limit_error'].includes(apiType));
+            const billing = billingFailure(apiCode, apiType);
+            const throttle = classifyOpenAiFailure(details) === 'rate-limit';
             if (billing || options.signal.aborted || attempt>=2 || !(throttle || [408,425,500,502,503,504].includes(httpStatus))) throw error;
             const after=headers['retry-after'];
             const millis=headers['retry-after-ms'];
@@ -1410,7 +1451,17 @@ function recordActionEffect(action, result, receipt) {
 
 function verifyResult(action, id, params, result, operation, receipt) {
     if (result === null) return; // The caller permits this only for the declared HTTP acknowledgement.
-    if (adminActions.has(action)) {
+    if (adminAlertActions.has(action)) {
+        if (!['health.alert', 'service_health.alert'].includes(result?.object) || result.id !== id ||
+            !['triggered', 'resolved'].includes(result.type) || !identifier(result.alert_rule_id) ||
+            !Number.isSafeInteger(result.occurred_at) || result.occurred_at < 0) {
+            throw Error('Health alert notification identity or state is unverified.');
+        }
+        receipt.healthAlert = { id, ruleId: result.alert_rule_id, transition: result.type, occurredAt: result.occurred_at,
+            owner: params.project_id ? 'project' : 'organization', ownerProjectId: params.project_id };
+        return;
+    }
+    if (adminUsageActions.has(action)) {
         if (result?.object !== 'page' || typeof result.has_more !== 'boolean' || !Array.isArray(result.data) ||
             result.data.some(bucket => bucket?.object !== 'bucket' || !Number.isSafeInteger(bucket.start_time) ||
                 !Number.isSafeInteger(bucket.end_time) || bucket.end_time <= bucket.start_time || !Array.isArray(bucket.results))) {
@@ -2037,15 +2088,19 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         catch (error) { warnings.push({ resource: 'checkpoint', phase: 'record', ...errorDetails(error) }); }
         finalResult = { receipt, data };
     } catch (error) {
-        const outcomeUnconfirmed = triggers && dispatched && !receipt.workspaceRunId &&
+        const details = errorDetails(error);
+        const billing = receipt.httpStatus === 409 && details.apiCode === 'insufficient_workspace_credits'
+            ? billingFailure(details.apiCode) : undefined;
+        if (billing) receipt.billing = billing;
+        const outcomeUnconfirmed = triggers && dispatched && !receipt.workspaceRunId && !billing &&
             (!receipt.httpStatus || (receipt.httpStatus >= 200 && receipt.httpStatus < 300) ||
                 [408, 409, 425].includes(receipt.httpStatus) || receipt.httpStatus >= 500);
-        await record('error', { outcomeUnconfirmed }).catch(() => {});
+        await record('error', { outcomeUnconfirmed, apiCode: details.apiCode }).catch(() => {});
         finalResult = { kind: 'error', stage: 'workspace', receipt, outcomeUnconfirmed,
             dispatch: receipt.httpStatus ? 'response-received' : dispatched ? 'attempted' : 'not-attempted',
             ...(signal.aborted ? { localDeadlineReached: true } : {}),
             ...(invocation.includeApiMessage ? { apiMessage: apiMessage(error, token) } : {}),
-            ...errorDetails(error) };
+            ...details };
         process.exitCode = 1;
     } finally {
         await closeLocalResources(warnings, [['checkpoint', () => checkpoint?.close()]]);
@@ -2112,6 +2167,12 @@ export function operationCatalog() {
                 ...(streamCapableActions.has(name) ? { optionalStream: true } : {}),
                 ...(name === 'models.list' ? { bufferedEquivalent: 'openai-api.ps1 -Operation Models' } : {}) }]));
     catalog['sessions.events.create'].localOptions = ['idempotencyKey'];
+    Object.assign(catalog['responses.inputtokens'], {
+        localOptions: ['stableInstructions', 'countFromResponse'],
+        countFromResponse: { source: 'standard Responses create request', receipt: 'receipt.inputCountRequest',
+            omittedFields: [...inputCountOmissions] },
+        bufferedEquivalent: 'openai-api.ps1 -Operation InputTokens (count-ready JSON; HTTP default, explicit CLI fallback)',
+    });
     catalog['workspace.trigger'] = { kind: write, id: true, parameters: true, required: ['input'],
         optional: ['conversation_key'], localOptions: ['idempotencyKey'], credential: 'workspace-access-token',
         conversationLink: 'receipt.conversationLinkVerification' };
@@ -2143,8 +2204,12 @@ export function operationCatalog() {
     for (const action of ['responses.multiagent.create', 'responses.multiagent.retrieve']) {
         catalog[action].beta = 'responses_multi_agent=v1';
     }
-    for (const action of adminActions) {
+    for (const action of adminUsageActions) {
         Object.assign(catalog[action], { credential: 'openai-admin-api-key', required: ['start_time'], page: 'receipt.pagination.nextPage' });
+    }
+    for (const action of adminAlertActions) {
+        Object.assign(catalog[action], { credential: 'openai-admin-api-key',
+            idShape: 'alertnotif_…', scope: 'notification owner', observation: 'receipt.healthAlert' });
     }
     catalog['environments.files.list'].page = 'receipt.pagination.nextPage';
     catalog['environments.files.create'].required = ['path'];
@@ -2160,7 +2225,8 @@ export function operationCatalog() {
         catalog[action].outputFile = 'optional, one image with explicit output_format';
     }
     for (const action of ['live.create', 'live.audio']) {
-        catalog[action].currentModels = ['gpt-live-1.1', 'gpt-live-1'];
+        catalog[action].currentModels = ['gpt-live-1.1'];
+        catalog[action].deprecatedModels = { 'gpt-live-1': { shutdown: '2027-06-01', replacement: 'gpt-live-1.1' } };
     }
     catalog['uploads.transfer'].required = ['purpose', 'mime_type'];
     catalog['decisions.create'].required = ['model', 'input', 'questions'];
@@ -2173,12 +2239,14 @@ export function operationCatalog() {
     catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string' },
         session: { model: 'string', wake_policy: { type: 'speech (optional)' }, idle_timeout_s: '5..60 (optional)' } };
     catalog['images.edit'].localOptions = ['inputFile', 'inputMediaType', 'markupFile'];
+    catalog['images.edit'].inputFile = 'local input file or request.images with 1–16 file_id or HTTPS image_url references';
     catalog['images.edit'].localImageByteLimits = { inputFile: maxEditImageBytes, markupFile: maxMarkupBytes };
     catalog['batches.wait'].localOptions = ['outputDirectory', 'pollSeconds', 'verifyInputIds'];
     const daybreak = describeDaybreak();
-    for (const action of daybreak.createActions) {
+    for (const action of [...daybreak.createActions, ...daybreak.updateActions]) {
         catalog[action].daybreak = { field: daybreak.field, programs: daybreak.programs,
-            projectAccess: daybreak.projectAccess, matrix: daybreak.matrix };
+            projectAccess: daybreak.projectAccess, matrix: daybreak.matrix,
+            ...(action === 'sessions.update' ? { appliesTo: 'subsequent-turns', nullRestoresDefault: true } : {}) };
     }
     for (const [name, entry] of Object.entries(catalog)) {
         entry.usesNetwork ??= true;
@@ -2209,7 +2277,7 @@ async function runApiInvocation(client, invocation, emit) {
         parsed = parseInvocation(invocation);
         method = resolveOperation(client, parsed.operation);
     } catch (error) { return emitPreflight(action, error, emit); }
-    const { operation, streaming, responseStream, params, daybreak } = parsed;
+    const { operation, streaming, responseStream, params, daybreak, inputCountRequest } = parsed;
     const creatingSession = action === 'sessions.create';
     const trackedCreation = creatingSession && Boolean(daybreak);
     const startingAfter = params.starting_after;
@@ -2227,7 +2295,7 @@ async function runApiInvocation(client, invocation, emit) {
         sourceMethod: operation.kind === 'wait' || adminActions.has(action) ||
             (operation.kind === read && ['list', 'retrieve'].includes(operation.method))
             ? 'GET' : (responseCreates.has(action) || ['sessions.create', 'responses.inputtokens'].includes(action)) ? 'POST' : undefined,
-        ...(adminActions.has(action) ? { usageQuery: { startTime: params.start_time, endTime: params.end_time,
+        ...(adminUsageActions.has(action) ? { usageQuery: { startTime: params.start_time, endTime: params.end_time,
             bucketWidth: params.bucket_width ?? '1d',
             groupedBy: params.group_by, projectIds: params.project_ids } } : {}),
         ...(responseCreates.has(action) ? { requestedModel: safeToken(params.model), requestedEffort: safeToken(params.reasoning?.effort),
@@ -2235,6 +2303,7 @@ async function runApiInvocation(client, invocation, emit) {
             inputCoverage: describeFileInputs(params.input) } : {}),
         ...(trackedCreation ? { requestedModel: safeToken(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
         ...(daybreak ? { daybreak } : {}),
+        ...(inputCountRequest ? { inputCountRequest } : {}),
         inputFileId: action === 'batches.create' ? identifier(params.input_file_id) : undefined,
         containerId: identifier(params.container_id) || (action.startsWith('containers.') &&
             !operation.required.includes('container_id') ? id || undefined : undefined),
@@ -2475,8 +2544,10 @@ async function runApiInvocation(client, invocation, emit) {
                 recordResponseOutput(receipt, result);
                 recordResponseStorage(receipt, result);
             }
-            if (['sessions.create', 'sessions.retrieve'].includes(action) || responseStream) {
+            if (['sessions.create', 'sessions.retrieve', 'sessions.update'].includes(action) || responseStream) {
                 observeDaybreak(receipt, result, 'api-resource');
+                if (action === 'sessions.update' && daybreak?.requestedProgram &&
+                    receipt.daybreak.configurationState !== 'confirmed') process.exitCode = 1;
                 if (receipt.daybreak && action.startsWith('sessions.')) {
                     if (safeToken(result?.agent?.model)) receipt.reportedModel = result.agent.model;
                     if (safeToken(result?.agent?.reasoning?.effort)) receipt.reportedEffort = result.agent.reasoning.effort;
@@ -2577,7 +2648,9 @@ async function runApiInvocation(client, invocation, emit) {
             }
             await recordResult(response.status === 202 ? 'accepted' : 'response_received');
             finalResult = { receipt, data: result ?? null };
-            if (['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification)) finalResult.kind = 'result';
+            if (['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification) ||
+                (action === 'sessions.update' && daybreak?.requestedProgram &&
+                    receipt.daybreak.configurationState !== 'confirmed')) finalResult.kind = 'result';
             return;
         }
 
@@ -2788,6 +2861,7 @@ async function runApiInvocation(client, invocation, emit) {
             receipt.headerScope = 'failure-observation';
         }
         const failureCategory = classifyOpenAiFailure({ ...details, httpStatus: observedHttp }, { unconfirmed: mayHaveEffect });
+        if (failureCategory === 'billing') receipt.billing = billingFailure(details.apiCode, details.apiType);
         if (daybreak && dispatch === 'attempted' && !mayHaveEffect &&
             Number.isInteger(observedHttp) && observedHttp >= 400) daybreak.acceptanceState = 'rejected';
         if (daybreak) receipt.daybreak = { ...receipt.daybreak, acceptanceState: daybreak.acceptanceState, failureCategory };

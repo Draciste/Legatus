@@ -1,0 +1,55 @@
+import { parseZonedTime } from './openai-json.mjs';
+
+const sources = new Map([
+    ['platform-grant', { scope: 'organization', unit: 'USD', workloads: ['platform'] }],
+    ['daily-sharing', { scope: 'project', unit: 'tokens', workloads: ['platform'] }],
+    ['defense-factory', { scope: 'workspace', unit: 'USD', workloads: ['defense-factory'] }],
+    ['workspace-credits', { scope: 'workspace', unit: 'credits', workloads: ['workspace-agents', 'codex'] }],
+    ['bedrock-credit', { scope: 'awsAccount', unit: 'USD', workloads: ['bedrock'] }],
+]);
+const identifier = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const optionalAmount = value => value == null || typeof value === 'number' && Number.isFinite(value) &&
+    value >= 0 && value <= Number.MAX_SAFE_INTEGER;
+
+export function fundingReview({ workload, scope, observations, estimatedAmount, unit, modelGroup, sharingEligible }, now = Date.now()) {
+    if (![...sources.values()].some(source => source.workloads.includes(workload)) || !object(scope) ||
+        !Array.isArray(observations) || observations.length > 100 || !optionalAmount(estimatedAmount) ||
+        (estimatedAmount != null && !['USD', 'tokens', 'credits'].includes(unit))) {
+        throw Error('Supply a known workload, its scope, an optional estimate with units and up to 100 observations.');
+    }
+    const records = observations.map(row => {
+        if (!object(row) || !sources.has(row.kind)) throw Error('Unknown funding observation kind.');
+        const source = sources.get(row.kind);
+        const checkedAt = parseZonedTime(row.checkedAt);
+        const validUntil = parseZonedTime(row.validUntil);
+        const expiresAt = row.expiresAt == null ? null : parseZonedTime(row.expiresAt);
+        const signedBalance = row.unit === 'USD' && typeof row.remaining === 'number' && row.remaining < 0 &&
+            row.remaining >= -Number.MAX_SAFE_INTEGER;
+        if (!identifier(row.scopeId) || !identifier(row.source) || (!optionalAmount(row.remaining) && !signedBalance) ||
+            row.unit !== source.unit || !Number.isFinite(checkedAt) || !Number.isFinite(validUntil) || validUntil < checkedAt ||
+            (row.expiresAt != null && !Number.isFinite(expiresAt)) ||
+            (row.available != null && typeof row.available !== 'boolean') ||
+            (row.outcome != null && !identifier(row.outcome)) ||
+            (row.kind === 'daily-sharing' && (!identifier(row.modelGroup) ||
+                (row.remaining != null && !Number.isSafeInteger(row.remaining))))) {
+            throw Error('Invalid funding observation identity, time, unit, amount or availability.');
+        }
+        const scopeMatches = identifier(scope[source.scope]) && scope[source.scope] === row.scopeId;
+        const applicable = source.workloads.includes(workload) && scopeMatches;
+        const fresh = checkedAt <= now && now <= validUntil;
+        const expired = expiresAt !== null && expiresAt <= now;
+        const unavailable = row.available === false || row.outcome === 'credits_exhausted' || signedBalance;
+        const contradictory = (unavailable && row.remaining > 0) ||
+            (row.available === true && (row.outcome === 'credits_exhausted' || signedBalance));
+        const eligible = row.kind !== 'daily-sharing' || (sharingEligible === true && row.modelGroup === modelGroup);
+        const estimateFits = !applicable || !fresh || expired || unavailable || !eligible || unit !== row.unit ||
+            estimatedAmount == null || row.remaining == null ? null : estimatedAmount <= row.remaining;
+        return { kind: row.kind, scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
+            validUntil: row.validUntil, expiresAt: row.expiresAt ?? null, unit: row.unit, remaining: row.remaining ?? null,
+            availability: contradictory ? 'conflicting' : unavailable ? 'blocked' : row.available === true ? 'available' : 'unknown',
+            outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits };
+    });
+    return { workload, observations: records, advisoryOnly: true,
+        note: 'Observations are independent. Compare the intended route with current provider evidence before dispatch.' };
+}

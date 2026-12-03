@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.15](https://github.com/Draciste/Legatus/releases/tag/v0.1.15) | 2026-12-03 | Review funding and scan availability by service and account. Diagnose hard spend limits, workspace credits and transient capacity independently. Add Health alert reads, prepared Responses input counts, an explicit native count fallback, Agents session configuration updates and image edits by existing references. Publish updated guidance and qualify OpenAI SDK 7.69.0. [Notes](references/funding.md) |
 | [0.1.14](https://github.com/Draciste/Legatus/releases/tag/v0.1.14) | 2026-12-03 | Verify complete mutation acknowledgements and durable response results. Bind job cursors and stream recovery to the observed local source, reserve artifact destinations before dispatch, and improve Batch validation, request forecasts, and update recovery. [Notes](references/workbench.md) |
 | [0.1.13 candidate](https://github.com/Draciste/Legatus/tree/v0.1.13) | 2026-12-03 | The [portability run](https://github.com/Draciste/Legatus/actions/runs/47179257850) caught a Windows checkpoint test comparing path spellings. Corrected in 0.1.14. |
 | [0.1.12](https://github.com/Draciste/Legatus/releases/tag/v0.1.12) | 2026-12-03 | Verify HTTP read completeness and expired Batch results before declaring collection complete. Diagnose unreadable update observations and individual dependency retries. Improve local job cursor validation, MCP entry verification, and workflow discovery. [Notes](references/workbench.md) |

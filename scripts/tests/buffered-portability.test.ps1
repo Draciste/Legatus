@@ -212,6 +212,7 @@ if ($IsWindows) {
     $expectedCli = Test-Path -LiteralPath (Join-Path $localData 'Programs/OpenAI-CLI/bin/openai.exe') -PathType Leaf
     Assert-Equal $inventory.cli $expectedCli 'Windows Doctor no longer checks the installed OpenAI CLI.'
     Assert-LocalApiFailure { & $helper -Operation InputTokens -Transport Cli -Json '{"model":"fixture","input":"text"}' } 'validation'
+    Assert-LocalApiFailure { & $helper -Operation InputTokens -AllowCliManagedRetries -Json '{"model":"fixture","input":"text"}' } 'validation'
     'Buffered Windows checks passed.'
     return
 }
@@ -275,6 +276,14 @@ if [ "$1" = --version ]; then
     printf '%s\n' 'openai version 1.56.0'
     exit 0
 fi
+if [ "$1" = help ]; then
+    test "$*" = 'help --all responses input-tokens count'
+    test -z "${OPENAI_API_KEY+x}"
+    if [ ! -f "$LEGATUS_BUFFERED_FIXTURE/unsupported-count" ]; then
+        printf '%s\n' '    --request-file=PATH|-'
+    fi
+    exit 0
+fi
 test "$OPENAI_API_KEY" = sk-fixture_only_never_real_1234
 test -z "${OPENAI_BASE_URL+x}${OPENAI_CLI_INPUT_MODE+x}${HTTPS_PROXY+x}${SSL_CERT_FILE+x}"
 test -z "${LD_LIBRARY_PATH+x}${BASH_ENV+x}${NODE_OPTIONS+x}"
@@ -290,6 +299,16 @@ case "$1 $2" in
         test "$OPENAI_UNTRUSTED_STDIN" = true
         /bin/cat > "$LEGATUS_BUFFERED_FIXTURE/request.json"
         printf '%s\n' '{"object":"response","id":"resp_fixture","status":"completed","output":[]}'
+        ;;
+    'responses input-tokens')
+        test "$3 $4 $5" = 'count --request-file -'
+        test "$OPENAI_UNTRUSTED_STDIN" = true
+        /bin/cat > "$LEGATUS_BUFFERED_FIXTURE/count.json"
+        if [ -f "$LEGATUS_BUFFERED_FIXTURE/bad-count" ]; then
+            printf '%s\n' '{"object":"response.input_tokens","input_tokens":7.0000000000000001}'
+        else
+            printf '%s\n' '{"object":"response.input_tokens","input_tokens":46}'
+        fi
         ;;
     'batches submit')
         test "$3" = --file
@@ -355,6 +374,24 @@ printf '%s\n' 'v22.1.0'
     Assert-Equal $result.receipt.responseId 'resp_fixture' 'The CLI lost the response ID.'
     $request = Get-Content -LiteralPath (Join-Path $temp 'request.json') -Raw | ConvertFrom-Json
     Assert-Equal $request.store $false 'The buffered request changed its default store setting.'
+
+    $countPath = Join-Path $temp 'count.json'
+    $countRequest = '{"model":"fixture","instructions":"Žluťoučký","input":[{"role":"user","content":"Příloha 🧩"}],"tools":[]}'
+    $countArgs = @{ Operation = 'InputTokens'; Transport = 'Cli'; Json = $countRequest; AllowCliManagedRetries = $true;
+        IncludeReceipt = $true; ClientRequestId = 'count-fixture' }
+    $flag = Join-Path $temp 'unsupported-count'
+    [IO.File]::WriteAllText($flag, '')
+    Assert-LocalApiFailure { & $helper @countArgs } 'dependency'
+    Assert-Equal (Test-Path -LiteralPath $countPath) $false 'A CLI without explicit request-file support was called.'
+    Remove-Item -LiteralPath $flag
+    $count = & $helper @countArgs
+    Assert-Equal ([IO.File]::ReadAllText($countPath)) $countRequest 'Native count lost or changed request bytes.'
+    Assert-Equal ($count.body | ConvertFrom-Json).input_tokens 46 'Native count lost its count.'
+    Assert-Equal $count.receipt.clientRequestId 'count-fixture' 'Native count lost its correlation ID.'
+    Assert-Equal $count.receipt.requestInput 'explicit_request_file_stdin' 'Native count did not describe its input route.'
+    Assert-Equal $count.receipt.retryPolicy 'cli_managed' 'Native count did not describe its retry policy.'
+    [IO.File]::WriteAllText((Join-Path $temp 'bad-count'), '')
+    Assert-LocalApiFailure { & $helper @countArgs } 'protocol'
 
     $batchInput = Join-Path $temp 'batch rows.jsonl'
     [IO.File]::WriteAllText($batchInput, "{`"custom_id`":`"fixture`"}`n")

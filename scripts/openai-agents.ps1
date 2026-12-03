@@ -12,6 +12,7 @@ param(
     [string]$MarkupFile,
     [string]$StableInstructionsPath,
     [Parameter(DontShow = $true)][string]$StableInstructionsText,
+    [switch]$CountFromResponse,
     [string]$OutputFile,
     [string]$OutputDirectory,
     [string]$EventFile,
@@ -44,6 +45,9 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Use PowerShell 7.2 or
 if (!$IsWindows -and $CredentialSource -eq 'WindowsCredentialManager') { throw 'Windows Credential Manager is unavailable on this platform.' }
 if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select a filesystem working directory.' }
 $actionName = $Action.ToLowerInvariant()
+if ($CountFromResponse -and $actionName -ne 'responses.inputtokens') {
+    throw 'CountFromResponse applies only to responses.inputtokens.'
+}
 if ($actionName -eq 'update') {
     if (@($PSBoundParameters.Keys | Where-Object { $_ -notin 'Action','UpdateArguments' }).Count) {
         throw 'Update accepts only -UpdateArguments.'
@@ -59,9 +63,9 @@ if ($ClientRequestId -and $actionName -notin 'responses.create','responses.multi
 $hasStableText = $PSBoundParameters.ContainsKey('StableInstructionsText')
 if ($StableInstructionsPath -and $hasStableText) { throw 'Supply stable instructions by path or as an existing snapshot.' }
 $workspace = $actionName -in 'workspace.trigger', 'workspace.status'
-$admin = $actionName -in 'admin.usage.completions','admin.usage.costs'
+$admin = $actionName -in 'admin.usage.completions','admin.usage.costs','admin.health.alerts.retrieve','admin.projects.health.alerts.retrieve'
 if ($admin -and $CredentialSource -eq 'WindowsCredentialManager') {
-    throw 'Admin usage reads require OPENAI_ADMIN_KEY in the process environment.'
+    throw 'Admin API reads require OPENAI_ADMIN_KEY in the process environment.'
 }
 $inputs = @('Request', 'Json', 'RequestPath' | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if ($inputs.Count -gt 1) { throw 'Supply one of -Request, -Json, or -RequestPath.' }
@@ -136,6 +140,7 @@ $context = [ordered]@{
     inputMediaType = $InputMediaType
     markupFile = Resolve-PathArgument $MarkupFile
     stableInstructions = $stableInstructions
+    countFromResponse = $CountFromResponse.IsPresent
     outputFile = Resolve-PathArgument $OutputFile
     outputDirectory = Resolve-PathArgument $OutputDirectory
     eventFile = Resolve-PathArgument $EventFile

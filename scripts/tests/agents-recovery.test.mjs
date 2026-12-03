@@ -74,12 +74,12 @@ test('Workspace attributes checkpoint setup, ambiguous conflicts and accepted ru
         await writeFile(checkpointPath, 'existing');
         const lines = [];
         let calls = 0;
-        const mock = async status => {
+        const mock = async (status, code = 'conflict') => {
             await runWorkspace('fixture-token-0123456789', invocation, value => lines.push(value), async () => {
                 calls++;
                 return status === 202
                     ? Response.json({ agent_trigger_run_id: 'apirun_fixture', conversation_url: 'invalid' }, { status })
-                    : Response.json({ error: { code: 'conflict' } }, { status });
+                    : Response.json({ error: { code } }, { status });
             });
             return lines.pop();
         };
@@ -90,12 +90,15 @@ test('Workspace attributes checkpoint setup, ambiguous conflicts and accepted ru
         assert.equal(lines[0].outcomeUnconfirmed, false);
         assert.equal(await readFile(checkpointPath, 'utf8'), 'existing');
         assert.equal((await mock(409)).outcomeUnconfirmed, true);
+        const unfunded = await mock(409, 'insufficient_workspace_credits');
+        assert.equal(unfunded.outcomeUnconfirmed, false);
+        assert.deepEqual(unfunded.receipt.billing, { reason: 'credit-balance', scope: 'workspace' });
         assert.equal((await mock(425)).outcomeUnconfirmed, true);
         const accepted = await mock(202);
         assert.equal(accepted.kind, 'error');
         assert.equal(accepted.receipt.workspaceRunId, 'apirun_fixture');
         assert.equal(accepted.outcomeUnconfirmed, false);
-        assert.equal(calls, 3);
+        assert.equal(calls, 4);
     } finally {
         process.exitCode = previous;
         await rm(directory, { recursive: true, force: true });
@@ -246,6 +249,56 @@ test('Stable instructions produce the same prompt for Responses and input token 
     assert.deepEqual(requests[0].input, requests[1].input);
     assert.equal(requests[0].input[0].role, 'developer');
     assert.equal((await invoke(client, 'responses.inputtokens', { ...args, request: { ...args.request, model: 'bad' } })).exit, 1);
+});
+
+test('Prepared Responses token counts keep request inputs and report count scope', async () => {
+    const calls = [];
+    const client = { responses: {
+        create: params => {
+            calls.push(params);
+            return response({ object: 'response', id: 'resp_fixture', status: 'queued' });
+        },
+        inputTokens: { count: params => {
+            calls.push(params);
+            return Object.hasOwn(params, 'future_option') ? response({ error: { code: 'unknown_parameter' } }, 400)
+                : response({ object: 'response.input_tokens', input_tokens: 113 });
+        } },
+    } };
+    const stableInstructions = 'Stálé pokyny 🧩';
+    const input = [{ role: 'developer', content: stableInstructions },
+        { role: 'user', content: [{ type: 'input_text', text: 'Příliš žluťoučký kůň.' }] }];
+    const countedFields = { model: 'fixture', input, instructions: 'Pokyny pro krok', tools: [{ type: 'function',
+        name: 'lookup', parameters: { type: 'object', properties: { x: { type: 'string' } } } }],
+        tool_choice: 'auto', parallel_tool_calls: false, reasoning: { effort: 'high' }, truncation: 'disabled',
+        text: { format: { type: 'json_schema', name: 'fixture', schema: { type: 'object', properties: {} } } } };
+    const createOnly = { store: true, background: true, max_output_tokens: 2048, stream: false,
+        metadata: { internal: 'private' }, prompt_cache_key: 'fixture' };
+    const request = { ...countedFields, ...createOnly };
+    assert.equal((await invoke(client, 'responses.create', { request, stableInstructions })).exit, 0);
+    const result = await invoke(client, 'responses.inputtokens', { rawRequest: JSON.stringify(request), stableInstructions,
+        countFromResponse: true });
+    assert.equal(result.exit, 0);
+    assert.equal(result.lines[0].data.input_tokens, 113);
+    assert.deepEqual(result.lines[0].receipt.inputCountRequest, { source: 'responses-create-request',
+        forwardedFields: Object.keys(countedFields).sort(), omittedFields: Object.keys(createOnly).sort(), unclassifiedFields: [] });
+    assert.deepEqual(calls, [request, countedFields]);
+
+    const continuation = { model: 'fixture', previous_response_id: 'resp_fixture', background: true, future_option: false };
+    const rejected = await invoke(client, 'responses.inputtokens', { request: continuation, countFromResponse: true });
+    assert.equal(rejected.exit, 1);
+    assert.deepEqual(calls.at(-1), { model: 'fixture', previous_response_id: 'resp_fixture', future_option: false });
+    assert.deepEqual(rejected.lines.at(-1).receipt.inputCountRequest.unclassifiedFields, ['future_option']);
+    const direct = await invoke(client, 'responses.inputtokens', { request: { model: 'fixture', conversation: 'conv_fixture' } });
+    assert.equal(direct.exit, 0);
+    assert.deepEqual(calls.at(-1), { model: 'fixture', conversation: 'conv_fixture' });
+    assert.equal(direct.lines[0].receipt.inputCountRequest, undefined);
+
+    for (const [action, fields] of [
+        ['responses.create', { request, countFromResponse: true }],
+        ['responses.inputtokens', { request, countFromResponse: 'true' }],
+        ['responses.inputtokens', { request: { ...request, previous_response_id: 'resp_fixture' }, stableInstructions, countFromResponse: true }],
+    ]) assert.equal((await invoke(client, action, fields)).exit, 1);
+    assert.equal(calls.length, 4);
 });
 
 test('SDK detects lossy request numbers and preserves the original number text in API results', async () => {

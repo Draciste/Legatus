@@ -444,6 +444,11 @@ Use returned references or quotes to check which material the review used.
   separately. A count or format discrepancy preserves inline results and
   returns nonzero. Reconcile the available results before another generation.
   For GPT-Image 2.6, choose `gpt-image-2.6-sunburst` or `gpt-image-2.6-flare`.
+  A local edit uses `-InputFile`. For an existing source, pass
+  `images` with 1–16 HTTPS URL or Files API ID references in the request
+  and omit the local file. A JSON edit can include one `mask` or `markup`
+  reference when supported. Use an authorized origin or file in the current
+  project. [Image edit contract](https://developers.openai.com/api/reference/resources/images/methods/edit)
   Supported accounts can request SVG and GIF. GIF accepts optional
   `frame_count` (2–16) and `frame_duration_ms`. For one output set an explicit
   `output_format` and pass a new `-OutputFile` with the matching extension.
@@ -507,6 +512,9 @@ assuming a mode is available or draws from a grant.
 For recurring measurement, use a versioned dataset and measured Responses or
 Decisions calls alongside deterministic checks. The
 [Workbench benchmark](workbench.md#structured-audit-findings-and-benchmark)
-compares saved results. [Plugin Eval](../SKILL.md#optional-integrations)
+compares saved results. Optional Plugin Eval is suitable for a local static
+first pass. Use direct tests and verified Codex events for observed behavior
+and usage. [Plugin Eval](../SKILL.md#optional-integrations) ·
+[Harness-aware evaluation](https://developers.openai.com/cookbook/examples/partners/harness_aware_plugin_evals/harness_aware_plugin_evals)
 can test which workflows Codex uses. Check the current deprecation schedule
 when migrating workflows that still use legacy Evals, prompts or Assistants.

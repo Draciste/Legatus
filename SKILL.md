@@ -173,11 +173,10 @@ The helper passes Responses JSON through explicit `--request-file -`. Use HTTP
 for a single Responses attempt. The CLI can retry a POST after a transient
 error, so Responses with `-Transport Cli` requires `-AllowCliManagedRetries`.
 Accept it only when potential duplicate work and charges fit the task.
-The client request ID is for correlation. For InputTokens
-use HTTP or SDK `responses.inputtokens` for whole-request counting. The
-helper rejects the native InputTokens route because it can silently miss
-implicit stdin on Windows. The
-helper makes a single application-level HTTP send per invocation and leaves
+The client request ID is for correlation. Prefer HTTP or SDK for request-level
+input counts. The native fallback requires explicit retry consent and verified
+`--request-file -` support. The helper makes a single application-level HTTP
+send per invocation and leaves
 retries and transport changes to the caller. Batch Submit selects a file for upload.
 CLI 1.56.1 keeps automatic updates opt-in. The helper explicitly disables CLI
 updates and notices during its calls so its selected version stays predictable.
@@ -334,11 +333,14 @@ can use the file.
 
 ## Token counts
 
-For request-level input budgeting, pass the selected model, input, and relevant
-instructions and tools in `$countJson` to
-`& $helper -Operation InputTokens -Json $countJson`. Completed Responses report
-actual usage and cache details. Project billing records determine charges and
-credit application.
+For request-level input budgeting, use `responses.inputtokens -CountFromResponse`
+on the standard Responses create body and provide the same stable instructions
+as for creation. Inspect `receipt.inputCountRequest` for forwarded, omitted and
+unclassified fields. For count-ready JSON, use `& $helper -Operation InputTokens -Json $countJson`
+or the SDK operation without the switch. See [request-level counts](references/extended-workflows.md#request-level-input-token-counts)
+for the native diagnostic fallback and interpretation. Completed Responses
+report actual usage and cache details. Project billing records determine charges
+and credit application.
 
 For optional local counts, use a Python venv with `tiktoken` and a prepared
 encoding cache. The example uses the Windows-installed venv under
@@ -376,12 +378,18 @@ $count
 
 ## Optional integrations
 
-**Plugin Eval.** Use `plugin-eval:evaluate-skill` or
-`plugin-eval:evaluate-plugin` when the plugin is available. Static analysis and
-budget estimates run locally. Live benchmarks run through a separate Codex CLI
-harness with its own effective authentication, workload and artifacts. Use
-measured runs when their results justify the model calls, and attribute the
-usage to the harness that produced it. [Plugin Eval](https://github.com/openai/plugins/tree/main/plugins/plugin-eval)
+**Optional Plugin Eval.** Use `plugin-eval:evaluate-skill` or
+`plugin-eval:evaluate-plugin` for a local static review when installed. Its
+scores and token budgets are approximate. Version 0.1.2 can omit tool activity
+from current Codex event envelopes. Use direct tests and verified host events
+for behavioral, activity and cost conclusions. Check upstream before trusting
+observed usage from a newer benchmark adapter. [Plugin Eval](https://github.com/openai/plugins/tree/main/plugins/plugin-eval) ·
+[Telemetry issue](https://github.com/openai/codex/issues/50373)
+
+**Optional Daybreak Defense Factory.** When the user needs a cloud scan's
+status, results or funding, use the connected Codex plugin when available.
+Read the live status and allowance separately. Follow [funding routes](references/funding.md)
+for the local offline comparison and portable handoff.
 
 ## Defensive repository work
 

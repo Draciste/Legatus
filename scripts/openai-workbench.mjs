@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseApiJson, parseZonedTime as zonedTime } from './openai-json.mjs';
 import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
 import { parseBatchJson, planBatchRecovery } from './openai-batch-recovery.mjs';
+import { fundingReview } from './openai-funding.mjs';
 
 const maxDocumentBytes = 16 * 1024 * 1024;
 
@@ -56,7 +57,7 @@ export async function localText(filename, maximum = maxDocumentBytes, expectedFi
 
 const recipes = {
     'models.list': ['List models visible to the selected project key.', 'list models model availability seznam modelů'],
-    'responses.inputtokens': ['Count input tokens with actual API framing.', 'token count tokens input count tokenizer spočítat počet tokenů'],
+    'responses.inputtokens': ['Count input tokens with API framing from a count request or a prepared Responses create request.', 'token count tokens input count tokenizer preflight spočítat počet tokenů'],
     'batches.retrieve': ['Check the current state of a known batch.', 'batch status resume recover verify dávka dávky stav ověř obnov'],
     'batches.cancel': ['Request cancellation of an existing Batch.', 'cancel stop zruš zastav dávku'],
     'batches.wait': ['Wait and collect results from an existing batch.', 'batch wait collect download resume recover dávka obnov čekat výsledky'],
@@ -88,6 +89,9 @@ const recipes = {
     'audit.schema': ['Return the structured audit finding schema.', 'audit schema structured findings schéma nálezy'],
     'audit.validate': ['Validate a saved audit report and its findings.', 'audit validate report findings zkontrolovat nálezy'],
     estimate: ['Estimate token cost and compare current capacity.', 'estimate cost costs token tokens capacity quota odhad cena náklady kapacita'],
+    funding: ['Review balances, allowances and availability in supplied provider observations.', 'funding credits balance promo allowance grant kredit zůstatek'],
+    'admin.health.alerts.retrieve': ['Read a recorded organization Health alert notification.', 'health alert diagnostics billing'],
+    'admin.projects.health.alerts.retrieve': ['Read a recorded project Health alert notification.', 'health alert diagnostics billing'],
     benchmark: ['Compare saved benchmark cases and observations.', 'benchmark evaluate tests měření případy'],
 };
 
@@ -117,6 +121,7 @@ const localActions = {
     'audit.schema': { input: 'none', run: () => ({ type: 'json_schema', name: 'audit_findings', strict: true, schema: auditSchema }) },
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
     estimate: { input: 'estimate JSON path', run: async filename => estimateWork(await readJson(filename)) },
+    funding: { input: 'funding observations JSON path', run: async filename => fundingReview(await readJson(filename)) },
     benchmark: { input: 'benchmark JSON path', run: async filename => benchmark(await readJson(filename)) },
     'batch.plan': { input: 'plan JSON path', run: async filename => {
         const input = await readBatchJson(filename);

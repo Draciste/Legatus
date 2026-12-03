@@ -102,7 +102,9 @@ has a ten-minute local deadline and can be retained for inspection.
   `openai tokenizer count --file PATH --encoding o200k_base --number` for
   a plain UTF-8 file up to 1 MiB. Choose an explicit supported encoding.
   Use the prepared tiktoken environment for larger text or other cached
-  encodings, and InputTokens over HTTP or SDK for framed requests.
+  encodings, and InputTokens over HTTP or SDK for framed requests. When
+  qualifying a native update, check the [explicit request-file fallback](extended-workflows.md#request-level-input-token-counts)
+  with structured Unicode input and compare its count with HTTP for the same body.
   [OpenAI CLI guide](https://developers.openai.com/api/docs/libraries/openai-cli)
 - **OpenAI Platform in Codex.** Keep OpenAI Developers installed on supported
   Codex surfaces. When the user has connected the app, check relevant panel
@@ -113,7 +115,7 @@ has a ten-minute local deadline and can be retained for inspection.
   PowerShell. Use a fresh process for changed compiled credential/transport
   types. Use the candidate runtime for meaningful checks before replacing
   the system selection.
-- **Codex Security and Plugin Eval.** Treat their auth,
+- **Codex Security and optional Plugin Eval.** Treat their auth,
   SDKs, browsers, native runtimes and optional connectors as versioned
   associations. Follow their own update mechanisms and qualify the actual
   invocation path.

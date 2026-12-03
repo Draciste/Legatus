@@ -141,8 +141,9 @@ the input tally of the rounds that consume them, and reasoning in output.
 If both TPM inputs are supplied, `peakTpm` reports their values, any
 disagreement and the larger peak. Optional `tpmHeadroomTokens` adds headroom
 to the chosen peak. An unknown multi-step peak stays unknown.
-For a closer input count, use the existing InputTokens workflow on the
-actual request where supported, including its stable prefix and tools.
+For a closer input count, use [request-level counting](extended-workflows.md#request-level-input-token-counts)
+on the prepared Responses request and its stable prefix. Check the count
+receipt before using it as a forecast input. Keep output headroom separate.
 Provide a current matching `pricing` object with `model`, `mode`,
 `currency`, `source`, `checkedAt` and `perMillion` rates
 (`input`, `cachedInput`, `cacheWrite30m`, `cacheWrite12h`, `output`).

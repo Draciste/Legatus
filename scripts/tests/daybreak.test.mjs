@@ -285,7 +285,7 @@ test('Daybreak validation rejects invalid or misplaced selectors before dispatch
         ['nested agent selector', 'sessions.create', { request: {
             ...sessionRequest(), agent: { model, access_programs: { cyber: blue } },
         } }],
-        ['selector on update', 'sessions.update', { id: sessionId, request: { access_programs: { cyber: blue } } }],
+        ['invalid selector on update', 'sessions.update', { id: sessionId, request: { access_programs: { cyber: 'blue' } } }],
         ['selector on input event', 'sessions.events.create', { id: sessionId, request: { events: [
             { type: 'agent.session.input.message', input: [], access_programs: { cyber: blue } },
         ] } }],

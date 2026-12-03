@@ -226,7 +226,8 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     rows.push(
       py,
       host('OpenAI Developers / OpenAI Platform', 'Codex plugin manager', true),
-      host('OpenAI Plugin Eval', 'Codex plugin manager', false)
+      host('Daybreak Defense Factory', 'Codex plugin manager', false),
+      host('OpenAI Plugin Eval', 'Codex plugin manager (optional static review)', false)
     );
   } else {
     const { chromeVersion, mediaUpstream } = await import(product.nativeInventory);
