@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+test('ordinary Legatus runner includes nested suites and propagates a nested failure', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'legatus test selection '));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    const tests = path.join(root, 'scripts', 'tests');
+    await mkdir(path.join(tests, 'nested'), { recursive: true });
+    const runner = path.join(root, 'scripts', 'run-tests.mjs');
+    await copyFile(new URL('../run-tests.mjs', import.meta.url), runner);
+    await copyFile(new URL('../test-qualification.mjs', import.meta.url), path.join(root, 'scripts', 'test-qualification.mjs'));
+    const requiredCases = path.join(root, 'scripts', 'qualification-cases.json');
+    await writeFile(requiredCases, '{}');
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const run = (...args) => {
+        const result = spawnSync(process.execPath, [runner, ...args], { cwd: root, env, encoding: 'utf8', timeout: 20000 });
+        assert.ifError(result.error);
+        return result;
+    };
+    assert.match(run('--list').stderr, /contains no Node suites/);
+    const valid = "import test from 'node:test'; test('valid fixture', () => {});";
+    await writeFile(path.join(tests, 'top.test.mjs'), valid);
+    const nested = path.join(tests, 'nested', 'nested.test.mjs');
+    await writeFile(nested, "throw Error('nested fixture was executed');");
+    const list = run('--list');
+    assert.equal(list.status, 0, list.stderr);
+    assert.deepEqual(JSON.parse(list.stdout).nodeSuites, ['scripts/tests/nested/nested.test.mjs', 'scripts/tests/top.test.mjs']);
+    const failed = run();
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stdout + failed.stderr, /nested fixture was executed/);
+    await writeFile(nested, valid);
+    const passed = run();
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    env.NODE_OPTIONS = process.allowedNodeEnvironmentFlags.has('--test-name-pattern')
+        ? '--test-name-pattern=never_in_fixture' : '--test-only';
+    await writeFile(nested, "import test from 'node:test'; test('nested assertion', () => { throw Error('decisive assertion executed'); });");
+    assert.equal(run().status, 0, 'ordinary development runs can use a filter');
+    const qualification = run('--qualify');
+    assert.notEqual(qualification.status, 0);
+    assert.match(qualification.stdout + qualification.stderr, /decisive assertion executed/);
+    await writeFile(nested, valid);
+    const qualified = run('--qualify');
+    assert.equal(qualified.status, 0, qualified.stdout + qualified.stderr);
+    delete env.NODE_OPTIONS;
+    const maintenance = path.join(root, 'scripts', 'update');
+    await mkdir(maintenance);
+    const imported = path.join(maintenance, 'maintenance-tests.mjs');
+    await writeFile(path.join(tests, 'release-maintenance.test.mjs'), "import '../update/maintenance-tests.mjs';");
+    await writeFile(imported, valid);
+    const registration = run('--qualify');
+    assert.equal(registration.status, 0, registration.stdout + registration.stderr);
+    await writeFile(imported, "import test from 'node:test'; test.skip('maintenance not executed', () => {});");
+    const missing = run('--qualify');
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /Qualification lacks an executed passing test.*release-maintenance\.test\.mjs/);
+    await writeFile(imported, valid);
+    await writeFile(nested, "import test from 'node:test'; test.skip('nested skipped assertion', () => {});");
+    const skipped = run('--qualify');
+    assert.notEqual(skipped.status, 0);
+    assert.match(skipped.stderr, /Qualification lacks an executed passing test.*nested\.test\.mjs/);
+    await writeFile(requiredCases, JSON.stringify({'scripts/tests/nested/nested.test.mjs': ['required case']}));
+    await writeFile(nested, "import test from 'node:test'; test.skip('required case', () => {}); test('sibling', () => {});");
+    const sibling = run('--qualify');
+    assert.equal(sibling.status, 1);
+    assert.match(sibling.stderr, /passing required case.*required case/);
+    await writeFile(nested, "import test from 'node:test'; test('required case', () => {});");
+    assert.equal(run('--qualify').status, 0);
+    const alias = path.join(root, 'test-alias');
+    await symlink(path.dirname(nested), alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const reporter = new URL('../test-qualification.mjs', import.meta.url).href;
+    const viaAlias = spawnSync(process.execPath, ['--test', '--test-reporter=' + reporter, nested], {
+        cwd: root, encoding: 'utf8', timeout: 20_000,
+        env: { ...env, QUALIFICATION_TEST_FILES: JSON.stringify([path.join(alias, 'nested.test.mjs')]),
+            QUALIFICATION_NAMED_CASES: JSON.stringify({ [path.join(alias, 'nested.test.mjs')]: ['required case'] }) },
+    });
+    assert.equal(viaAlias.status, 0, viaAlias.stdout + viaAlias.stderr);
+});

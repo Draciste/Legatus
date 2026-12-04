@@ -18,7 +18,7 @@ import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } fr
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
-import { hasInvalidCompactionInput, responseOutputIssue, trackResponseStream } from './openai-stream-integrity.mjs';
+import { hasInvalidCompactionInput, responseOutputIssue, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
@@ -76,7 +76,7 @@ expose('vaults.credentials', {
 });
 expose('files', { create: crud.create, list: crud.list, retrieve: crud.retrieve, delete: crud.delete,
     content: [download, true] }, 'files');
-expose('models', { list: [read] }, 'models');
+expose('models', { list: [read], retrieve: [read, true] }, 'models');
 expose('decisions', { create: crud.create }, 'decisions');
 expose('responses', {
     create: crud.create, retrieve: [read, true, true], cancel: [write, true],
@@ -942,7 +942,8 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         guidance: 'Compare the downloaded originals against the input and recover only explicitly expired requests.'
     } : undefined;
     return { batch, files, artifactsCollected, artifactVerification,
-        responseCompletion: artifactVerification.observed?.nonfinalResponses ? 'review-required' : 'not-assessed',
+        responseCompletion: artifactVerification.observed?.nonfinalResponses || artifactVerification.observed?.refusalResponses ||
+            artifactVerification.observed?.emptyResponseOutputs ? 'review-required' : 'not-assessed',
         recovery, outcome: clean ? 'completed' : 'review-required' };
 }
 
@@ -1548,6 +1549,10 @@ function verifyResult(action, id, params, result, operation, receipt) {
         describeConversationVerification(receipt, [result]);
         return;
     }
+    if (action === 'models.retrieve') {
+        if (result?.object !== 'model' || result.id !== id) throw Error('API result does not identify the requested Model.');
+        return;
+    }
     const createsConversationItems = action === 'conversations.items.create';
     if (operation.method === 'list' || createsConversationItems) {
         const last = Array.isArray(result?.data) ? result.data.at(-1) : undefined;
@@ -1989,6 +1994,9 @@ async function emitStdout(value) {
     });
 }
 
+const workspaceEnvelope = new Set(['action', 'id', 'request', 'rawRequest', 'idempotencyKey',
+    'checkpointPath', 'timeoutSeconds', 'projectHint', 'includeApiMessage']);
+
 export async function runWorkspace(token, invocation, emit = emitStdout, fetcher = fetch) {
     let params;
     try {
@@ -1996,10 +2004,11 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         params = requestBody(invocation);
     } catch (error) { return emitPreflight(invocation?.action, error, emit); }
     const { action, id, idempotencyKey, checkpointPath, timeoutSeconds } = invocation;
-    if (!workspaceActions.has(action) || !/^agtch_[A-Za-z0-9_-]{1,240}$/.test(id ?? '') ||
-        !plainObject(params) || invocation.inputFile || invocation.outputFile || invocation.eventFile ||
-        invocation.outputDirectory || invocation.stopOnTurn || invocation.turnId || invocation.pollSeconds ||
-        invocation.inputMediaType || invocation.stableInstructions) {
+    const inactiveSwitches = ['countFromResponse', 'stopOnTurn', 'verifyInputIds'];
+    const unsupported = Object.keys(invocation).filter(key => !workspaceEnvelope.has(key) && invocation[key] != null &&
+        !(invocation[key] === false && inactiveSwitches.includes(key)));
+    if (unsupported.length) return emitPreflight(action, Error('Unsupported Workspace invocation fields: ' + unsupported.join(', ') + '.'), emit);
+    if (!workspaceActions.has(action) || !/^agtch_[A-Za-z0-9_-]{1,240}$/.test(id ?? '') || !plainObject(params)) {
         return emitPreflight(action, Error('Workspace operations require the trigger channel ID and documented JSON parameters.'), emit);
     }
     if (!/^[A-Za-z0-9._~+/-]{12,4096}=*$/.test(token ?? '') || token.startsWith('sk-')) {
@@ -2286,6 +2295,7 @@ async function runApiInvocation(client, invocation, emit) {
         return emitPreflight(action, Error('starting_after requires streamed responses.retrieve or responses.multiagent.retrieve and a nonnegative sequence number.'), emit);
     }
     const transcript = responseStream && streaming ? trackResponseStream(startingAfter) : null;
+    const streamContent = transcript && trackResponseContent({ resumed: startingAfter !== undefined });
     const suppliedClientId = invocation.clientRequestId;
     const clientRequestId = suppliedClientId || randomUUID();
     const sessionId = idsFor(action, id, params);
@@ -2703,8 +2713,14 @@ async function runApiInvocation(client, invocation, emit) {
                     }
                 }
                 if (state.resourceStatus) receipt.resourceStatus = state.resourceStatus;
+                streamContent.observe(event);
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
                     recordResponseOutput(receipt, event.response);
+                    receipt.streamContentVerification = streamContent.verify(event.response,
+                        transcript.snapshot().state === 'contiguous-observed');
+                    if (receipt.streamContentVerification.state === 'mismatch') {
+                        recordResponseOutputVerification(receipt, receipt.streamContentVerification.reason);
+                    }
                     recordResponseStorage(receipt, event.response);
                     recordResponseUsage(receipt, event.response);
                     recordCacheDiagnostics(receipt, event.response, params.prompt_cache_options?.comparison_response_id);

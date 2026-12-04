@@ -53,6 +53,8 @@ attempts. Open the raw checkpoint to inspect their individual IDs.
    `artifactsCollected` describes local collection independently of Batch status.
    `artifactVerification.inputError` describes a failed input download.
    Local staging cleanup warnings appear alongside any confirmed result.
+   Explicit refusals and empty Response output arrays are reported separately
+   from artifact identity and count verification.
 2. Use `files.content` on the exact `input_file_id` and save its result
    as a second receipt. If a download was interrupted, collect the
    missing artifact individually and supply that receipt. A fresh
@@ -250,6 +252,8 @@ the MCP tools to read in the corresponding directory.
 It offers `find_action` and `update_status` (cached maintenance diagnostics), `list_jobs` when a checkpoint directory is configured,
 and `read_result` when a result directory is configured. For older jobs pass
 the returned `nextCursor` to `list_jobs` while `hasMore` is true.
+Use `.jsonl` for new checkpoints. Within the selected directory, the inventory
+also recognizes older journals with other names when their records carry a Legatus operation.
 A cursor belongs to the configured checkpoint directory instance. Restart
 without a cursor after replacing the directory or updating an older client.
 New or modified checkpoints may appear ahead of the cursor. Restart the listing to see them. Both CLI discovery
@@ -263,7 +267,10 @@ enforce this boundary. Result access is one regular UTF-8 file by basename up
 to 32 KiB. Supported extensions are `.json`, `.jsonl`, `.txt`, and `.md`.
 Unicode and spaces are supported. A refused result read can return a structured
 code such as `file_not_found`, `file_too_large` with `limitBytes`, or
-`invalid_utf8`. Use CLI or file tools for larger evidence. The server reads local data and uses no API key
+`invalid_utf8`. To read larger evidence in MCP, pass `offset: 0`, then pass the
+returned `nextOffset` and `fileVersion` with the same basename. Each page ends at a
+UTF-8 character boundary and reports `hasMore`. When a file changes, start again.
+Use CLI or file tools when the entire file is needed in one read. The server reads local data and uses no API key
 or remote operations. Use the launchers to submit API work.
 
 The stdio server supports the `initialize` handshake for MCP `2024-11-05`,

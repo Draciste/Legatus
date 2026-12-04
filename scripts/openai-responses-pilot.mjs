@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
-import { responseOutputIssue } from './openai-stream-integrity.mjs';
+import { responseOutputIssue, trackResponseContent } from './openai-stream-integrity.mjs';
 import { parseApiJson } from './openai-json.mjs';
 
 const websocketUrl = 'wss://api.openai.com/v1/responses';
@@ -238,6 +238,8 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         stream = raw ? client.readResponseEvents(raw, signal) : parsed.data;
                     }
                     row.eventJsonBytes = 0;
+                    const streamedContent = trackResponseContent();
+                    let sequence = 0, contiguous = true;
                     for await (const event of stream) {
                         if (!event || typeof event.type !== 'string') throw pilotError('invalid_response_event');
                         const bytes = Buffer.byteLength(JSON.stringify(event));
@@ -252,6 +254,10 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         }
                         if (event.type === 'response.output_text.delta') {
                             row.firstTextMs ??= Math.round(performance.now() - startedAt);
+                        }
+                        if (event.type !== 'keepalive') {
+                            contiguous &&= event.sequence_number === sequence++;
+                            streamedContent.observe(event);
                         }
                         const terminal = terminalStatuses.get(event.type);
                         if (event.type !== 'response.created' && event.type !== 'response.in_progress' && !terminal) continue;
@@ -278,6 +284,10 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         }
                         const outputIssue = responseOutputIssue(response);
                         if (outputIssue) throw pilotError('invalid_terminal_' + outputIssue.replaceAll('-', '_'));
+                        row.streamContentVerification = streamedContent.verify(response, contiguous);
+                        if (row.streamContentVerification.state === 'mismatch') {
+                            throw pilotError(row.streamContentVerification.reason.replaceAll('-', '_'));
+                        }
                         const output = response.output.flatMap(item => item.type === 'message' && item.role === 'assistant'
                             ? (item.content ?? []).filter(part => part.type === 'output_text').map(part => part.text) : []);
                         row.expectedOutput = output.join('').trim() === expectedText;

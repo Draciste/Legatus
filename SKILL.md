@@ -15,6 +15,8 @@ back to Codex. Invoke it as `$legatus`.
 ## Choose the local entry
 
 For updates or a version mismatch, [check the installation and the public release](references/releases.md). The direct Node runtime and the SDK selected by PowerShell can be inspected separately.
+For fresh dependency observations run `update check --fresh --only dependencies`.
+`update_status` reports recorded versions and their observation times.
 
 Follow the [installation guide](README.md#install-from-source) for a fresh
 checkout. Register the [bundled read-only MCP](references/workbench.md#read-only-mcp)
@@ -27,6 +29,8 @@ work offline. `version` reports the Legatus release. Live calls read `OPENAI_API
 For a review, include the actual material in `request.input` as text or an
 explicit file input. A local path mentioned in a prompt remains text.
 [Prepare review inputs](references/api-workflows.md#prepare-review-inputs).
+For a result larger than one MCP read, use `read_result` with `offset: 0`, then
+the returned `nextOffset` and `fileVersion`, or use a local file reader.
 
 The PowerShell launchers, local queue and job inventory are available on
 Linux, macOS and Windows. Use PowerShell 7.4+ on Linux/macOS and 7.2+ on

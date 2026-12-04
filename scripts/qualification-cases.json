@@ -1,0 +1,15 @@
+{
+  "scripts/tests/audit-repairs.test.mjs": [
+    "completed SSE reconciles emitted text with the same terminal item",
+    "resumed stream keeps partial prefixes distinct from contradictory final evidence",
+    "Workspace unsupported attachments never dispatch and inactive launcher flags still work",
+    "model retrieve uses a read and verifies the returned model ID",
+    "daily sharing expires at its UTC boundary while unrelated USD grants keep their validity",
+    "discovery separates local jobs funding and external scan status from unrelated API routes",
+    "verified Batch receipts expose refusal and empty output without changing identity verification"
+  ],
+  "scripts/tests/workbench.test.mjs": [
+    "MCP inventories real checkpoints with legacy names and ignores unrelated files",
+    "MCP paged result reading preserves UTF-8 boundaries and expires changed file versions"
+  ]
+}

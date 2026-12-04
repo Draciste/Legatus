@@ -64,7 +64,8 @@ Other `workload` values are `platform`, `workspace-agents`, `codex` and
 sharing supply `modelGroup` on both the request and its observation. Set
 `sharingEligible` only from confirmed project and workload evidence.
 Choose a freshness window in `validUntil` and preserve `expiresAt` when
-known. Estimate fit is numerical and advisory. The command keeps conflicting
+known. Daily sharing observations become stale at the next UTC midnight even
+when a supplied validity window extends beyond the reset. Estimate fit is numerical and advisory. The command keeps conflicting
 availability visible and leaves fit unknown for inapplicable, expired, stale,
 blocked or unpriced comparisons. Each observation is reported independently.
 

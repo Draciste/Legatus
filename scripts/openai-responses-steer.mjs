@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { connectWebSocket } from './openai-responses-pilot.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
-import { hasInvalidCompactionInput, responseOutputIssue } from './openai-stream-integrity.mjs';
+import { hasInvalidCompactionInput, responseOutputIssue, trackResponseContent } from './openai-stream-integrity.mjs';
 
 const control = Symbol('local-steer-input');
 const endpoint = 'https://api.openai.com/v1';
@@ -90,6 +90,13 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
         projectHint: token(projectHint), credentialRoute: 'openai-project-api-key', transport: 'websocket',
         dispatched: false, steerDispatch: 'not-attempted' };
     let checkpoint, socket, result, original, continuation, sentInput;
+    const originalContent = trackResponseContent(), continuationContent = trackResponseContent();
+    function observeContent(event) {
+        if (receipt.originalResponseId && (event.response_id === receipt.originalResponseId ||
+            !event.response_id && !original && !receipt.continuationResponseId)) originalContent.observe(event);
+        if (receipt.continuationResponseId && (event.response_id === receipt.continuationResponseId ||
+            !event.response_id && original && !continuation)) continuationContent.observe(event);
+    }
     const warnings = [];
     const record = async (phase, bestEffort = true) => {
         if (!checkpoint) return;
@@ -127,7 +134,8 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
             if (!matchesParent(responseResult, originalParent)) throw fail('unexpected_original_parent');
             original = responseResult;
             receipt.originalStatus = original.status;
-            receipt.originalOutputIssue = responseOutputIssue(original);
+            receipt.originalStreamContent = originalContent.verify(original, false);
+            receipt.originalOutputIssue = responseOutputIssue(original) ?? receipt.originalStreamContent.reason;
             receipt.originalUsageIssue = responseUsageIssue(original.usage);
             await record('original_terminal');
         };
@@ -163,6 +171,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                     await observeOriginal(terminalResponse(event));
                     break;
                 }
+                if (typeof event?.type === 'string' && laneMatches(event)) observeContent(event);
                 if (!socket.hasPendingEvents()) break;
                 continue;
             }
@@ -189,6 +198,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                 if (original || !socket.hasPendingEvents()) break;
                 continue;
             }
+            observeContent(event);
             if (event.type === 'response.created') {
                 const id = event.response?.id;
                 if (!validId(id, 'resp_') || event.response.object !== 'response') throw fail('invalid_response_identity');
@@ -270,7 +280,8 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                     if (!matchesParent(responseResult, receipt.originalResponseId)) throw fail('unexpected_continuation_parent');
                     continuation = responseResult;
                     receipt.continuationStatus = continuation.status;
-                    receipt.continuationOutputIssue = responseOutputIssue(continuation);
+                    receipt.continuationStreamContent = continuationContent.verify(continuation, false);
+                    receipt.continuationOutputIssue = responseOutputIssue(continuation) ?? receipt.continuationStreamContent.reason;
                     receipt.continuationUsageIssue = responseUsageIssue(continuation.usage);
                     await record('continuation_terminal');
                     result = { outcome: receipt.continuationOutputIssue ? 'continuation-output-unverified' :

@@ -350,7 +350,7 @@ if ($Cursor) {
     $afterName = $decoded.Substring($cut+1)
     if (!$afterName -or $afterTicks -lt 0 -or $afterTicks -gt [datetime]::MaxValue.Ticks) { throw 'Invalid job cursor.' }
 }
-[IO.FileInfo[]]$files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Filter '*.jsonl' |
+[IO.FileInfo[]]$files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Force |
     Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
 [Array]::Sort($files,[Comparison[IO.FileInfo]]{
     param($left,$right)
@@ -365,6 +365,7 @@ $jobs = @(foreach ($file in $files) {
     if ($Cursor -and ($ticks -gt $afterTicks -or ($ticks -eq $afterTicks -and [string]::CompareOrdinal($file.Name,$afterName) -le 0))) { continue }
     $job = Read-Checkpoint $file
     if ($job.state -eq 'no_checkpoint_records') { continue }
+    if ($file.Extension -ine '.jsonl' -and !$job.PSObject.Properties['operation']) { continue }
     $job
     if (++$returned -eq $Limit) {
         $boundary = "$ticks" + [char]10 + $file.Name

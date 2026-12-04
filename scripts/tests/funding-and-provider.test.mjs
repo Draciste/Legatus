@@ -81,6 +81,33 @@ test('session update keeps the existing identity and distinguishes future config
     assert.equal(reset.result.receipt.daybreak.configurationState, 'unconfirmed');
 });
 
+test('locked SDK keeps supplied access configuration, explicit null and omission distinct on the wire', async () => {
+    const id = 'sess_fixture';
+    const captured = [];
+    const workspace = fileURLToPath(new URL('../agents-sdk/', import.meta.url));
+    const client = await buildClient('project-fixture', workspace, async (url, options) => {
+        const body = JSON.parse(options.body);
+        captured.push({ path: new URL(url).pathname, method: options.method, body });
+        return Response.json({ object: 'agent.session', id, status: 'idle',
+            ...(body.access_programs ? { access_programs: body.access_programs } : {}) });
+    });
+    const requests = [{ access_programs: { cyber: 'standard' } }, { access_programs: null }];
+    const states = [];
+    for (const request of requests) {
+        const { exit, result } = await invoke(client, 'sessions.update', request, { id });
+        assert.equal(exit, 0);
+        states.push(result.receipt.daybreak.configurationState);
+    }
+    // Omission passes only the ordinary update through the same provider route.
+    const unset = { metadata: { origin: 'fixture' } };
+    const { exit } = await invoke(client, 'sessions.update', unset, { id });
+    assert.equal(exit, 0);
+    assert.deepEqual(states, ['confirmed', 'unconfirmed']);
+    assert.deepEqual(captured, [...requests, unset].map(body => ({
+        path: '/v1/agents/sessions/' + id, method: 'POST', body,
+    })));
+});
+
 test('admin Health alert reads bind the notification and pass the project owner through', async () => {
     const id = 'alertnotif_fixture';
     const alert = { id, object: 'health.alert', type: 'triggered', occurred_at: 1796329000, alert_rule_id: 'alertrule_fixture' };

@@ -92,6 +92,70 @@ export function validCompactionItem(item) {
     return typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0;
 }
 
+const streamedFields = {
+    output_text: ['text', true], refusal: ['refusal', true],
+    function_call_arguments: ['arguments', false], custom_tool_call_input: ['input', false],
+};
+
+// Store only digests of observed content. Hash UTF-16 code units so a JS
+// surrogate pair split across events compares identically to the final field.
+export function trackResponseContent({ resumed = false } = {}) {
+    const parts = new Map();
+    let incomplete = resumed, issue;
+    const fingerprint = text => createHash('sha256').update(text, 'utf16le').digest('hex');
+    return {
+        observe(event) {
+            const match = /^response\.(output_text|refusal|function_call_arguments|custom_tool_call_input)\.(delta|done)$/.exec(event.type);
+            if (!match) return;
+            const [, kind, phase] = match;
+            const [field, content] = streamedFields[kind];
+            const { item_id: id, output_index: output, content_index: part } = event;
+            const value = event[phase === 'delta' ? 'delta' : field];
+            if (typeof id !== 'string' || !id || !Number.isSafeInteger(output) || output < 0 ||
+                (content && (!Number.isSafeInteger(part) || part < 0)) || typeof value !== 'string') {
+                incomplete = true;
+                return;
+            }
+            const key = JSON.stringify([kind, output, content ? part : null]);
+            let record = parts.get(key);
+            if (!record) {
+                if (parts.size >= 4096) { incomplete = true; return; }
+                record = { id, kind, output, part, field, content, hash: createHash('sha256'), hasDelta: false };
+                parts.set(key, record);
+            }
+            if (record.id !== id) { issue ??= 'stream-item-identity'; return; }
+            if (phase === 'done') {
+                const digest = fingerprint(value);
+                if (record.done && record.done !== digest) issue ??= 'stream-done-conflict';
+                record.done = digest;
+            } else if (record.done) {
+                issue ??= 'stream-delta-after-done';
+            } else {
+                record.hasDelta = true;
+                record.hash.update(value, 'utf16le');
+            }
+        },
+        verify(response, contiguous = true) {
+            if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
+            for (const record of parts.values()) {
+                const item = response.output[record.output];
+                const value = record.content ? item?.content?.[record.part] : item;
+                const kind = record.content ? record.kind : record.kind === 'function_call_arguments' ? 'function_call' : 'custom_tool_call';
+                if (item?.id !== record.id || value?.type !== kind || typeof value[record.field] !== 'string') {
+                    issue ??= 'stream-output-part-missing';
+                    continue;
+                }
+                const expected = fingerprint(value[record.field]);
+                if (record.done && record.done !== expected || !resumed && contiguous && record.hasDelta &&
+                    record.hash.copy().digest('hex') !== expected) issue ??= 'stream-output-content-mismatch';
+            }
+            return issue ? { state: 'mismatch', reason: issue } :
+                { state: parts.size ? incomplete || !contiguous ? 'partial' : 'observed-parts-match' : 'not-assessed',
+                    observedParts: parts.size };
+        },
+    };
+}
+
 export function hasInvalidCompactionInput(input) {
     return Array.isArray(input) && input.some(item => item?.type === 'compaction' && !validCompactionItem(item));
 }

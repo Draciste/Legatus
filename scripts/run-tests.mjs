@@ -1,0 +1,43 @@
+import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const tests = new URL('./tests/', import.meta.url);
+const args = process.argv.slice(2);
+if (args.length > 1 || args.some(arg => !['--list', '--qualify'].includes(arg))) {
+    throw Error('Usage: node scripts/run-tests.mjs [--list | --qualify]');
+}
+const files = readdirSync(tests, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.test.mjs'))
+    .map(entry => path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+    .sort();
+if (files.length === 0) throw Error('Legatus test directory contains no Node suites.');
+console.log(JSON.stringify({ nodeSuites: files }));
+if (!args.includes('--list')) {
+    const env = { ...process.env };
+    const reporters = [];
+    if (args.includes('--qualify')) {
+        const required = JSON.parse(readFileSync(new URL('./qualification-cases.json', import.meta.url), 'utf8'));
+        for (const [file, names] of Object.entries(required)) {
+            if (!files.includes(file) || !Array.isArray(names) || !names.length ||
+                names.some(name => typeof name !== 'string' || !name.trim()) || new Set(names).size !== names.length) {
+                throw Error('Invalid required qualification cases for ' + file);
+            }
+        }
+        for (const key of Object.keys(env)) {
+            if (/^(NODE_OPTIONS|NODE_TEST_CONTEXT)$/i.test(key)) delete env[key];
+        }
+        env.QUALIFICATION_TEST_FILES = JSON.stringify(files);
+        env.QUALIFICATION_NAMED_CASES = JSON.stringify(required);
+        reporters.push('--test-reporter=spec', '--test-reporter-destination=stdout',
+            '--test-reporter=' + new URL('test-qualification.mjs', import.meta.url).href,
+            '--test-reporter-destination=stderr');
+    }
+    const child = spawnSync(process.execPath, ['--test', ...reporters, ...files], {
+        cwd: root, env, stdio: 'inherit', windowsHide: true,
+    });
+    if (child.error) throw child.error;
+    process.exitCode = child.status ?? 1;
+}

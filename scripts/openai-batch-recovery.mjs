@@ -126,6 +126,14 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                     row.response.body?.object === 'response' && row.response.body.status !== 'completed')) {
                     observed.nonfinalResponses = (observed.nonfinalResponses ?? 0) + 1;
                 }
+                const body = row.response?.body;
+                if (result === 'returned' && body?.object === 'response' && body.status === 'completed' && Array.isArray(body.output)) {
+                    if (body.output.length === 0) observed.emptyResponseOutputs = (observed.emptyResponseOutputs ?? 0) + 1;
+                    if (body.output.some(item => item?.type === 'message' && Array.isArray(item.content) &&
+                        item.content.some(part => part?.type === 'refusal'))) {
+                        observed.refusalResponses = (observed.refusalResponses ?? 0) + 1;
+                    }
+                }
             }, signal);
         }
     } catch {

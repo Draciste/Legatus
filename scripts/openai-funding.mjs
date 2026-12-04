@@ -37,7 +37,9 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
         }
         const scopeMatches = identifier(scope[source.scope]) && scope[source.scope] === row.scopeId;
         const applicable = source.workloads.includes(workload) && scopeMatches;
-        const fresh = checkedAt <= now && now <= validUntil;
+        const dailyWindowChanged = row.kind === 'daily-sharing' &&
+            Math.floor(checkedAt / 86400000) !== Math.floor(now / 86400000);
+        const fresh = checkedAt <= now && now <= validUntil && !dailyWindowChanged;
         const expired = expiresAt !== null && expiresAt <= now;
         const unavailable = row.available === false || row.outcome === 'credits_exhausted' || signedBalance;
         const contradictory = (unavailable && row.remaining > 0) ||
@@ -48,7 +50,8 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
         return { kind: row.kind, scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
             validUntil: row.validUntil, expiresAt: row.expiresAt ?? null, unit: row.unit, remaining: row.remaining ?? null,
             availability: contradictory ? 'conflicting' : unavailable ? 'blocked' : row.available === true ? 'available' : 'unknown',
-            outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits };
+            outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits,
+            ...(dailyWindowChanged ? { freshnessReason: 'daily-utc-window-changed' } : {}) };
     });
     return { workload, observations: records, advisoryOnly: true,
         note: 'Observations are independent. Compare the intended route with current provider evidence before dispatch.' };

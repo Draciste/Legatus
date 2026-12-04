@@ -284,14 +284,18 @@ For incidental live API checks the AI initiates for its own workflow, consider
 when they can adequately perform the check.
 
 ```text
-node --test "scripts/tests/*.test.mjs"
+node scripts/run-tests.mjs
 pwsh -NoProfile -File scripts/tests/delegation.test.ps1
 pwsh -NoProfile -File scripts/tests/buffered-portability.test.ps1
 pwsh -NoProfile -File scripts/tests/runtime-repair.test.ps1
 python .github/scripts/test-release.py
 ```
 
-Tests use synthetic requests and local fixtures. The runtime repair test
+Tests use synthetic requests and local fixtures. The Node runner discovers
+suites recursively and prints the selected files. Add `--list` to inspect the
+selection without running the tests. Use `--qualify` to reproduce the CI Node
+run. Its test child omits inherited Node filtering options and each selected
+file needs an executed passing test. The runtime repair test
 installs the pinned dependencies in temporary state and needs access to
 the package registry or a suitable npm cache. The Python release tests use Git,
 Node.js and the standard library. They exercise local archive integrity and

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$ManifestDirectory)
+param([Parameter(Mandatory)][string]$ManifestDirectory, [switch]$ResolveSelected)
 
 . (Join-Path $PSScriptRoot 'OpenAiLocalJson.ps1')
 . (Join-Path $PSScriptRoot 'OpenAiPlatform.ps1')
@@ -31,6 +31,16 @@ $legacy = Join-Path $root $version
 $legacyLock = Join-Path $legacy 'package-lock.json'
 if (!(Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $legacyLock -PathType Leaf) -and
     (Get-FileHash -LiteralPath $legacyLock).Hash -eq $hash) { $target = $legacy }
+
+if ($ResolveSelected) {
+    if (!(Test-Path -LiteralPath $target) -and (Test-LegatusSdkInstalled $manifest)) { $target = $manifest }
+    $runtimeLock = Join-Path $target 'package-lock.json'
+    if (!(Test-Path -LiteralPath $runtimeLock -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $runtimeLock).Hash -ne $hash) {
+        throw 'The SDK runtime is missing or its lock differs. See the runtime-maintenance guide.'
+    }
+    if (!(Test-LegatusSdkInstalled $target)) { throw 'The optional Agents API runtime is missing. See references/agents-api.md.' }
+}
 
 [pscustomobject]@{ Root = $root; Runtime = $target; Version = $version; Hash = $hash;
     Lock = $sourceLock; Package = $sourcePackage }

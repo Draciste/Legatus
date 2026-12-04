@@ -144,7 +144,7 @@ const intentWords = {
     search: 'search find hledej hledat vyhledej vyhledat hledani vyhledavani',
     start: 'create start launch submit generate trigger delegate upload transfer zaloz zalozit spust spustit vytvor vytvorit deleguj nahraj nahrat',
     delete: 'delete remove smaz smazat odstran odstranit odeber odebrat',
-    recover: 'recover resume obnov obnovit',
+    recover: 'recover resume obnov obnovit restaurer',
     monitor: 'watch stream follow wait cekej cekat sleduj sledovat',
     edit: 'edit update uprav upravit zmen zmenit',
     steer: 'steer preorientuj',
@@ -154,7 +154,7 @@ const intentWords = {
 const subjectWords = {
     batches: 'batch batches davka davku davky davce davek',
     sessions: 'session sessions relace relaci relacich',
-    responses: 'response responses odpoved odpovedi odpovedich',
+    responses: 'response responses reponse reponses odpoved odpovedi odpovedich',
     'responses.multiagent': 'multiagent multiagents multiagentni',
     vectorstores: 'vector vectorstore vectorstores vektorove vektorovem vektorovych',
     files: 'file files soubor souboru soubory',
@@ -199,11 +199,20 @@ const matchesVocabulary = (words, vocabulary) => Object.entries(vocabulary)
 
 function discoverSubjects(words) {
     let subjects = matchesVocabulary(words, subjectWords);
-    const checkpoint = words.some(word => /^checkpoints?$/.test(word));
+    const checkpoint = words.some(word => /^(?:checkpoints?|checkpointu|checkpointy|checkpointech)$/.test(word));
     const local = words.some(word => ['local', 'offline', 'mistni', 'lokalni', 'mistnich', 'lokalnich'].includes(word));
     const job = words.some(word => ['job', 'jobs', 'uloha', 'ulohu', 'ulohy', 'uloh', 'uloze'].includes(word));
     const remote = words.some(word => ['remote', 'server', 'vzdaleny', 'vzdalenou', 'vzdalenych'].includes(word));
     if (checkpoint && !remote || local && job) return ['jobs'];
+    if (words.includes('defense') && words.includes('factory')) return ['defense-factory.status'];
+    if (words.some(word => ['balance', 'remaining', 'zbyva', 'zbytek', 'zustatek'].includes(word)) &&
+        (words.some(word => ['credit', 'credits', 'kredit', 'kredity', 'kreditu'].includes(word)) ||
+         words.some(word => ['daily', 'denni', 'complimentary', 'free'].includes(word)) &&
+         words.some(word => ['tokens', 'tokeny', 'tokenu'].includes(word)))) return ['funding'];
+    if (words.some(word => ['saved', 'ulozeny', 'ulozeneho', 'ulozene'].includes(word)) &&
+        words.some(word => ['result', 'results', 'vysledek', 'vysledku', 'vysledky'].includes(word))) return ['result.read'];
+    if (!subjects.length && words.some(word => ['token', 'tokens', 'tokeny', 'tokenu'].includes(word)) &&
+        words.some(word => ['input', 'prompt', 'zadani', 'vstup', 'vstupu'].includes(word))) return ['responses'];
     if (words.some(word => ['update','updates','aktualizace','aktualizaci'].includes(word)) &&
         words.some(word => ['status','stav','stavu','cached'].includes(word)) &&
         !subjects.length) return ['update.status'];
@@ -233,6 +242,7 @@ function discoverSubjects(words) {
 
 function routeFor(action) {
     if (action === 'jobs') return { resource: 'jobs', intent: 'read' };
+    if (['funding', 'defense-factory.status', 'result.read'].includes(action)) return { resource: action, intent: 'read' };
     if (action === 'live.audio') return { resource: 'live.audio', intent: 'start' };
     const split = action.lastIndexOf('.');
     if (action === 'containers.files.content.retrieve') return { resource: 'containers.files', intent: 'read' };
@@ -269,14 +279,19 @@ export function discover(query, limit = 5) {
             [name, { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs', input }])),
         jobs: { kind: 'local', credential: 'none', interface: 'openai-jobs.ps1', input: 'checkpoint directory, -WithNext',
             mcp: { tool: 'list_jobs', requires: 'configured checkpoint directory and PowerShell 7' } },
+        'result.read': { kind: 'local', credential: 'none', interface: 'MCP read_result',
+            input: 'exact result basename in the configured directory', mcp: { tool: 'read_result' } },
+        'defense-factory.status': { kind: 'integration', interface: 'Daybreak Defense Factory plugin',
+            input: 'connected workspace and scan identity; see references/funding.md#daybreak-defense-factory',
+            credential: 'connected-host', usesNetwork: true },
         'responses.delegate': { kind: 'write', interface: 'openai-delegate.ps1', usesNetwork: true,
             mutatesRemoteState: true, startsJob: true, cost: 'provider-dependent',
             input: 'Submit/Status; shared local pool; background=true and store=true for Submit' },
     };
     const exact = query.trim().toLowerCase()
         .replace(/^work\.estimate$/, 'estimate');
-    const estimation = words.some(word => ['cost','price','cena','cenu','naklady'].includes(word)) &&
-        words.some(word => ['advisory','estimate','odhad','orientacni','calculate','spocitej'].includes(word));
+    const estimation = words.some(word => ['cost','price','cena','cenu','naklady','stat'].includes(word)) &&
+        words.some(word => ['advisory','estimate','odhad','orientacni','calculate','spocitej','kolik'].includes(word));
     const continuation = words.some(word => ['resume','continue','pokracuj','navaz'].includes(word)) &&
         words.some(word => ['stream','toku','tok'].includes(word)) &&
         words.some(word => ['response','odpoved','odpovedi'].includes(word));
@@ -292,6 +307,9 @@ export function discover(query, limit = 5) {
         if (!intents.includes('read')) intents.push('read');
     }
     const subjects = discoverSubjects(words.filter(word => word !== 'upload' || intents.includes('read')));
+    if (subjects[0] === 'responses' && intents.length === 2 && intents.includes('count') && intents.includes('read')) {
+        intents.splice(intents.indexOf('read'), 1);
+    }
     if (subjects[0] === 'update.status' && intents.includes('edit') &&
         !words.some(word => word !== 'update' && intentWords.edit.split(' ').includes(word))) {
         intents.splice(intents.indexOf('edit'), 1);
@@ -332,7 +350,7 @@ export function discover(query, limit = 5) {
         const compatible = !intent || sameIntent ||
             (intent === 'recover' && ['read', 'monitor'].includes(routeIntent)) ||
             (intent === 'search' && (subject === 'vectorstores.files' && action === 'vectorstores.files.list' ||
-                subject === 'models' && action === 'models.list' || action === 'jobs'));
+                subject === 'models' && action === 'models.list' || subject === 'batches' && action === 'batches.list' || action === 'jobs'));
         if (!exactMatch && (!compatible || !subjectMatch(subject, action, resource, intent) ||
             (affectsRemote && (!sameResource || !sameIntent)))) return [];
         const explicitContent = contentRequested && !metadataRequested && Object.hasOwn(contentActions, subject);

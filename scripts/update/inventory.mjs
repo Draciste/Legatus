@@ -72,7 +72,7 @@ async function binary(name) {
 async function output(file, args, probeEnv = {}) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([k]) =>
-      /^(PATH|SystemRoot|WINDIR|HOME|USERPROFILE|TMP|TEMP|LANG|LOCALAPPDATA)$/i.test(k)
+      /^(PATH|SystemRoot|WINDIR|HOME|USERPROFILE|TMP|TEMP|LANG|LOCALAPPDATA|XDG_STATE_HOME)$/i.test(k)
     )
   );
   const result = await exec(file, args, {
@@ -300,6 +300,24 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
       } catch {
         row.diagnostic = 'Cannot read PowerShell version';
       }
+      const state = process.env.LEGATUS_STATE_DIR;
+      try {
+        const selected = JSON.parse(await output(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+          '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $env:LEGATUS_SELECTOR -ManifestDirectory $env:LEGATUS_MANIFEST -ResolveSelected | ConvertTo-Json -Compress'],
+        { LEGATUS_SELECTOR: path.join(ctx.root, 'scripts', 'Get-OpenAiRuntime.ps1'), LEGATUS_MANIFEST: runtime,
+          ...(state ? { LEGATUS_STATE_DIR: state } : {}) }));
+        if (!path.isAbsolute(selected.Runtime)) throw Error('SDK selector returned no path');
+        const packages = await npmRows(selected.Runtime, async () => ({ latest: null }));
+        for (const sdk of rows.filter(dep => dep.owner === 'project lockfile')) {
+          const observed = packages.find(dep => dep.name === sdk.name);
+          sdk.powerShell = { state: observed?.installed ? 'observed' : 'missing', source: observed?.source ?? null,
+            installed: observed?.installed ?? null, matchesPin: sdk.wanted === observed?.installed };
+        }
+      } catch {
+        for (const sdk of rows.filter(dep => dep.owner === 'project lockfile')) {
+          sdk.powerShell = { state: 'selection-unverified', installed: null, matchesPin: null };
+        }
+      }
       Object.assign(
         row,
         await available('https://api.github.com/repos/PowerShell/PowerShell/releases/latest', (r) =>
@@ -339,6 +357,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     }
   }
   for (const row of rows) {
+    row.localObservedAt = now;
     if (validVersion(row.latest) && validVersion(row.installed))
       row.newer = compare(row.latest, row.installed) > 0;
     if (row.wanted) row.matchesPin = row.wanted === row.installed;

@@ -56,6 +56,36 @@ function mcpReplies(dir, requests, { isolatedPath = false, powerShell = '', enve
     });
 }
 
+test('MCP inventories real checkpoints with legacy names and ignores unrelated files', () => fixture(async dir => {
+    const client = { responses: { create: () => ({ asResponse: async () => Response.json({ object: 'response',
+        id: 'resp_fixture', status: 'completed', store: false, output: [] }) }) } };
+    const receipt = path.join(dir, 'obnova 日本 bez přípony');
+    await runInvocation(client, { action: 'responses.create', request: { model: 'gpt-4o-mini', input: 'audit' },
+        checkpointPath: receipt }, () => {});
+    await writeFile(path.join(dir, 'unrelated.txt'), 'unrelated file\n');
+    const [, result] = mcpReplies(dir, [['tools/call', { name: 'list_jobs', arguments: { limit: 30 } }]]);
+    assert.deepEqual(JSON.parse(result.content[0].text).jobs.map(row => path.basename(row.checkpoint)), [path.basename(receipt)]);
+}));
+
+test('MCP paged result reading preserves UTF-8 boundaries and expires changed file versions', () => fixture(async dir => {
+    const name = 'výsledek 日本.md';
+    const filename = path.join(dir, name);
+    const original = 'a'.repeat(32767) + '🚀\ufeffŽ日本';
+    await writeFile(filename, original);
+    function call(args) { return mcpReplies(dir, [['tools/call', { name: 'read_result', arguments: { name, ...args } }]])[1]; }
+    const first = JSON.parse(call({ offset: 0 }).content[0].text);
+    assert.equal(first.nextOffset, 32767);
+    assert.equal(first.hasMore, true);
+    const second = JSON.parse(call({ offset: first.nextOffset, fileVersion: first.fileVersion }).content[0].text);
+    assert.equal(first.text + second.text, original);
+    assert.equal(second.hasMore, false);
+    assert.equal(call({ offset: first.nextOffset }).structuredContent.code, 'invalid_tool_input');
+    assert.equal(call({ offset: first.nextOffset + 1, fileVersion: first.fileVersion }).structuredContent.code, 'invalid_utf8');
+    await writeFile(filename, original + '!');
+    assert.equal(call({ offset: first.nextOffset, fileVersion: first.fileVersion }).structuredContent.code, 'file_changed');
+    assert.equal(call({}).structuredContent.code, 'file_too_large');
+}));
+
 test('Workspace keeps admitted runs and distinguishes status and link evidence through MCP', () => fixture(async dir => {
     const id = 'agtch_fixture';
     const runId = 'apirun_fixture';

@@ -28,7 +28,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Let the tag run own a simultaneous branch and tag push
+      - name: Select branch testing or refer to the matching tag run
         id: select
         shell: bash
         run: |
@@ -36,6 +36,7 @@ jobs:
           tagged=$(git rev-parse -q --verify "refs/tags/v${version}^{commit}" || true)
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch && "$tagged" == "$GITHUB_SHA" ]]; then
             echo "test=false" >> "$GITHUB_OUTPUT"
+            echo "Branch portability tests were skipped. Check the completed matrix for tag v${version} on this commit." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "test=true" >> "$GITHUB_OUTPUT"
           fi
@@ -145,7 +146,7 @@ jobs:
       - name: Test Node and MCP
         env:
           LEGATUS_TEST_REQUIRE_POWERSHELL: '1'
-        run: node --test "scripts/tests/*.test.mjs"
+        run: node scripts/run-tests.mjs --qualify
       - name: Test PowerShell compatibility and recovery
         shell: pwsh
         run: |

@@ -33,7 +33,7 @@ are left intact. Use this option on a fresh or full-input request. On a
 stored continuation, rely on the already-established prefix or supply the
 full context deliberately. Verify support for the model in use rather than extrapolating
 GPT-6.2 placement to older models.
-[GPT-6.2 migration](https://developers.openai.com/api/docs/guides/latest-model#migration-quickstart) ·
+[GPT-6.2 migration](https://developers.openai.com/api/docs/guides/latest-model#gpt-6.2-astra-migration-quickstart) ·
 [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ## Request-level input token counts

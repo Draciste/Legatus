@@ -10,6 +10,16 @@ from pathlib import Path
 
 REPO = "Draciste/Legatus"
 
+# Release requirements are independent of the workflow job inventory.
+FULL_SUITE = ("Verify the installed archive inventory", "Test Node and MCP",
+              "Test PowerShell compatibility and recovery", "Test PowerShell fallback discovery and delegation")
+REQUIRED_PLATFORM_STEPS = {
+    "test (ubuntu-24.04, x64)": FULL_SUITE,
+    "test (macos-26, arm64)": FULL_SUITE,
+    "test (windows-2025, x64)": FULL_SUITE,
+    "test (ubuntu-24.04, x64, LTS)": FULL_SUITE,
+}
+
 
 def gh(*args):
     return subprocess.check_output(["gh", *args], text=True, encoding="utf-8").strip()
@@ -91,6 +101,46 @@ def publish(folder, tag, commit):
     print(published["html_url"])
 
 
+def attempt_jobs(route, attempt):
+    endpoint = f"{route}/attempts/{attempt}/jobs?per_page=100"
+    first = api(endpoint)
+    rows = list(first["jobs"])
+    for page in range(2, (first["total_count"] + 99) // 100 + 1):
+        rows.extend(api(f"{endpoint}&page={page}")["jobs"])
+    if len(rows) != first["total_count"] or len({job["id"] for job in rows}) != len(rows):
+        raise ValueError("Incomplete or ambiguous platform job inventory")
+    return rows
+
+
+def require_job(rows, name, steps, commit, run_id):
+    jobs = [row for row in rows if row["name"] == name]
+    if not jobs:
+        return False
+    if len(jobs) == 1:
+        job = jobs[0]
+        if (job["status"] == "completed" and job["conclusion"] == "success"
+                and job["head_sha"] == commit and str(job["run_id"]) == run_id):
+            current = job.get("steps") or []
+            if all(len(matches := [step for step in current if step["name"] == required]) == 1
+                   and matches[0]["status"] == "completed" and matches[0]["conclusion"] == "success"
+                   for required in steps):
+                return True
+    raise ValueError(f"The release archive has not passed the platform matrix: {name}")
+
+
+def require_platform_matrix(route, current_attempt, bundle_attempt, current_jobs, commit, run_id):
+    missing = dict(REQUIRED_PLATFORM_STEPS)
+    for attempt in range(current_attempt, bundle_attempt - 1, -1):
+        rows = current_jobs if attempt == current_attempt else attempt_jobs(route, attempt)
+        # A newer failed or skipped job cannot fall back to an older success.
+        for name, steps in tuple(missing.items()):
+            if require_job(rows, name, steps, commit, run_id):
+                del missing[name]
+        if not missing:
+            return
+    raise ValueError("The release archive has not passed the platform matrix: missing " + ", ".join(missing))
+
+
 def publish_tested_run(tag, run_id):
     if not re.fullmatch(r"v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", tag) or not re.fullmatch(r"[1-9]\d*", run_id):
         raise ValueError("Expected a stable tag and numeric GitHub Actions run ID")
@@ -105,21 +155,30 @@ def publish_tested_run(tag, run_id):
     if run["status"] != "completed":
         gh("run", "watch", run_id, "--repo", REPO, "--exit-status", "--interval", "20")
     finished = api(route)
-    if finished["conclusion"] != "success" or not any(
-        job["name"] == "Release archive verified" and job["conclusion"] == "success"
-        for job in api(route + "/jobs?per_page=100")["jobs"]
-    ):
+    attempt = finished["run_attempt"]
+    if (finished["status"] != "completed" or finished["conclusion"] != "success"
+            or type(attempt) is not int or attempt < 1):
+        raise ValueError("The release archive has not passed the platform matrix")
+    current_jobs = attempt_jobs(route, attempt)
+    if not require_job(current_jobs, "Release archive verified",
+                       ("Record the archive accepted by every test job",), commit, run_id):
         raise ValueError("The release archive has not passed the platform matrix")
     with tempfile.TemporaryDirectory() as tmp:
-        gh("run", "download", run_id, "-R", REPO, "--name", "release-proof-" + str(finished["run_attempt"]), "--dir", tmp)
+        gh("run", "download", run_id, "-R", REPO, "--name", "release-proof-" + str(attempt), "--dir", tmp)
         proof = json.loads((Path(tmp) / "proof.json").read_bytes())
-        if (proof["GITHUB_SHA"] != commit or proof["GITHUB_RUN_ID"] != run_id or
-            not re.fullmatch("release-" + commit + r"-[1-9]\d*", proof["BUNDLE"])):
+        bundle = re.fullmatch("release-" + commit + r"-([1-9]\d*)", proof["BUNDLE"])
+        if (proof["GITHUB_SHA"] != commit or proof["GITHUB_RUN_ID"] != run_id or not bundle
+                or int(bundle[1]) > attempt):
             raise ValueError("Portability receipt does not identify this run's archive")
+        require_platform_matrix(route, attempt, int(bundle[1]), current_jobs, commit, run_id)
         folder = Path(tmp) / "assets"
         gh("run", "download", run_id, "-R", REPO, "--name", proof["BUNDLE"], "--dir", str(folder))
         if hashlib.sha256((folder / ("Legatus-" + tag + ".zip")).read_bytes()).hexdigest() != proof["DIGEST"]:
             raise ValueError("Download differs from the archive used by the platform matrix")
+        latest = api(route)
+        if (latest["status"], latest["conclusion"], latest["run_attempt"], latest["head_sha"]) != (
+                "completed", "success", attempt, commit):
+            raise ValueError("The portability run changed before publication")
         publish(folder, tag, commit)
 
 

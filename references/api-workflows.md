@@ -183,6 +183,12 @@ stored resource deliberately with `responses.cancel` or `responses.delete`
 as supported, after reading its remote state. The local deadline bounds I/O
 and polling. A stalled local sink can delay process exit.
 
+`streamContentVerification` describes the match between observed text,
+refusals and tool arguments and their parts in the final Response. A mismatch
+keeps the events available and makes the output unverified. A resumed stream
+can compare fully reported `.done` fields while its earlier deltas remain
+unobserved. The receipt distinguishes a partial observation from a mismatch.
+
 Keep each attempt in a new checkpoint file. `-ProjectHint` is a local label
 only. The offline inventory reads complete JSONL receipt records and can show
 both older PowerShell receipts and newer SDK receipts. It does not dispatch

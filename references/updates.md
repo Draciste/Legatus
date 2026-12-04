@@ -10,6 +10,11 @@ node scripts/openai-agents.mjs update plan
 
 `status` reads the last observation offline. `check --only product` and `check --only dependencies` select a scope. Results are JSON and include the installed version, source of an observation, available version, timestamp and errors. A failed refresh retains the last successful observation. Use `--fresh` to bypass normal expiry. Rate-limit backoff still applies. Routine checks normally run at most once per day for the product and once a week for dependencies, per installation. The CLI writes notices to stderr and keeps stdout for results. MCP supplies cached notices at initialize, fresh notices through protocol logging and a read-only `update_status` tool.
 
+For each pinned SDK package, `installed` describes the direct Node installation.
+`powerShell` records the SDK found by the same selector as the PowerShell launcher
+when available. `localObservedAt` belongs to the actual dependency observation.
+Use the corresponding `doctor` to prove that a launcher can load its selected SDK.
+
 ## Select an update policy
 
 ```text

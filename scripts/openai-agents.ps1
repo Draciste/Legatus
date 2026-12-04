@@ -166,16 +166,8 @@ if (!$rawRequest -and $payloadBytes -gt $maxRequestBytes) {
 $sdk = ''
 if (!$workspace) {
     $manifestDir = if ($RuntimeManifestDirectory) { Resolve-PathArgument $RuntimeManifestDirectory } else { Join-Path $PSScriptRoot 'agents-sdk' }
-    $runtime = & (Join-Path $PSScriptRoot 'Get-OpenAiRuntime.ps1') -ManifestDirectory $manifestDir
+    $runtime = & (Join-Path $PSScriptRoot 'Get-OpenAiRuntime.ps1') -ManifestDirectory $manifestDir -ResolveSelected
     $sdk = $runtime.Runtime
-    if (!(Test-Path -LiteralPath $sdk) -and (Test-LegatusSdkInstalled $manifestDir)) {
-        $sdk = $manifestDir
-    }
-    $runtimeLock = Join-Path $sdk 'package-lock.json'
-    if (!(Test-Path -LiteralPath $runtimeLock -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $runtimeLock).Hash -ne $runtime.Hash) {
-        throw 'The SDK runtime is missing or its lock differs. See the runtime-maintenance guide.'
-    }
 }
 $node = Get-LegatusNode
 $entry = Join-Path $PSScriptRoot 'openai-agents.mjs'

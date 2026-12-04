@@ -35,10 +35,36 @@ class PublisherTests(unittest.TestCase):
                         repository={"full_name": self.repo}, head_repository={"full_name": self.repo},
                         status="completed", conclusion="success", run_attempt=2)
         route = "actions/runs/" + self.run_id
-        self.job = {"name": "Release archive verified", "conclusion": "success"}
+        def job(job_id, name, steps):
+            return dict(id=job_id, name=name, status="completed", conclusion="success",
+                        head_sha=self.sha, run_id=int(self.run_id),
+                        steps=[dict(name=step, status="completed", conclusion="success") for step in steps])
+
+        self.job = job(20, "Release archive verified", ("Record the archive accepted by every test job",))
+        steps = ("Test Node and MCP", "Test PowerShell compatibility and recovery",
+                 "Test PowerShell fallback discovery and delegation")
+        required = [
+            ("test (ubuntu-24.04, x64)", steps),
+            ("test (macos-26, arm64)", steps),
+            ("test (windows-2025, x64)", steps),
+            ("test (ubuntu-24.04, x64, LTS)", steps),
+        ]
+        self.platform_jobs = [job(index, name, ("Verify the installed archive inventory", *steps))
+                              for index, (name, steps) in enumerate(required, 1)]
+        self.jobs = {1: self.platform_jobs, 2: [self.job]}
         routes = {"commits/" + self.tag: {"sha": self.sha}, "actions/workflows/portability.yml": {"id": 42},
-                  route: self.run, route + "/jobs?per_page=100": {"jobs": [self.job]}}
-        self.enter_mock("api", side_effect=routes.__getitem__)
+                  route: self.run}
+        self.extra_responses = {}
+
+        def fake_api(endpoint):
+            if endpoint in self.extra_responses:
+                return self.extra_responses[endpoint]
+            for attempt, jobs in self.jobs.items():
+                if endpoint == f"{route}/attempts/{attempt}/jobs?per_page=100":
+                    return {"jobs": jobs, "total_count": len(jobs)}
+            return routes[endpoint]
+
+        self.enter_mock("api", side_effect=fake_api)
         self.archive_name = PROJECT + "-" + self.tag + ".zip"
         self.assets = {self.archive_name: b"tested source fixture"}
         self.bundle = "release-" + self.sha + "-1"
@@ -108,6 +134,34 @@ class PublisherTests(unittest.TestCase):
                     self.invoke()
                 self.cli.assert_not_called()
                 self.publish.assert_not_called()
+
+    def test_publisher_requires_successful_platform_steps_from_the_selected_bundle(self):
+        windows = self.platform_jobs[2]
+        for scenarios, replacement, expected in (
+            ({1: [], 2: [self.job]}, {}, "missing"),
+            ({2: [self.job, dict(windows, id=22, conclusion="skipped")]}, {}, "windows"),
+            ({2: [self.job, dict(windows, id=22, steps=windows["steps"][:-1])]}, {}, "windows"),
+            ({2: [self.job, dict(windows, id=22, head_sha="b" * 40)]}, {}, "windows"),
+            ({}, {"BUNDLE": f"release-{self.sha}-2"}, "missing"),
+            ({}, {"BUNDLE": f"release-{self.sha}-3"}, "receipt"),
+        ):
+            with self.subTest(expected=expected), patch.dict(self.jobs, scenarios), patch.dict(self.proof, replacement):
+                with self.assertRaisesRegex(ValueError, expected):
+                    self.invoke()
+                self.publish.assert_not_called()
+
+    def test_publisher_reads_later_platform_job_pages_and_rejects_an_incomplete_inventory(self):
+        endpoint = f"actions/runs/{self.run_id}/attempts/1/jobs?per_page=100"
+        first = [{"id": number, "name": f"other {number}"} for number in range(1000, 1100)]
+        self.extra_responses[endpoint] = {"total_count": 104, "jobs": first}
+        self.extra_responses[endpoint + "&page=2"] = {"total_count": 104, "jobs": self.platform_jobs}
+        self.invoke()
+        self.publish.assert_called_once()
+        self.publish.reset_mock()
+        self.extra_responses[endpoint + "&page=2"]["jobs"] = self.platform_jobs[:-1]
+        with self.assertRaisesRegex(ValueError, "Incomplete or ambiguous"):
+            self.invoke()
+        self.publish.assert_not_called()
 
     def test_publisher_binds_the_receipt_and_downloaded_bytes_before_handoff(self):
         for field, value, message in [("GITHUB_SHA", "b" * 40, "receipt"),
