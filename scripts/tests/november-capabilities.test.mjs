@@ -201,6 +201,15 @@ function socketClient(variant) {
             if (variant === 'disconnect-after-successor') return this.close();
             if (variant === 'reject-after-successor') return this.fire({ type: 'response.steer.failed',
                 steer, error: steerRejection });
+            if (variant === 'content-match' || variant === 'content-conflict') {
+                const message = text => ({ id: 'm_successor', type: 'message', role: 'assistant',
+                    content: [{ type: 'output_text', text }] });
+                this.fire({ type: 'response.output_item.done', response_id: 'resp_continuation', output_index: 0,
+                    item: message(variant === 'content-conflict' ? 'different' : 'same') });
+                return this.fire({ type: 'response.completed', response: response('resp_continuation', {
+                    previous_response_id: 'resp_initial', output: [message('same')],
+                }) });
+            }
             this.fire({ type: 'response.completed', response: response('resp_continuation',
                 variant === 'wrong-terminal-parent' ? { previous_response_id: 'resp_other' }
                     : { previous_response_id: 'resp_initial' }) });
@@ -229,6 +238,13 @@ test('steering observes the continuation and records no second create on queued,
     const result = await invoke(interactive, 'responses.steer', base, {}, async () => 'Use original spelling.');
     assert.equal(result.exitCode, 0);
     assert.equal(interactive.sent[1].input, 'Use original spelling.');
+    for (const [variant, outcome] of [['content-match', 'continuation-completed'], ['content-conflict', 'continuation-output-unverified']]) {
+        const client = socketClient(variant);
+        const result = await invoke(client, 'responses.steer', { ...base, steer_input: 'Only Czech spellings.' });
+        assert.deepEqual(client.sent.map(row => row.type), ['response.create', 'response.steer']);
+        assert.equal(result.final.outcome, outcome);
+        assert.equal(result.exitCode, variant === 'content-match' ? 0 : 1);
+    }
 });
 
 test('steering uses correlated terminal evidence for both input modes and retains the checkpoint for uncertain results', async () => {
@@ -426,7 +442,7 @@ test('catalog preserves the requested resource level and excludes billing record
         ['delete session artifacts', 'sessions.artifacts.delete'], ['list agents in a session', 'sessions.subagents.list'],
         ['start live session', 'live.create'], ['steer response', 'responses.steer'],
         ['read organization costs', 'admin.usage.costs'], ['list usage', 'admin.usage.completions'],
-        ['edit an image', 'images.edit'], ['vyhledej soubory ve vektorovém úložišti', 'vectorstores.files.list'],
+        ['edit an image', 'images.edit'], ['vyhledej soubory ve vektorovém úložišti', 'vectorstores.search'],
         ['compare observed token costs', 'estimate'],
         ['list vector store files', 'vectorstores.files.list'], ['delete a file', 'files.delete'],
     ];

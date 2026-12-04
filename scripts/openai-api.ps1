@@ -71,6 +71,7 @@ function Write-LocalApiCheckpoint {
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
         'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
+        'responseCompletion',
         'inputFileId', 'batchCreateState', 'scanId', 'scanStatus') {
         if ($Details -and $Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_-]{1,240}\z') {
             $entry[$name] = $Details[$name]
@@ -457,6 +458,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
     }
     if ($output.ValueKind -ne 'Array') { return 'output-array' }
     $calls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $itemIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($item in $output.EnumerateArray()) {
         $type = [System.Text.Json.JsonElement]::new()
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
@@ -467,6 +469,11 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
             $id = [System.Text.Json.JsonElement]::new()
             if (!$item.TryGetProperty('id', [ref]$id) -or $id.ValueKind -ne 'String' -or
                 [string]::IsNullOrWhiteSpace($id.GetString())) { return 'output-compaction-id' }
+        }
+        $identity = [System.Text.Json.JsonElement]::new()
+        if ($item.TryGetProperty('id', [ref]$identity)) {
+            if ($identity.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($identity.GetString())) { return 'output-item-id' }
+            if (!$itemIds.Add($identity.GetString())) { return 'output-duplicate-item-id' }
         }
         if ($itemType -cin 'function_call','custom_tool_call') {
             $custom = $itemType -ceq 'custom_tool_call'
@@ -497,6 +504,9 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
             }
         }
         if ($type.GetString() -ceq 'message') {
+            $role = [System.Text.Json.JsonElement]::new()
+            if ($item.TryGetProperty('role', [ref]$role) -and
+                ($role.ValueKind -ne 'String' -or $role.GetString() -cne 'assistant')) { return 'output-message-role' }
             $content = [System.Text.Json.JsonElement]::new()
             if (!$item.TryGetProperty('content', [ref]$content) -or $content.ValueKind -ne 'Array') { return 'output-message-content' }
             foreach ($part in $content.EnumerateArray()) {
@@ -647,14 +657,17 @@ function Write-LocalApiResult {
                 }
                 $issue = Get-LocalResponseOutputIssue $root $responseStatus
                 if ($issue) {
+                    $Receipt.responseCompletion = 'review-required'
                     $Receipt.responseOutputIssue = $issue
                     throw 'The Response output is unverified.'
                 }
                 $issue = Get-LocalResponseUsageIssue $root
                 if ($issue) {
+                    $Receipt.responseCompletion = 'review-required'
                     $Receipt.responseUsageIssue = $issue
                     throw 'The Response usage is unverified.'
                 }
+                $Receipt.responseCompletion = $Receipt['responseStatus'] ?? 'unconfirmed'
             } elseif ($Operation -eq 'Batch' -and $BatchAction -eq 'List') {
                 foreach ($batch in $root.GetProperty('data').EnumerateArray()) {
                     $issue = Get-OpenAiBatchCountIssue $batch

@@ -18,6 +18,9 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
         (estimatedAmount != null && !['USD', 'tokens', 'credits'].includes(unit))) {
         throw Error('Supply a known workload, its scope, an optional estimate with units and up to 100 observations.');
     }
+    if (unit === 'tokens' && estimatedAmount != null && !Number.isSafeInteger(estimatedAmount)) {
+        throw Error('Token estimates must be whole numbers. Supply a nonnegative integer.');
+    }
     const records = observations.map(row => {
         if (!object(row) || !sources.has(row.kind)) throw Error('Unknown funding observation kind.');
         const source = sources.get(row.kind);

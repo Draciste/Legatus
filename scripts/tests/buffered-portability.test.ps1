@@ -58,7 +58,12 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     Assert-Equal (Write-LocalApiResult $withCustomCall @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid opaque custom input was rejected.'
     $compact = '{"type":"compaction","id":"cmp_fixture","encrypted_content":"opaque"}'
     Assert-Equal (Write-LocalApiResult $checked.Replace($arguments, $compact) @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid compaction was rejected.'
+    $message = '{"type":"message","id":"msg_fixture","role":"assistant","content":[{"type":"output_text","text":"fixture"}]}'
+    $verifiedMessage = $checked.Replace($arguments, $message)
+    Assert-Equal (Write-LocalApiResult $verifiedMessage @{} 'application/json' $null).receipt.responseCompletion 'completed' 'Valid message was rejected.'
     foreach ($case in @(
+        @{ Field = 'responseOutputIssue'; Reason = 'output-message-role'; Body = $verifiedMessage.Replace('"assistant"', '"user"') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-duplicate-item-id'; Body = $verifiedMessage.Replace("[$message]", "[$message,$message]") },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace(',"input":""','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace('"call_id":"call_custom",','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-compaction-content'; Body = $checked.Replace($arguments, '{"type":"compaction","encrypted_content":42}') },
@@ -76,6 +81,7 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         catch { $failure = $_.Exception }
         Assert-Equal ($null -ne $failure) $true 'Inconsistent Response data was accepted.'
         Assert-Equal $failure.Data['OpenAiLocalApi'][$case.Field] $case.Reason 'Response failure reason was lost.'
+        Assert-Equal $failure.Data['OpenAiLocalApi'].responseCompletion 'review-required' 'Response validation did not reach the consumer verdict.'
         Assert-Equal $failure.Data['OpenAiLocalApiResult'] $case.Body 'Response JSON was lost.'
     }
     $BatchAction = 'List'

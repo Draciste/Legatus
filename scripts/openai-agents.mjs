@@ -933,17 +933,19 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         artifactVerification = await verifyBatchArtifacts(batch, files, options.signal);
     }
     const verified = ['counts-verified', 'input-ids-verified'].includes(artifactVerification.state);
+    const observed = artifactVerification.observed ?? {};
+    const responseCompletion = artifactVerification.outputIssues?.length ? 'review-required' :
+        verified && observed.verifiedResponseOutputs > 0 && !observed.unassessedResponseOutputs ? 'verified' : 'not-assessed';
     const clean = batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
         counts.completed === counts.total && counts.failed === 0 &&
-        (!outputDirectory || verified && !artifactVerification.observed?.nonfinalResponses);
+        (!outputDirectory || verified && responseCompletion !== 'review-required');
     const artifactsCollected = outputDirectory ? files.length > 0 && !files.some(file => file.error) && verified : null;
     const recovery = batch.status === 'expired' && outputDirectory ? {
         action: 'batch.plan',
         guidance: 'Compare the downloaded originals against the input and recover only explicitly expired requests.'
     } : undefined;
     return { batch, files, artifactsCollected, artifactVerification,
-        responseCompletion: artifactVerification.observed?.nonfinalResponses || artifactVerification.observed?.refusalResponses ||
-            artifactVerification.observed?.emptyResponseOutputs ? 'review-required' : 'not-assessed',
+        responseCompletion,
         recovery, outcome: clean ? 'completed' : 'review-required' };
 }
 
@@ -1458,8 +1460,13 @@ function verifyResult(action, id, params, result, operation, receipt) {
             !Number.isSafeInteger(result.occurred_at) || result.occurred_at < 0) {
             throw Error('Health alert notification identity or state is unverified.');
         }
+        const dimension = result.dimensions?.project_id;
+        const measurementProjectId = dimension === null ? null : safeToken(dimension);
         receipt.healthAlert = { id, ruleId: result.alert_rule_id, transition: result.type, occurredAt: result.occurred_at,
-            owner: params.project_id ? 'project' : 'organization', ownerProjectId: params.project_id };
+            owner: params.project_id ? 'project' : 'organization', ownerProjectId: params.project_id,
+            measurementProjectId, projectComparison: dimension === null ? 'aggregate' :
+                !measurementProjectId ? (dimension === undefined ? 'not-reported' : 'unrecognized') :
+                !params.project_id ? 'organization-scope' : measurementProjectId === params.project_id ? 'match' : 'different' };
         return;
     }
     if (adminUsageActions.has(action)) {
@@ -1653,7 +1660,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
         }
         const compactionIndex = result.output.findIndex(item => item.type === 'compaction');
         const reason = compactionIndex < 0 || compactionIndex !== result.output.length - 1
-            ? 'output-compaction-sequence' : responseOutputIssue({ status: 'completed', output: result.output });
+            ? 'output-compaction-sequence' : responseOutputIssue({ status: 'completed', output: result.output },
+                { allowReplayMessages: true });
         recordResponseOutputVerification(receipt, reason);
         return;
     }
@@ -1894,6 +1902,12 @@ function recordResponseOutputVerification(receipt, reason) {
 function recordResponseOutput(receipt, response) {
     const reason = responseOutputIssue(response);
     if (reason || response.status === 'completed') recordResponseOutputVerification(receipt, reason);
+}
+
+function recordResponseModel(receipt, reportedModel) {
+    if (safeToken(reportedModel)) receipt.reportedModel = reportedModel;
+    const identity = modelIdentityObservation(receipt.requestedModel, reportedModel);
+    if (identity) receipt.modelIdentity = identity;
 }
 
 function recordResponseUsage(receipt, response, required = false) {
@@ -2350,6 +2364,8 @@ async function runApiInvocation(client, invocation, emit) {
         const withheld = observation?.deliver === false;
         const disposition = observation?.disposition;
         const eventRecord = { kind: withheld ? 'stream-observation' : 'event', event,
+            ...(responseStream && responseTerminal.has(event.type) && receipt.responseOutputVerification
+                ? { responseOutputVerification: receipt.responseOutputVerification } : {}),
             ...(disposition && disposition !== 'in-order' ? { streamDisposition: disposition } : {}) };
         if (!eventOutput) {
             if (!withheld) await emit(eventRecord);
@@ -2585,7 +2601,13 @@ async function runApiInvocation(client, invocation, emit) {
                 recordSessionBudget(receipt, result, params.spend_control);
                 if (['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification)) process.exitCode = 1;
             }
-            if (safeToken(result?.model)) receipt.reportedModel = result.model;
+            if (result?.object === 'response') {
+                recordResponseModel(receipt, result.model);
+                receipt.responseCompletion = result.status === 'completed'
+                    ? receipt.responseOutputVerification?.state === 'unverified' || receipt.responseUsageVerification?.state === 'unverified' ||
+                        receipt.storeVerification === 'conflicting' ? 'review-required' : 'completed'
+                    : responseStatuses.has(result.status) ? result.status : 'unconfirmed';
+            } else if (safeToken(result?.model)) receipt.reportedModel = result.model;
             if (safeToken(result?.reasoning?.effort)) receipt.reportedEffort = result.reasoning.effort;
             if (action === 'sessions.create') {
                 receipt.sessionId = identifier(result?.id);
@@ -2744,7 +2766,7 @@ async function runApiInvocation(client, invocation, emit) {
                     await recordResult('terminal_event', state);
                     outcome = event.type;
                     end = 'terminal-event';
-                    if (safeToken(event.response?.model)) receipt.reportedModel = event.response.model;
+                    if (event.response?.object === 'response') recordResponseModel(receipt, event.response.model);
                     if (safeToken(event.response?.reasoning?.effort)) receipt.reportedEffort = event.response.reasoning.effort;
                     break;
                 }
@@ -2832,7 +2854,6 @@ async function runApiInvocation(client, invocation, emit) {
         if (end === 'stream-ended' && signal.aborted) end = 'timeout';
         await syncResponseEvents();
         if (transcript) receipt.streamIntegrity = transcript.snapshot();
-        await recordResult('stream_ended', { end, outcome });
         if (receipt.responseOutputVerification?.state === 'unverified') receipt.observedResponseOutcome = outcome;
         const usageUnverified = receipt.responseUsageVerification?.state === 'unverified';
         if (usageUnverified) receipt.observedResponseOutcome = outcome;
@@ -2843,12 +2864,14 @@ async function runApiInvocation(client, invocation, emit) {
                 : usageUnverified ? 'response-usage-unverified' : outcome ?? 'unconfirmed',
             lastTerminalTurn, eventFile: eventFile || undefined,
             ...(eventOutput ? { observedEventsSaved: !eventOutputFailed } : {}) };
+        await recordResult('stream_ended', { end, outcome: finalResult.outcome });
         if (eventOutputFailed || receipt.responseOutputVerification?.state === 'unverified' ||
             ['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification) || (responseStream && (outcome !== 'response.completed' ||
                 receipt.streamIntegrity?.state === 'incomplete-history')) ||
             terminalSessionTypes.has(outcome) ||
             ((stopOnTurn || action === 'sessions.create') && outcome !== 'agent.session.turn.completed')) process.exitCode = 1;
     } catch (error) {
+        if (error.streamTypeConflict) receipt.streamTypeConflict = error.streamTypeConflict;
         await syncResponseEvents();
         if (!transcript && eventOutput && !eventOutputFailed && observedEventPrefix) {
             try { await eventOutput.sync(); }
@@ -2901,14 +2924,14 @@ async function runApiInvocation(client, invocation, emit) {
             ...(streaming && dispatch !== 'not-attempted'
                 ? { [responseStream ? 'responseOutcome' : 'turnOutcome']: 'unconfirmed' } : {}), ...details };
         const localCode = safeToken(error.code);
-        if (localCode === 'daybreak_correlation_mismatch' || localCode === 'invalid_stream_utf8' ||
+        if (localCode === 'daybreak_correlation_mismatch' || localCode === 'invalid_stream_utf8' || localCode === 'stream_event_type_conflict' ||
             localCode === 'unexpected_http_representation' ||
             localCode?.startsWith('ARTIFACT_')) failure.localCode = localCode;
         else if (stage === 'prepare' || (stage === 'stream' && error.message === 'Event session identity changed.')) {
             failure.localCode = localCode ?? 'local_check_failed';
         }
         await record('error', { stage, dispatch, httpStatus: observedHttp, apiCode: details.apiCode,
-            apiType: details.apiType, outcomeUnconfirmed: mayHaveEffect,
+            apiType: details.apiType, outcomeUnconfirmed: mayHaveEffect, localCode: failure.localCode,
             ...(daybreak || failureCategory !== 'other' ? { failureCategory } : {}),
             ...(errorHeaderTime ? { headers: details.headers, headerObservedAt: errorHeaderTime, headerScope: 'failure-observation' } : {}),
         }).catch(() => {});
@@ -2991,6 +3014,13 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
             for await (const frame of _iterSSEMessages(source, controller)) {
                 if (frame.data === '[DONE]') break;
                 const event = parseApiJson(frame.data, { preserveNumbers: true });
+                if (frame.event && frame.event !== 'message' && plainObject(event) && event.type !== undefined &&
+                    frame.event !== event.type) {
+                    throw Object.assign(Error('SSE event name disagrees with the JSON event type.'), {
+                        code: 'stream_event_type_conflict',
+                        streamTypeConflict: { eventName: safeToken(frame.event) ?? null, jsonType: safeToken(event.type) ?? null },
+                    });
+                }
                 yield frame.event === 'error' && plainObject(event) && event.type === undefined
                     ? { ...event, type: 'error' } : event;
             }

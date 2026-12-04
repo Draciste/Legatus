@@ -16,11 +16,14 @@ function check(ok, label) {
 
 function eventStream(terminal) {
     const created = {type:'response.created',sequence_number:0,response:{id:responseId,object:'response',status:'in_progress'}};
-    const delta = {type:'response.output_text.delta',sequence_number:1,delta:'žluťoučký'};
-    const completed = {type:'response.completed',sequence_number:2,response:{id:responseId,object:'response',status:'completed',
+    const binding = {item_id:'msg_runtime_fixture',output_index:0,content_index:0};
+    const delta = {type:'response.output_text.delta',sequence_number:1,...binding,delta:'žluťoučký'};
+    const content = {type:'output_text',text:'žluťoučký',annotations:[]};
+    const part = {type:'response.content_part.done',sequence_number:2,...binding,part:content};
+    const completed = {type:'response.completed',sequence_number:3,response:{id:responseId,object:'response',status:'completed',
         output:[{id:'msg_runtime_fixture',type:'message',role:'assistant',status:'completed',
-            content:[{type:'output_text',text:'žluťoučký',annotations:[]}]}]}};
-    const encoded = Buffer.from((terminal ? [created, delta, completed] : [created, delta])
+            content:[content]}]}};
+    const encoded = Buffer.from((terminal ? [created, delta, part, completed] : [created, delta])
         .map(event => 'event: '+event.type+'\r\ndata: '+JSON.stringify(event)+'\r\n\r\n').join(''));
     const body = new ReadableStream({start(controller) {
         for (let offset=0; offset<encoded.length; offset++) controller.enqueue(encoded.subarray(offset,offset+1));
@@ -91,6 +94,7 @@ export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
         mode='sse';
         const stream = await invoke('responses.retrieve',{stream:true},{id:responseId});
         check(stream.exit===0 && stream.last?.outcome==='response.completed' &&
+            stream.last.receipt.streamContentVerification?.state==='observed-parts-match' &&
             stream.rows.some(row=>row.event?.delta==='žluťoučký'),'incremental UTF-8 and CRLF SSE');
         mode='partial';
         const partial = await invoke('responses.retrieve',{stream:true},{id:responseId});

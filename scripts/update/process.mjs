@@ -231,7 +231,6 @@ function identity(name, version, expectedName, expectedVersion, component) {
   return observed;
 }
 const requireRuntime = createRequire(path.join(source, product.runtime, 'package.json'));
-let validators;
 function validToolSchema(schema) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return false;
   const dialect = schema.$schema;
@@ -239,28 +238,28 @@ function validToolSchema(schema) {
     ? '2020' : /^https?:\/\/json-schema\.org\/draft-07\/schema#?$/.test(dialect) ? '07'
     : /^https?:\/\/json-schema\.org\/draft\/2019-09\/schema#?$/.test(dialect) ? '2019' : null;
   if (!name) return false;
-  validators ??= new Map();
-  if (!validators.has(name)) {
+  try {
     const module = name === '07' ? 'ajv' : 'ajv/dist/' + name;
     const Ajv = requireRuntime(module).default;
-    validators.set(name, new Ajv({ strict: false }));
+    // Compile without a loader or a shared registry. One tool's schema must
+    // resolve using its own definitions and the local dialect alone.
+    const validator = new Ajv({ strict: false });
+    const meta = name === '07' ? 'http://json-schema.org/draft-07/schema#'
+      : 'https://json-schema.org/draft/' + (name === '2020' ? '2020-12' : '2019-09') + '/schema';
+    return typeof validator.compile(dialect == null ? schema : { ...schema, $schema: meta }) === 'function';
   }
-  try { return validators.get(name).validateSchema(schema); }
   catch { return false; }
 }
-function statusWitness(result, version) {
-  if (result?.isError === true) return false;
-  let value = result?.structuredContent;
-  if (!value) {
-    const content = result?.content?.find?.(entry => entry?.type === 'text');
-    try { value = JSON.parse(content?.text); } catch { return false; }
-  }
-  return value?.product === product.name && value.installed === version &&
-    value.clientObservation?.version === version;
+function toolWitness(result) {
+  if (result?.isError === true) return null;
+  if (result?.structuredContent) return result.structuredContent;
+  const content = result?.content?.find?.(entry => entry?.type === 'text');
+  try { return JSON.parse(content?.text); } catch { return null; }
 }
 async function checkMcp(entry, args, version, options) {
-  let observed, toolCount, functional = false;
+  let observed, toolCount, functional = false, discovery = false;
   const checkStatus = compare(version, product.updateToolsSince) >= 0;
+  const checkDiscovery = compare(version, '0.1.17') >= 0;
   const send = (stream, msg) => stream.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
   await run(process.execPath, [entry, ...args], {
     ...options,
@@ -289,6 +288,7 @@ async function checkMcp(entry, args, version, options) {
         const names = new Set(tools.map((tool) => tool.name));
         const required = [...product.baselineTools];
         if (checkStatus) required.push(product.updateTool);
+        if (checkDiscovery) required.push('list_results');
         const missing = required.filter((name) => !names.has(name));
         if (names.size !== tools.length || missing.length)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'Duplicate MCP names or missing required tools: ' + missing.join(', '));
@@ -300,17 +300,27 @@ async function checkMcp(entry, args, version, options) {
           params: { name: product.updateTool, arguments: {} } });
         else stdin.end();
       } else if (reply.id === 3 && toolCount && checkStatus && !functional) {
-        if (!statusWitness(reply.result, version))
+        const status = toolWitness(reply.result);
+        if (status?.product !== product.name || status.installed !== version || status.clientObservation?.version !== version)
           throw fault('MCP_STATUS_CALL_FAILED', 'The read-only status call did not identify this running version.');
         functional = true;
+        if (checkDiscovery) send(stdin, { id: 4, method: 'tools/call',
+          params: { name: 'find_action', arguments: { query: 'models.retrieve', limit: 1 } } });
+        else stdin.end();
+      } else if (reply.id === 4 && functional && checkDiscovery && !discovery) {
+        const result = toolWitness(reply.result);
+        if (result?.version !== version || result?.matches?.[0]?.action !== 'models.retrieve')
+          throw fault('MCP_DISCOVERY_CALL_FAILED', 'The running catalog did not resolve the action used for qualification.');
+        discovery = true;
         stdin.end();
       } else if (reply.id !== undefined || typeof reply.method !== 'string')
         throw fault('MCP_PROTOCOL_ERROR', 'Unexpected MCP response during verification');
     }
   });
-  if (!toolCount || checkStatus && !functional)
+  if (!toolCount || checkStatus && !functional || checkDiscovery && !discovery)
     throw fault('MCP_HANDSHAKE_INCOMPLETE', 'MCP exited before completing initialization and tool discovery');
-  return { ...observed, toolCount, statusCall: functional ? 'verified' : 'unavailable-in-this-release' };
+  return { ...observed, toolCount, statusCall: functional ? 'verified' : 'unavailable-in-this-release',
+    ...(checkDiscovery ? { discoveryCall: 'verified' } : {}) };
 }
 // Exercise the two entry points independently so one broken route cannot hide the other.
 export async function probeEntries(dir, version, { launcher = false, timeout = 20000 } = {}) {

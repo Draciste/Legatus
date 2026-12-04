@@ -257,15 +257,17 @@ function fixtureStage(failure) {
           'const reply = (id, result) => console.log(JSON.stringify({jsonrpc:"2.0", id, result}));',
           'let ready = false;',
           'for await (const line of createInterface({input:process.stdin})) {',
-          '  const {id, method} = JSON.parse(line);',
+          '  const {id, method, params} = JSON.parse(line);',
           '  if (fail === "hang") { writeFileSync(fileURLToPath(import.meta.url) + ".pid", String(process.pid)); setInterval(() => {}, 60000); continue; }',
           '  if (method === "initialize") reply(id, {protocolVersion:"2025-11-25", capabilities:{tools:{}}, serverInfo:{name, version: fail === "mcp" ? "0.1.0" : version}});',
           '  if (method === "notifications/initialized") ready = true;',
-          '  const names = ' + JSON.stringify([...product.baselineTools, product.updateTool]) + ';',
+          '  const names = ' + JSON.stringify([...product.baselineTools, 'list_results', product.updateTool]) + ';',
           '  if (fail === "substitute") names[0] = "local_test";',
           '  if (fail === "duplicate") names[0] = names[1];',
-          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: fail === "schema" ? [] : fail === "nested-schema" ? {type:"object",properties:{label:{type:"string",minLength:-1}}} : {type:"object"}})) : []});',
-          '  if (method === "tools/call") reply(id, {isError: fail === "call", structuredContent: {product:' + JSON.stringify(product.name) + ',installed:version,clientObservation:{version}}});',
+          '  const schemas = {schema:[], "nested-schema":{type:"object",properties:{label:{type:"string",minLength:-1}}}, "missing-ref":{type:"object",properties:{label:{$ref:"#/$defs/missing"}}}, "invalid-pattern":{type:"object",properties:{label:{type:"string",pattern:"["}}}};',
+          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: schemas[fail] ?? {type:"object",properties:{label:{$ref:"#/$defs/label"}},$defs:{label:{type:"string"}}}})) : []});',
+          '  if (method === "tools/call" && params.name === "find_action") reply(id, {structuredContent:{version,matches:fail === "discover" ? [] : [{action:params.arguments.query}]}});',
+          '  if (method === "tools/call" && params.name !== "find_action") reply(id, {isError: fail === "call", structuredContent: {product:' + JSON.stringify(product.name) + ',installed:version,clientObservation:{version}}});',
           '}'
         ].join('\n'),
         [product.updater + '/contract.json']: JSON.stringify({ ...contract, state: v === '0.3.4' ? 999 : 1 })
@@ -326,6 +328,9 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     ['duplicate', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['nested-schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['missing-ref', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['invalid-pattern', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['discover', 'mcp', 'MCP_DISCOVERY_CALL_FAILED'],
     ['call', 'mcp', 'MCP_STATUS_CALL_FAILED']
   ]) {
     const home = await fixtureHome(t),
@@ -341,7 +346,7 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     });
     const journal = await json(journalAt(home));
     assert.equal(journal.state, 'failed');
-    assert.equal(journal.failure.recovery.health.mcp.toolCount, product.baselineTools.length + 1);
+    assert.equal(journal.failure.recovery.health.mcp.toolCount, product.baselineTools.length + 2);
     const check = await execute(['verify', '--to', home, '--expect', '0.3.2']);
     assert.equal(check.ok, false);
     assert.equal(check.selected, '0.3.1');

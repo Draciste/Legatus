@@ -139,7 +139,7 @@ function tokensOf(text) {
 }
 
 const intentWords = {
-    read: 'get inspect retrieve list verify check read seznam over overit zobraz zobrazit',
+    read: 'get inspect retrieve list verify check read show download seznam over overit zobraz zobrazit vypis vypisovat precti precist stahni stahnout',
     stop: 'stop cancel abort zastav zastavit zrus zrusit prerus prerusit',
     search: 'search find hledej hledat vyhledej vyhledat hledani vyhledavani',
     start: 'create start launch submit generate trigger delegate upload transfer zaloz zalozit spust spustit vytvor vytvorit deleguj nahraj nahrat',
@@ -204,13 +204,15 @@ function discoverSubjects(words) {
     const job = words.some(word => ['job', 'jobs', 'uloha', 'ulohu', 'ulohy', 'uloh', 'uloze'].includes(word));
     const remote = words.some(word => ['remote', 'server', 'vzdaleny', 'vzdalenou', 'vzdalenych'].includes(word));
     if (checkpoint && !remote || local && job) return ['jobs'];
-    if (words.includes('defense') && words.includes('factory')) return ['defense-factory.status'];
-    if (words.some(word => ['balance', 'remaining', 'zbyva', 'zbytek', 'zustatek'].includes(word)) &&
+    if (words.some(word => ['balance', 'remain', 'remaining', 'zbyva', 'zbytek', 'zustatek'].includes(word)) &&
         (words.some(word => ['credit', 'credits', 'kredit', 'kredity', 'kreditu'].includes(word)) ||
          words.some(word => ['daily', 'denni', 'complimentary', 'free'].includes(word)) &&
          words.some(word => ['tokens', 'tokeny', 'tokenu'].includes(word)))) return ['funding'];
-    if (words.some(word => ['saved', 'ulozeny', 'ulozeneho', 'ulozene'].includes(word)) &&
-        words.some(word => ['result', 'results', 'vysledek', 'vysledku', 'vysledky'].includes(word))) return ['result.read'];
+    if (words.includes('defense') && words.includes('factory')) return ['defense-factory.status'];
+    if ((local || words.some(word => ['saved', 'ulozeny', 'ulozeneho', 'ulozene'].includes(word))) &&
+        words.some(word => ['result', 'results', 'vysledek', 'vysledku', 'vysledky'].includes(word))) {
+        return [words.some(word => ['list', 'seznam', 'vypis', 'search', 'find', 'vyhledej'].includes(word)) ? 'result.list' : 'result.read'];
+    }
     if (!subjects.length && words.some(word => ['token', 'tokens', 'tokeny', 'tokenu'].includes(word)) &&
         words.some(word => ['input', 'prompt', 'zadani', 'vstup', 'vstupu'].includes(word))) return ['responses'];
     if (words.some(word => ['update','updates','aktualizace','aktualizaci'].includes(word)) &&
@@ -242,7 +244,7 @@ function discoverSubjects(words) {
 
 function routeFor(action) {
     if (action === 'jobs') return { resource: 'jobs', intent: 'read' };
-    if (['funding', 'defense-factory.status', 'result.read'].includes(action)) return { resource: action, intent: 'read' };
+    if (['funding', 'defense-factory.status', 'result.read', 'result.list'].includes(action)) return { resource: action, intent: 'read' };
     if (action === 'live.audio') return { resource: 'live.audio', intent: 'start' };
     const split = action.lastIndexOf('.');
     if (action === 'containers.files.content.retrieve') return { resource: 'containers.files', intent: 'read' };
@@ -267,7 +269,7 @@ export function validDiscoveryQuery(query) {
     return typeof query === 'string' && query.length <= max * 2 && Boolean(query.trim()) && [...query].length <= max;
 }
 
-export function discover(query, limit = 5) {
+export function discover(query, limit = 5, { mcpTools } = {}) {
     if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
         throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
     }
@@ -277,10 +279,14 @@ export function discover(query, limit = 5) {
         'update.verify': { kind:'local', credential:'none', interface:'openai-agents.mjs update verify', input:'fresh offline CLI and MCP verification; optional --to managed directory and --expect X.Y.Z' },
         ...Object.fromEntries(Object.entries(localActions).map(([name, { input }]) =>
             [name, { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs', input }])),
+        discover: { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs',
+            input: localActions.discover.input, mcp: { tool: 'find_action' } },
         jobs: { kind: 'local', credential: 'none', interface: 'openai-jobs.ps1', input: 'checkpoint directory, -WithNext',
             mcp: { tool: 'list_jobs', requires: 'configured checkpoint directory and PowerShell 7' } },
         'result.read': { kind: 'local', credential: 'none', interface: 'MCP read_result',
             input: 'exact result basename in the configured directory', mcp: { tool: 'read_result' } },
+        'result.list': { kind: 'local', credential: 'none', interface: 'MCP list_results',
+            input: 'optional basename substring and zoned modification time', mcp: { tool: 'list_results' } },
         'defense-factory.status': { kind: 'integration', interface: 'Daybreak Defense Factory plugin',
             input: 'connected workspace and scan identity; see references/funding.md#daybreak-defense-factory',
             credential: 'connected-host', usesNetwork: true },
@@ -288,8 +294,10 @@ export function discover(query, limit = 5) {
             mutatesRemoteState: true, startsJob: true, cost: 'provider-dependent',
             input: 'Submit/Status; shared local pool; background=true and store=true for Submit' },
     };
-    const exact = query.trim().toLowerCase()
-        .replace(/^work\.estimate$/, 'estimate');
+    const aliases = { 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
+        read_result: 'result.read', list_results: 'result.list', update_status: 'update.status' };
+    const literal = query.trim().toLowerCase();
+    const exact = Object.hasOwn(aliases, literal) ? aliases[literal] : literal;
     const estimation = words.some(word => ['cost','price','cena','cenu','naklady','stat'].includes(word)) &&
         words.some(word => ['advisory','estimate','odhad','orientacni','calculate','spocitej','kolik'].includes(word));
     const continuation = words.some(word => ['resume','continue','pokracuj','navaz'].includes(word)) &&
@@ -327,11 +335,31 @@ export function discover(query, limit = 5) {
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
             'leave', 'leaving', 'retain', 'retaining', 'save', 'saving',
             'bez', 'krome', 'mimo', 'nech', 'nechat', 'ponech', 'ponechat', 'zachovej', 'zachovat'].includes(word));
+    const wantsBatchErrors = subjects.includes('batches') && subjects.includes('files') &&
+        words.some(word => /^(?:errors?|chyb\p{L}*)$/u.test(word));
+    const excludesContent = /(?:\b(?:without|avoid|exclude|no)\s+(?:file\s+|the\s+)?(?:download\w*|content|bytes)\b|\bbez\s+(?:stahovani|stazeni|obsahu)\b|\b(?:nestahuj|nestahovat)\b)/u
+        .test(query.toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''));
+    const lookupModel = subjects[0] === 'models' && words.includes('id') && !listRequested;
+    const apiPricing = words.some(word => ['pricing','cenik'].includes(word)) && words.includes('api');
+    const findUploadMetadata = subjects[0] === 'uploads' && intents.includes('read') && metadataRequested;
+    const attachments = subjects.includes('responses') && subjects.includes('files') &&
+        words.some(word => ['attached', 'uploaded', 'attachment', 'prilohou', 'priloha', 'prilozenym'].includes(word));
+    const contentSearch = subjects[0] === 'vectorstores.files' &&
+        (contentRequested || words.some(word => ['in','inside','within','obsah','obsahu','v','ve'].includes(word)));
+    const naturalLookup = intents.length <= 1 && ({
+        read: wantsBatchErrors ? 'batches.retrieve' : lookupModel ? 'models.retrieve' : findUploadMetadata ? 'uploads.retrieve' : null,
+        search: lookupModel ? 'models.retrieve' : contentSearch ? 'vectorstores.search' : subjects[0] === 'result.list' ? 'result.list' : null,
+        start: attachments ? 'responses.create' : null,
+    })[intents[0] ?? (lookupModel ? 'read' : '')];
+    const uploadRoute = findUploadMetadata && !Object.hasOwn(catalogue, 'uploads.retrieve');
     const ambiguous = intents.length > 1 || subjects.length > 1 || negated || constrainedMutation;
     const combined = !ambiguous && !listRequested && (!intents.length || intents[0] === 'read') &&
         contentRequested && metadataRequested && contentActions[subjects[0]];
-    const lookup = !negated && !constrainedMutation && (estimation || continuation) &&
-        !intents.some(intent => ['start','stop','delete','edit','steer'].includes(intent)) ? recognized : exact;
+    const lookup = !negated && !constrainedMutation
+        ? naturalLookup || (estimation || continuation || apiPricing
+            ? !intents.some(intent => ['start','stop','delete','edit','steer'].includes(intent)) &&
+                (apiPricing ? 'estimate' : recognized) || exact : exact)
+        : exact;
     const candidates = Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
         combined ? [combined, subjects[0] + '.retrieve'].map(action => [action, catalogue[action]]) :
             Object.entries(catalogue);
@@ -340,6 +368,7 @@ export function discover(query, limit = 5) {
         const actionWords = tokensOf(action);
         const recipeWords = tags ? tokensOf(tags) : [];
         const exactMatch = action === lookup;
+        if (excludesContent && (meta.kind === 'download' || Object.values(contentActions).includes(action) || action === 'result.read')) return [];
         const { resource, intent: routeIntent } = routeFor(action);
         const intent = intents[0];
         const subject = subjects[0];
@@ -363,16 +392,26 @@ export function discover(query, limit = 5) {
             (sum, word) => sum + (actionWords.includes(word) ? 4 : 0) + (recipeWords.includes(word) ? 3 : 0), 0);
         return { action, score, summary, example: examples[action], interface: 'openai-agents.ps1',
             ...meta, credential: meta.credential ?? 'openai-project-api-key',
+            ...(meta.mcp && mcpTools ? { mcp: { ...meta.mcp, available: mcpTools.includes(meta.mcp.tool) } } : {}),
             usesNetwork: meta.usesNetwork ?? false, mutatesRemoteState: meta.mutatesRemoteState ?? false,
             startsJob: meta.startsJob ?? false,
             startsRemoteWork };
     }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || a.action.localeCompare(b.action));
+    const targetedGuidance = !negated && !constrainedMutation && (
+        wantsBatchErrors && naturalLookup ? 'Retrieve the Batch by Batch ID, then use error_file_id with files.content or collect with batches.wait.' :
+        attachments && naturalLookup ? 'Use a supported input_file part in responses.create. Upload or identify the file separately as needed.' :
+        uploadRoute ? 'No upload metadata read is exposed. Inspect the local upload receipt; after completion, use files.retrieve with the resulting File ID.' :
+        apiPricing ? 'Use current official OpenAI pricing for the selected model and tier as estimate input.' :
+        matches[0]?.action === 'funding' ? words.includes('defense') && words.includes('factory')
+            ? 'Use the connected Daybreak Defense Factory workspace for the current scan credit observation. Funding compares supplied observations.'
+            : 'For an actual current balance, use the connected OpenAI Platform plugin or the applicable dashboard. Funding compares supplied observations.' :
+        matches[0]?.mcp?.available === false ? 'This MCP server did not register the matched tool. Check its configured directories and the management setup.' : undefined);
     return { query, matches: matches.slice(0, limit).map(({ score, ...match }) => match),
         otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog',
         version: legatusVersion, catalogueRevision: operationCatalogueRevision(),
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
-        ...(!matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
+        ...(targetedGuidance ? { guidance: targetedGuidance } : !matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
             : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
             : 'No action matched this intent and subject. Try an exact action name or the full catalog.' } : {}) };
@@ -500,6 +539,9 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
             baseTpm = Math.max(explicit ?? 0, windowPeak ?? 0, singleRequest);
         }
     }
+    const peakScope = !validCount(baseTpm) ? 'unknown' : singleRequest ? 'single-request' :
+        explicit !== null && (windowPeak ?? 0) <= explicit ? 'explicit-estimate' :
+            validWindows && forecast.minuteWindowsCoverPeak === true ? 'asserted-window-coverage' : 'window-sample';
     const tpmHeadroom = forecast.tpmHeadroomTokens ?? 0;
     const tpmNeeded = validCount(baseTpm) && validCount(tpmHeadroom) ? baseTpm + tpmHeadroom : null;
     const label = value => typeof value === 'string' && Boolean(value.trim());
@@ -530,8 +572,9 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), forecast.queuedInputTokens],
     ].map(([kind, free, need]) => {
         const numericalFit = free !== null && validCount(need) ? need <= free : null;
+        const canConfirmFit = kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false;
         return { kind, free, need: validCount(need) ? need : null, numericalFit,
-            fitsEstimate: scopeMatches && fresh ? numericalFit : null };
+            fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
     });
     return { model, mode, currency: matchingPrice ? pricing.currency : null,
         estimatedTokenCost: estimate, observedTokenCostAtGivenRates: observed,
@@ -542,7 +585,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
             reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
         pricingEvidence: matchingPrice ? { source: pricing.source, checkedAt: pricing.checkedAt, validUntil: pricing.validUntil,
             fresh: priceCheckedAt <= now && priceValidUntil >= now && priceValidUntil >= priceCheckedAt } : null,
-        peakTpm: { explicit, windowPeak, base: validCount(baseTpm) ? baseTpm : null,
+        peakTpm: { explicit, windowPeak, base: validCount(baseTpm) ? baseTpm : null, scope: peakScope,
             inputsDisagree: explicit !== null && windowPeak !== null && explicit !== windowPeak ||
                  (explicit !== null || windowPeak !== null) && singleRequest > Math.max(explicit ?? 0, windowPeak ?? 0),
             headroom: validCount(tpmHeadroom) ? tpmHeadroom : null },

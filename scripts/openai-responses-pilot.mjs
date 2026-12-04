@@ -298,8 +298,10 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                     }
                     if (row.resourceStatus !== 'completed') throw pilotError('stream_ended_before_terminal');
                 } catch (error) {
+                    if (error.streamTypeConflict) row.streamTypeConflict = error.streamTypeConflict;
                     row.localCode = signal.aborted ? 'local_deadline' : error.pilotCode ??
-                        (error instanceof SyntaxError ? 'invalid_response_event' : 'request_failed');
+                        (row.streamTypeConflict ? 'stream_event_type_conflict' :
+                            error instanceof SyntaxError ? 'invalid_response_event' : 'request_failed');
                     if (Number.isInteger(error.status) && error.status >= 400 && error.status <= 599) {
                         row.httpStatus = error.status;
                         if (!row.responseId && error.status < 500 && ![408, 409, 425].includes(error.status)) {

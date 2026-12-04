@@ -159,7 +159,7 @@ the local [delegation and recovery tools](references/delegation.md), and the
 and automated tests are part of the project.
 
 Legatus ships its own [read-only stdio server](references/workbench.md#read-only-mcp)
-for action discovery, checkpoint inventory and reading saved results. Register
+for action discovery, checkpoint inventory, and listing or reading saved results. Register
 it as `legatus-mcp` as part of standard Codex setup. Checkpoint and result
 access use dedicated local directories.
 

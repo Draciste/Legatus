@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildClient, runInvocation, runWorkspace } from '../openai-agents.mjs';
-import { verifyBatchArtifacts } from '../openai-batch-recovery.mjs';
+import { planBatchRecovery, verifyBatchArtifacts } from '../openai-batch-recovery.mjs';
 import { fundingReview } from '../openai-funding.mjs';
 import { trackResponseContent } from '../openai-stream-integrity.mjs';
-import { discover } from '../openai-workbench.mjs';
+import { discover, estimateWork } from '../openai-workbench.mjs';
 
 const sdkRoot = fileURLToPath(new URL('../agents-sdk/', import.meta.url));
 
@@ -68,6 +69,103 @@ test('resumed stream keeps partial prefixes distinct from contradictory final ev
     unicode.observe({ ...target, type: 'response.output_text.delta', delta: '\ude80' });
     assert.equal(unicode.verify({ status: 'completed', output: [{ id: 'm', type: 'message',
         content: [{ type: 'output_text', text: '🚀' }] }] }).state, 'observed-parts-match');
+});
+
+test('SSE envelope and completed parts bind to terminal output and checkpoint recovery', async t => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'legatus-sse-witness-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const part = text => ({ type: 'output_text', text });
+    const item = text => ({ id: 'msg_1', type: 'message', role: 'assistant', content: [part(text)] });
+    const response = { object: 'response', id: 'resp_fixture', status: 'completed', store: true, output: [item('Ž 日本🚀')] };
+    const binding = { output_index: 0, content_index: 0, item_id: 'msg_1' };
+    const typed = { type: 'response.output_text.delta', ...binding, delta: 'Ž 日本🚀' };
+    const partDone = { type: 'response.content_part.done', ...binding, part: part('Ž 日本🚀') };
+    const itemDone = { type: 'response.output_item.done', output_index: 0, item: item('Ž 日本🚀') };
+    const cases = [
+        ['valid', 'message', [typed, partDone, itemDone], response, null],
+        ['no-delta', null, [], response, null],
+        ['frame-error', 'error', [typed], response, 'stream_event_type_conflict'],
+        ['frame-failed', 'response.failed', [typed], response, 'stream_event_type_conflict'],
+        ['part', null, [typed, { ...partDone, part: part('different') }], response, 'stream-output-content-mismatch'],
+        ['item', null, [{ ...itemDone, item: item('different') }], response, 'stream-output-content-mismatch'],
+        ['missing', null, [partDone], { ...response, output: [] }, 'stream-output-part-missing'],
+        ['index', null, [{ ...typed, content_index: undefined }], response, 'stream-content-event-shape'],
+    ];
+    for (const [label, eventName, content, terminal, issue] of cases) {
+        const checkpointPath = path.join(dir, label + '.jsonl');
+        const events = [{ type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+            ...content, { type: 'response.completed', response: terminal }];
+        const text = events.map((event, sequence_number) => {
+            const name = sequence_number === events.length - 1 ? eventName : event.type;
+            return (name ? 'event: ' + name + '\n' : '') + 'data: ' + JSON.stringify({ ...event, sequence_number }) + '\n\n';
+        }).join('');
+        const client = await buildClient('fixture', sdkRoot, async () => new Response(text, {
+            headers: { 'content-type': 'text/event-stream' },
+        }));
+        const result = await observe(emit => runInvocation(client, { action: 'responses.create', checkpointPath,
+            request: { model: 'gpt-4o-mini', input: 'fixture', stream: true, store: true } }, emit));
+        assert.equal(result.exit, issue ? 1 : 0, label);
+        const rows = (await readFile(checkpointPath, 'utf8')).trim().split('\n').map(JSON.parse);
+        if (issue === 'stream_event_type_conflict') {
+            assert.equal(result.last.localCode, issue);
+            assert.deepEqual(result.last.receipt.streamTypeConflict, { eventName, jsonType: 'response.completed' });
+            assert.ok(!rows.some(row => row.phase === 'terminal_event'));
+        } else if (issue) {
+            assert.equal(result.last.outcome, 'response-output-unverified');
+            assert.equal(result.last.receipt.streamContentVerification.reason, issue);
+            assert.equal(rows.at(-1).outcome, result.last.outcome);
+            assert.equal(rows.at(-1).observedResponseOutcome, 'response.completed');
+            assert.equal(result.rows.find(row => row.event?.type === 'response.completed').responseOutputVerification.state, 'unverified');
+        } else {
+            assert.equal(result.last.outcome, 'response.completed');
+        }
+    }
+    const jobsEntry = fileURLToPath(new URL('../openai-jobs.ps1', import.meta.url));
+    const jobs = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', jobsEntry, dir, '-WithNext'],
+        { encoding: 'utf8', windowsHide: true });
+    assert.equal(jobs.status, 0, jobs.stderr);
+    const job = JSON.parse(jobs.stdout).find(row => path.basename(row.checkpoint) === 'part.jsonl');
+    assert.equal(job.outcome, 'response-output-unverified');
+    assert.equal(job.remoteStatus, 'completed');
+    assert.equal(job.next.id, response.id);
+    assert.equal(job.next.category, 'review_response');
+});
+
+test('completed tool and refusal projections compare without executing tool input', () => {
+    for (const [type, field, eventType] of [['function_call', 'arguments', 'function_call_arguments'],
+        ['custom_tool_call', 'input', 'custom_tool_call_input']]) {
+        const item = { type, id: 'tool_fixture', [field]: '{"chosen":"日本"}' };
+        for (const text of [item[field], '{"chosen":"Ž"}']) {
+            const content = trackResponseContent({ resumed: true });
+            content.observe({ type: 'response.' + eventType + '.done', item_id: item.id, output_index: 0, [field]: item[field] });
+            content.observe({ type: 'response.output_item.done', output_index: 0, item: { ...item, [field]: text } });
+            const result = content.verify({ status: 'completed', output: [item] });
+            assert.equal(result.state, text === item[field] ? 'partial' : 'mismatch');
+        }
+    }
+    const refusal = trackResponseContent();
+    refusal.observe({ type: 'response.content_part.done', output_index: 0, content_index: 0, item_id: 'm',
+        part: { type: 'refusal', refusal: 'first' } });
+    assert.equal(refusal.verify({ status: 'completed', output: [{ id: 'm', type: 'message',
+        content: [{ type: 'refusal', refusal: 'second' }] }] }).state, 'mismatch');
+});
+
+test('buffered Responses distinguish role and item identity from terminal state', async () => {
+    const message = { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'výsledek' }] };
+    for (const [output, reason] of [[[message], null], [[{ ...message, role: 'user' }], 'output-message-role'],
+        [[message, { ...message }], 'output-duplicate-item-id'], [[], null]]) {
+        const client = await buildClient('fixture', sdkRoot, async () => Response.json({
+            object: 'response', id: 'resp_fixture', status: 'completed', store: false, model: 'dated-model', output,
+        }));
+        const result = await observe(emit => runInvocation(client, { action: 'responses.create',
+            request: { model: 'friendly-alias', input: 'fixture' } }, emit));
+        assert.equal(result.exit, reason ? 1 : 0);
+        assert.equal(result.last.receipt.responseCompletion, reason ? 'review-required' : 'completed');
+        assert.equal(result.last.receipt.responseOutputVerification.reason, reason ?? undefined);
+        assert.deepEqual(result.last.receipt.modelIdentity, {
+            requested: 'friendly-alias', reported: 'dated-model', state: 'different-identifier',
+        });
+    }
 });
 
 test('Workspace unsupported attachments never dispatch and inactive launcher flags still work', async () => {
@@ -149,4 +247,79 @@ test('verified Batch receipts expose refusal and empty output without changing i
     assert.equal(result.state, 'input-ids-verified');
     assert.equal(result.observed.refusalResponses, 1);
     assert.equal(result.observed.emptyResponseOutputs, 1);
+});
+
+test('Batch completion uses endpoint evidence while byte and retry decisions stay independent', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'legatus-batch-contract-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const msg = content => ({ type: 'message', role: 'assistant', content: [content] });
+    const response = output => ({ object: 'response', status: 'completed', output });
+    const endpointCases = [
+        ['valid', '/v1/responses', response([msg({ type: 'output_text', text: '日本' })]), 'verified'],
+        ['object', '/v1/responses', { object: 'list', data: [] }, 'review-required'],
+        ['error-body', '/v1/responses', { error: { code: 'fixture' } }, 'review-required'],
+        ['malformed', '/v1/responses', response([msg({ type: 'output_text', text: false })]), 'review-required'],
+        ['refusal', '/v1/responses', response([msg({ type: 'refusal', refusal: 'fixture' })]), 'review-required'],
+        ['empty', '/v1/responses', response([]), 'review-required'],
+        ['pending', '/v1/responses', { ...response([]), status: 'in_progress' }, 'review-required'],
+        ['chat', '/v1/chat/completions', { object: 'chat.completion', choices: [{ message: {
+            role: 'assistant', content: null, tool_calls: [{ id: 'tool_fixture' }],
+        } }] }, 'verified'],
+        ['embeddings', '/v1/embeddings', { object: 'list', data: [
+            { object: 'embedding', index: 0, embedding: [0.031249999733763221, -0.5] },
+        ] }, 'verified'],
+        ['future', '/v1/future/endpoint', { object: 'future', result: 'fixture' }, 'not-assessed'],
+    ];
+    for (const [label, endpoint, body, expected] of endpointCases) {
+        const outputDirectory = await mkdtemp(path.join(root, 'batch-'));
+        const batch = { object: 'batch', id: 'batch_fixture', status: 'completed', endpoint, input_file_id: 'file-in',
+            output_file_id: 'file-out', request_counts: { total: 1, completed: 1, failed: 0 } };
+        const input = JSON.stringify({ custom_id: 'one', method: 'POST', url: endpoint, body: { model: 'fixture' } }) + '\n';
+        const output = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body } }) + '\n';
+        const calls = [];
+        const client = await buildClient('fixture', sdkRoot, async (url, init) => {
+            assert.equal(init.method, 'GET');
+            const route = new URL(url).pathname;
+            calls.push(route);
+            return route.startsWith('/v1/batches/') ? Response.json(batch)
+                : new Response(route.endsWith('/file-in/content') ? input : output);
+        });
+        const wait = await observe(emit => runInvocation(client, { action: 'batches.wait', id: batch.id,
+            outputDirectory, verifyInputIds: true }, emit));
+        assert.equal(wait.exit, expected === 'review-required' ? 1 : 0, label);
+        assert.equal(wait.last.data.responseCompletion, expected, label);
+        assert.equal(wait.last.data.artifactVerification.state, 'input-ids-verified', label);
+        assert.equal(await readFile(wait.last.data.files[0].path, 'utf8'), output);
+        assert.equal(calls.length, 3);
+        const inputSourcePath = path.join(outputDirectory, 'input.jsonl');
+        await writeFile(inputSourcePath, input);
+        const data = { path: inputSourcePath, fileId: batch.input_file_id, bytes: Buffer.byteLength(input),
+            sha256: createHash('sha256').update(input).digest('hex') };
+        const plan = await planBatchRecovery({ wait: wait.last, input: { receipt: {
+            action: 'files.content', requestedId: batch.input_file_id,
+        }, data } });
+        assert.equal(plan.tally.reviewOutput, expected === 'review-required' ? 1 : 0, label);
+        assert.equal(plan.countsMatch, true);
+        assert.equal(plan.canPublish, false);
+        assert.equal(plan.submitted, false);
+    }
+});
+
+test('TPM samples can rule out fit without establishing a peak and token amounts are discrete', () => {
+    const now = Date.now(), model = 'fixture';
+    const scope = { organization: 'org-fixture', project: 'proj-fixture' };
+    const capacity = { ...scope, model, mode: 'standard', source: 'fixture',
+        checkedAt: new Date(now - 1000).toISOString(), validUntil: new Date(now + 60000).toISOString(), tpm: 10, tpmUsed: 0 };
+    function forecast(tokenCount, coverage) {
+        return estimateWork({ model, scope, capacity, mode: 'standard', forecast: { inputTokens: 20, outputTokens: 10,
+            multiStep: true, minuteWindows: [{ modelInputTokens: tokenCount, modelOutputTokens: 0 }],
+            minuteWindowsCoverPeak: coverage } }).checks[0];
+    }
+    assert.equal(forecast(1).fitsEstimate, null);
+    assert.equal(forecast(11).fitsEstimate, false);
+    assert.equal(forecast(10, true).fitsEstimate, true);
+    const common = { workload: 'platform', scope, observations: [] };
+    assert.throws(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'tokens' }));
+    assert.doesNotThrow(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'USD' }));
+    assert.doesNotThrow(() => fundingReview({ ...common, estimatedAmount: 1, unit: 'tokens' }));
 });

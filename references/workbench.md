@@ -35,7 +35,10 @@ search, name the action you want and its subject. A missing or ambiguous match
 can include guidance. Use the full catalogue or the official CLI's
 `openai explore` for capabilities the search could not match.
 For a request for bytes and metadata, a `workflow.actions` hint names both
-reads. Discovery only suggests operations.
+reads. A request to avoid downloading can restrict the suggestions to metadata.
+Use exact MCP tool names to find their local routes. When discovery runs inside
+MCP, `mcp.available` reports whether that server registered the matching tool.
+Discovery only suggests operations.
 
 `-WithNext` adds read-only follow-up hints to checkpoint inventory. It
 distinguishes recorded pending or terminal Batch states from unknown and
@@ -137,12 +140,17 @@ Supply `model`, `mode` and `forecast` with total `inputTokens` and
 and `queuedInputTokens` in the forecast when applicable. For a single
 ordinary standard call TPM defaults to input plus output. Set `multiStep:true`
 for multiple model rounds and supply an estimated peak `tpm` or
-`minuteWindows:[{modelInputTokens,modelOutputTokens},...]` for candidate
-rolling 60-second windows. Include repeated context and tool results in
+`minuteWindows:[{modelInputTokens,modelOutputTokens},...]` for sampled rolling
+60-second windows. A sample can rule out fit when it already exceeds capacity.
+A sample that fits leaves the whole-plan decision unknown unless you also
+supply an explicit `tpm` or assert `minuteWindowsCoverPeak: true` from a schedule
+that covers the peak. `peakTpm.scope` records the basis. Include repeated context and tool results in
 the input tally of the rounds that consume them, and reasoning in output.
 If both TPM inputs are supplied, `peakTpm` reports their values, any
 disagreement and the larger peak. Optional `tpmHeadroomTokens` adds headroom
-to the chosen peak. An unknown multi-step peak stays unknown.
+to the chosen peak. If a sampled window exceeds the supplied peak estimate,
+the sample becomes a lower bound unless the windows cover the peak.
+An unknown multi-step peak stays unknown.
 For a closer input count, use [request-level counting](extended-workflows.md#request-level-input-token-counts)
 on the prepared Responses request and its stable prefix. Check the count
 receipt before using it as a forecast input. Keep output headroom separate.
@@ -250,10 +258,12 @@ An older server may omit the discovery fields. Save checkpoints and results you 
 the MCP tools to read in the corresponding directory.
 
 It offers `find_action` and `update_status` (cached maintenance diagnostics), `list_jobs` when a checkpoint directory is configured,
-and `read_result` when a result directory is configured. For older jobs pass
+and `list_results` and `read_result` when a result directory is configured. For older jobs pass
 the returned `nextCursor` to `list_jobs` while `hasMore` is true.
 Use `.jsonl` for new checkpoints. Within the selected directory, the inventory
 also recognizes older journals with other names when their records carry a Legatus operation.
+A recognized journal may have a diagnostic and no trusted recovery action.
+When `scan.state` is `budget-limited`, even an empty page can have a continuation.
 A cursor belongs to the configured checkpoint directory instance. Restart
 without a cursor after replacing the directory or updating an older client.
 New or modified checkpoints may appear ahead of the cursor. Restart the listing to see them. Both CLI discovery
@@ -270,6 +280,12 @@ code such as `file_not_found`, `file_too_large` with `limitBytes`, or
 `invalid_utf8`. To read larger evidence in MCP, pass `offset: 0`, then pass the
 returned `nextOffset` and `fileVersion` with the same basename. Each page ends at a
 UTF-8 character boundary and reports `hasMore`. When a file changes, start again.
+Use `list_results` to look up basenames, modification times and byte counts first.
+Optional `contains` filters by a case-sensitive substring, for example an ID embedded
+in a filename. `modifiedAfter` takes a date-time with a zone. Keep the same filters
+and pass `nextAfter` as `after` to continue in filename order. This bounded scan
+reports `complete: false` and an unknown `hasMore` if it can't establish a full
+listing. It reports names and metadata without reading file contents.
 Use CLI or file tools when the entire file is needed in one read. The server reads local data and uses no API key
 or remote operations. Use the launchers to submit API work.
 
@@ -332,6 +348,11 @@ The collection flag requires matching counts and successful local downloads.
 An expired job still needs review. Use the local batch.plan route to compare
 all original request IDs before producing a file of explicitly expired requests.
 A successful HTTP request and the model's completion status have separate evidence.
+In buffered Responses results, read the status and `receipt.responseCompletion`
+before treating an HTTP success as a usable result. The SDK's
+`receipt.modelIdentity` compares requested and reported identifiers. A different
+identifier can be a resolved alias, so compare it with the requested pin when
+exact model identity matters.
 
 ### Verifying a resumable local stream
 
@@ -342,3 +363,10 @@ from a resume cursor whose prefix it could verify. For large prefixes or
 older receipts without a digest, check the original journal separately
 before passing a cursor. Incomplete HTTP acknowledgements or contradictory
 storage metadata leave a response or delegation attempt pending review.
+A conflict between an explicit SSE event name and its JSON type stops the
+stream with both values in `streamTypeConflict`. Reconcile text, refusals and
+tool-input representations across typed events, completed parts and items, and
+the terminal output. Raw events are provider observations. Check
+`responseOutputVerification` and the final `outcome` before advancing a job.
+The checkpoint carries the same final verdict and preserves the observed
+server outcome separately when they differ.

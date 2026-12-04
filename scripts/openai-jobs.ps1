@@ -7,6 +7,8 @@ param(
     [ValidateRange(1, 64)]
     [int]$MaxCheckpointMiB = 2,
     [switch]$Page,
+    [ValidateRange(1, 1000)]
+    [int]$ScanCandidates = 128,
     [string]$Cursor,
     [switch]$WithNext
 )
@@ -76,9 +78,22 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         } finally { $stream.Dispose() }
         $lastLf = if ($offset) { [Array]::LastIndexOf($bytes, [byte]10, $offset - 1) } else { -1 }
         $encoding = [Text.UTF8Encoding]::new($false, $true)
-        $lines = $encoding.GetString($bytes, 0, $lastLf + 1).TrimStart([char]0xfeff).Split([char]10)
-        $seen = $false
         $invalid = 0
+        try {
+            $text = $encoding.GetString($bytes, 0, $lastLf + 1).TrimStart([char]0xfeff)
+            # A foreign log seldom uses these keys. Preserve JSON escape spellings
+            # by taking the normal parser path if it could contain an escaped key.
+            if ($File.Extension -ine '.jsonl' -and !$text.Contains('"action"') -and !$text.Contains('"operation"') -and
+                !$text.Contains('\u')) { return [pscustomobject]@{ state = 'no_checkpoint_records' } }
+            $lines = $text.Split([char]10)
+        } catch [Text.DecoderFallbackException] {
+            $lines = @(for ($start = 0; $start -lt $lastLf; $start = $lf + 1) {
+                $lf = [Array]::IndexOf($bytes, [byte]10, $start, $lastLf - $start + 1)
+                try { $encoding.GetString($bytes, $start, $lf - $start).TrimStart([char]0xfeff) }
+                catch [Text.DecoderFallbackException] { $invalid++ }
+            })
+        }
+        $seen = $false
         $unrecognized = 0
         $attempts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $operations = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -128,6 +143,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 @('resourceStatusClassification', 'resourceStatusClassification'),
                 @('projectHint', 'projectHint'), @('clientRequestId', 'clientRequestId'), @('requestId', 'requestId'),
                 @('turnId', 'turnId'), @('outcome', 'outcome'), @('end', 'end'),
+                @('observedResponseOutcome', 'observedResponseOutcome'), @('responseCompletion', 'responseCompletion'),
                 @('artifactVerification', 'artifactVerification'),
                 @('containerId', 'containerId'), @('containerFileId', 'containerFileId'),
                 @('uploadId', 'uploadId'), @('partId', 'partId'), @('fileId', 'fileId'),
@@ -296,6 +312,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $conflict = $conflicts.Count -gt 0 -or $storeConflict
         if ($seen) { $invalid += $unrecognized }
         $snapshot.partialTail = $lastLf -ne ($offset - 1)
+        $snapshot.recognizedCheckpoint = $seen
         $snapshot.state = if ($mixed) { 'mixed_attempts' }
             elseif ($storeConflict -and !$conflicts.Count) { 'conflicting_recovery_evidence' }
             elseif ($conflict) { if ($conflicts.Count -eq 1 -and $conflicts[0] -eq 'responseId') {
@@ -307,7 +324,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         if ($invalid) { $snapshot.invalidLines = $invalid }
         if ($mixed -or $conflict -or $invalid) {
             foreach ($field in @($snapshot.Keys)) {
-                if ($field -notin 'checkpoint', 'lastWriteUtc', 'state', 'serverStateVerified', 'partialTail', 'invalidLines') {
+                if ($field -notin 'checkpoint', 'lastWriteUtc', 'state', 'serverStateVerified', 'partialTail', 'invalidLines', 'recognizedCheckpoint') {
                     $snapshot.Remove($field)
                 }
             }
@@ -317,6 +334,16 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $snapshot.observedStoreRequested = @($false, $true)
         }
         if ($conflict) { $snapshot.conflictFields = $conflicts }
+        # Older final rows stored the provider event where the new format puts the client outcome.
+        if ($snapshot['outcome'] -ceq 'response.completed') {
+            $legacyVerdict = if ($snapshot['storageVerification'] -ceq 'conflicting') { 'response-storage-unverified' }
+                elseif ($snapshot['responseOutputVerification'] -and $snapshot['responseOutputVerification'].state -ceq 'unverified') { 'response-output-unverified' }
+                elseif ($snapshot['responseUsageVerification'] -and $snapshot['responseUsageVerification'].state -ceq 'unverified') { 'response-usage-unverified' }
+            if ($legacyVerdict) {
+                $snapshot.observedResponseOutcome = $snapshot.outcome
+                $snapshot.outcome = $legacyVerdict
+            }
+        }
     } catch {
         return [pscustomobject]@{ checkpoint = $File.FullName; state = 'checkpoint_unreadable' }
     }
@@ -360,19 +387,33 @@ if ($Cursor) {
 })
 $returned = 0
 $hasMore = $false
+$scanLimited = $false
+$scanned = 0
+$scannedBytes = 0L
+$clock = [Diagnostics.Stopwatch]::StartNew()
 $jobs = @(foreach ($file in $files) {
     $ticks = $file.LastWriteTimeUtc.Ticks
     if ($Cursor -and ($ticks -gt $afterTicks -or ($ticks -eq $afterTicks -and [string]::CompareOrdinal($file.Name,$afterName) -le 0))) { continue }
+    if ($Page -and $scanned -gt 0 -and
+        ($scanned -ge $ScanCandidates -or $scannedBytes -ge 16MB -or $clock.ElapsedMilliseconds -ge 3500)) {
+        $hasMore = $true
+        $scanLimited = $true
+        break
+    }
+    $scanned++
+    $scannedBytes += [Math]::Min($file.Length, $MaxCheckpointMiB * 1MB)
     $job = Read-Checkpoint $file
-    if ($job.state -eq 'no_checkpoint_records') { continue }
-    if ($file.Extension -ine '.jsonl' -and !$job.PSObject.Properties['operation']) { continue }
-    $job
-    if (++$returned -eq $Limit) {
+    $recognized = $job.PSObject.Properties['recognizedCheckpoint']
+    if ($job.state -eq 'no_checkpoint_records' -or ($file.Extension -ine '.jsonl' -and (!$recognized -or !$recognized.Value))) {
         $boundary = "$ticks" + [char]10 + $file.Name
-        if (!$Page) { break }
-    } elseif ($returned -gt $Limit) { $hasMore = $true; break }
+        continue
+    }
+    if ($returned -eq $Limit) { $hasMore = $true; break }
+    if ($recognized) { $job.PSObject.Properties.Remove('recognizedCheckpoint') }
+    $job
+    $boundary = "$ticks" + [char]10 + $file.Name
+    if (++$returned -eq $Limit -and !$Page) { break }
 })
-if ($hasMore) { $jobs = @($jobs[0..($Limit-1)]) }
 if ($WithNext) {
     foreach ($job in $jobs) {
         $remoteId = $null
@@ -474,5 +515,7 @@ if ($WithNext) {
 }
 if ($Page) {
     $next = if ($hasMore) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($boundary)) }
-    ConvertTo-Json -InputObject @{ jobs=$jobs; hasMore=$hasMore; nextCursor=$next } -Depth 7
+    $pageResult = @{ jobs=$jobs; hasMore=$hasMore; nextCursor=$next }
+    if ($scanLimited) { $pageResult.scan = @{ state='budget-limited'; scannedCandidates=$scanned } }
+    ConvertTo-Json -InputObject $pageResult -Depth 7
 } else { ConvertTo-Json -InputObject $jobs -Depth 5 }

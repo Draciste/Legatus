@@ -23,7 +23,10 @@ export default async function* qualify(events) {
     const source = canonicalIfPresent(data.file);
     const entry = data.entryFile ? canonicalIfPresent(data.entryFile) : source === maintenance ? adapter : source;
     pending.delete(entry);
-    if (source === entry) required.get(entry)?.delete(data.name);
+    // The maintenance adapter delegates to a single audited source. A
+    // similarly named case in the wrapper or a sibling import does not count.
+    const requiredSource = entry === adapter ? maintenance : entry;
+    if (source === requiredSource) required.get(entry)?.delete(data.name);
   }
   if (pending.size) {
     process.exitCode = 1;

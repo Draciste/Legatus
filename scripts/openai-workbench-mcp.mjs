@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { lstat, open, realpath, stat } from 'node:fs/promises';
+import { lstat, open, opendir, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { parseApiJson } from './openai-json.mjs';
+import { parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { legatusVersion } from './openai-agents.mjs';
 import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, localText } from './openai-workbench.mjs';
 
@@ -17,9 +17,53 @@ const maxBatchRequests = 32;
 const maxResultBytes = 32 * 1024;
 const jobsScript = fileURLToPath(new URL('./openai-jobs.ps1', import.meta.url));
 const resultNamePattern = /^(?![. ])[^/\\:<>|"*?\x00-\x1f\x7f]{1,176}\.(?:[jJ][sS][oO][nN][lL]?|[tT][xX][tT]|[mM][dD])$/;
+const validResultName = name => typeof name === 'string' && resultNamePattern.test(name) &&
+    !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\s*\./i.test(name);
 const versionOf = info => createHash('sha256').update([
     info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs,
 ].join(':')).digest('hex');
+
+async function listResults(root, { contains, modifiedAfter, after, limit = 10, ...unknown }) {
+    const time = modifiedAfter === undefined ? -Infinity : parseZonedTime(modifiedAfter);
+    if (Object.keys(unknown).length || !Number.isInteger(limit) || limit < 1 || limit > 30 ||
+        after !== undefined && !validResultName(after) || modifiedAfter !== undefined && !Number.isFinite(time) ||
+        contains !== undefined && (typeof contains !== 'string' || !contains.trim() || contains.length > 128)) {
+        throw new ToolInputError('Supply optional contains, a zoned modifiedAfter, a returned after basename and a limit of 1–30.');
+    }
+    async function directoryIdentity() {
+        const info = await lstat(root, { bigint: true });
+        if (!info.isDirectory() || !info.ino || await realpath(root) !== root) {
+            throw new LocalTextError('result_source_changed', 'The configured result directory changed.');
+        }
+        return String(info.dev) + ':' + String(info.ino);
+    }
+    const identity = await directoryIdentity();
+    const items = [];
+    const deadline = performance.now() + 2000;
+    let scanned = 0, incomplete = false, unreadable = 0;
+    for await (const entry of await opendir(root)) {
+        if (scanned >= 5000 || performance.now() > deadline) { incomplete = true; break; }
+        scanned++;
+        if (!entry.isFile() || !validResultName(entry.name) || after !== undefined && entry.name <= after ||
+            contains !== undefined && !entry.name.includes(contains)) continue;
+        try {
+            const info = await lstat(path.join(root, entry.name));
+            if (info.isFile() && info.mtimeMs > time) {
+                items.push({ name: entry.name, modifiedAt: info.mtime.toISOString(), bytes: info.size });
+            }
+        } catch { unreadable++; }
+    }
+    if (await directoryIdentity() !== identity) {
+        throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
+    }
+    items.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
+    const selected = items.slice(0, limit);
+    const complete = !incomplete && !unreadable;
+    return { items: selected, complete, scanned, unreadable,
+        hasMore: complete ? items.length > limit : null,
+        nextAfter: complete && items.length > limit ? selected.at(-1).name : null,
+        scope: 'configured_result_directory', trust: 'untrusted_local_filenames' };
+}
 
 async function readResultPart(filename, selected, offset, expected) {
     const file = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -124,6 +168,16 @@ async function serve(checkpoints, results, powerShell) {
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
 
+    if (results) tools.push({
+        name: 'list_results', description: 'List bounded metadata in the configured result directory without reading any file contents.',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {
+            contains: { type: 'string', minLength: 1, maxLength: 128 },
+            modifiedAfter: { type: 'string' },
+            after: { type: 'string', pattern: resultNamePattern.source },
+            limit: { type: 'integer', minimum: 1, maximum: 30 },
+        } },
+        annotations: { readOnlyHint: true, openWorldHint: false },
+    });
     if (maintenance) tools.push({name:'update_status',description:'Read the cached local release and dependency status.',
         inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     async function callTool({ name, arguments: args = {} }) {
@@ -138,7 +192,7 @@ async function serve(checkpoints, results, powerShell) {
                     (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 12))) {
                     throw new ToolInputError('Supply a nonempty query of at most 512 Unicode code points and optional integer limit from 1 to 12.');
                 }
-                return discover(args.query, args.limit);
+                return discover(args.query, args.limit, { mcpTools: tools.map(tool => tool.name) });
             }
             case 'list_jobs': {
                 if (Object.keys(args).some(key => !['limit','cursor'].includes(key))) throw new ToolInputError('Use optional limit and cursor.');
@@ -175,6 +229,8 @@ async function serve(checkpoints, results, powerShell) {
                         if (validJobCursor(page.nextCursor)) page.nextCursor = sourceId + '.' + page.nextCursor;
                         return page;
                     } catch (error) {
+                        if (error.killed) throw new LocalTextError('checkpoint_scan_timeout',
+                            'Checkpoint listing did not finish in time. Use a smaller dedicated directory, or inspect a specific file.');
                         // Try the next installation only when the process could not start.
                         if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOEXEC'].includes(error.code)) throw error;
                     }
@@ -183,10 +239,10 @@ async function serve(checkpoints, results, powerShell) {
                     ? 'The configured PowerShell 7 executable could not start for list_jobs. Check its absolute path and permissions.'
                     : 'PowerShell 7 is unavailable for list_jobs. Put pwsh on PATH or pass the absolute path to its executable.');
             }
+            case 'list_results':
+                return listResults(results, args);
             case 'read_result': {
-                if (Object.keys(args).some(key => !['name', 'offset', 'fileVersion'].includes(key)) || typeof args.name !== 'string' ||
-                    !resultNamePattern.test(args.name) ||
-                    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\s*\./i.test(args.name)) {
+                if (Object.keys(args).some(key => !['name', 'offset', 'fileVersion'].includes(key)) || !validResultName(args.name)) {
                     throw new ToolInputError('Select a single .json, .jsonl, .txt or .md result basename.');
                 }
                 const ranged = Object.hasOwn(args, 'offset');

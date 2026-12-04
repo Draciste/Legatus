@@ -96,47 +96,93 @@ const streamedFields = {
     output_text: ['text', true], refusal: ['refusal', true],
     function_call_arguments: ['arguments', false], custom_tool_call_input: ['input', false],
 };
+const itemStreamKinds = { function_call: 'function_call_arguments', custom_tool_call: 'custom_tool_call_input' };
+const index = value => Number.isSafeInteger(value) && value >= 0;
+const identified = value => typeof value === 'string' && Boolean(value.trim());
+const typed = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    typeof value.type === 'string' && Boolean(value.type.trim());
 
 // Store only digests of observed content. Hash UTF-16 code units so a JS
 // surrogate pair split across events compares identically to the final field.
 export function trackResponseContent({ resumed = false } = {}) {
     const parts = new Map();
+    const finishedItems = new Map();
     let incomplete = resumed, issue;
     const fingerprint = text => createHash('sha256').update(text, 'utf16le').digest('hex');
+    function observePart(kind, phase, id, output, part, value) {
+        const [field, content] = streamedFields[kind];
+        if (!identified(id) || !index(output) || content && !index(part) || typeof value !== 'string') {
+            issue ??= 'stream-content-event-shape';
+            return;
+        }
+        const key = JSON.stringify([output, content ? part : null]);
+        let record = parts.get(key);
+        if (!record) {
+            if (parts.size >= 4096) { incomplete = true; return; }
+            record = { id, kind, output, part, field, content, hash: createHash('sha256'), hasDelta: false };
+            parts.set(key, record);
+        }
+        if (record.id !== id || record.kind !== kind) { issue ??= 'stream-item-identity'; return; }
+        if (phase === 'done') {
+            const digest = fingerprint(value);
+            if (record.done && record.done !== digest) issue ??= 'stream-done-conflict';
+            record.done = digest;
+        } else if (record.done || finishedItems.has(output)) {
+            issue ??= 'stream-delta-after-done';
+        } else {
+            record.hasDelta = true;
+            record.hash.update(value, 'utf16le');
+        }
+    }
+    function observeCompletedPart(part, id, output, partIndex) {
+        if (!typed(part)) { issue ??= 'stream-content-event-shape'; return; }
+        if (part.type === 'output_text' || part.type === 'refusal') {
+            observePart(part.type, 'done', id, output, partIndex, part[streamedFields[part.type][0]]);
+        }
+    }
     return {
         observe(event) {
+            if (event.type === 'response.content_part.done') {
+                if (!identified(event.item_id) || !index(event.output_index) || !index(event.content_index)) {
+                    issue ??= 'stream-content-event-shape';
+                } else observeCompletedPart(event.part, event.item_id, event.output_index, event.content_index);
+                return;
+            }
+            if (event.type === 'response.output_item.done') {
+                const { item, output_index: output } = event;
+                if (!typed(item) || !index(output)) { issue ??= 'stream-content-event-shape'; return; }
+                if (item.type !== 'message' && !Object.hasOwn(itemStreamKinds, item.type)) return;
+                if (!identified(item.id)) { issue ??= 'stream-content-event-shape'; return; }
+                if (!finishedItems.has(output) && finishedItems.size >= 4096) { incomplete = true; return; }
+                const count = Array.isArray(item.content) ? item.content.length : undefined;
+                const prior = finishedItems.get(output);
+                if (prior && (prior.id !== item.id || prior.type !== item.type || prior.count !== count)) {
+                    issue ??= 'stream-done-conflict';
+                    return;
+                }
+                finishedItems.set(output, { id: item.id, type: item.type, count });
+                if (item.type === 'message') {
+                    if (count === undefined) { issue ??= 'stream-content-event-shape'; return; }
+                    item.content.forEach((part, partIndex) => observeCompletedPart(part, item.id, output, partIndex));
+                } else {
+                    const kind = itemStreamKinds[item.type];
+                    observePart(kind, 'done', item.id, output, null, item[streamedFields[kind][0]]);
+                }
+                return;
+            }
             const match = /^response\.(output_text|refusal|function_call_arguments|custom_tool_call_input)\.(delta|done)$/.exec(event.type);
             if (!match) return;
             const [, kind, phase] = match;
-            const [field, content] = streamedFields[kind];
-            const { item_id: id, output_index: output, content_index: part } = event;
-            const value = event[phase === 'delta' ? 'delta' : field];
-            if (typeof id !== 'string' || !id || !Number.isSafeInteger(output) || output < 0 ||
-                (content && (!Number.isSafeInteger(part) || part < 0)) || typeof value !== 'string') {
-                incomplete = true;
-                return;
-            }
-            const key = JSON.stringify([kind, output, content ? part : null]);
-            let record = parts.get(key);
-            if (!record) {
-                if (parts.size >= 4096) { incomplete = true; return; }
-                record = { id, kind, output, part, field, content, hash: createHash('sha256'), hasDelta: false };
-                parts.set(key, record);
-            }
-            if (record.id !== id) { issue ??= 'stream-item-identity'; return; }
-            if (phase === 'done') {
-                const digest = fingerprint(value);
-                if (record.done && record.done !== digest) issue ??= 'stream-done-conflict';
-                record.done = digest;
-            } else if (record.done) {
-                issue ??= 'stream-delta-after-done';
-            } else {
-                record.hasDelta = true;
-                record.hash.update(value, 'utf16le');
-            }
+            observePart(kind, phase, event.item_id, event.output_index, event.content_index,
+                event[phase === 'delta' ? 'delta' : streamedFields[kind][0]]);
         },
         verify(response, contiguous = true) {
             if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
+            for (const [output, item] of finishedItems) {
+                const actual = response.output[output];
+                if (actual?.id !== item.id || actual.type !== item.type ||
+                    item.type === 'message' && actual.content?.length !== item.count) issue ??= 'stream-output-part-missing';
+            }
             for (const record of parts.values()) {
                 const item = response.output[record.output];
                 const value = record.content ? item?.content?.[record.part] : item;
@@ -150,7 +196,8 @@ export function trackResponseContent({ resumed = false } = {}) {
                     record.hash.copy().digest('hex') !== expected) issue ??= 'stream-output-content-mismatch';
             }
             return issue ? { state: 'mismatch', reason: issue } :
-                { state: parts.size ? incomplete || !contiguous ? 'partial' : 'observed-parts-match' : 'not-assessed',
+                { state: incomplete || !contiguous ? 'partial' :
+                    parts.size || finishedItems.size ? 'observed-parts-match' : 'not-assessed',
                     observedParts: parts.size };
         },
     };
@@ -160,21 +207,27 @@ export function hasInvalidCompactionInput(input) {
     return Array.isArray(input) && input.some(item => item?.type === 'compaction' && !validCompactionItem(item));
 }
 
-export function responseOutputIssue(response) {
+export function responseOutputIssue(response, { allowReplayMessages = false } = {}) {
     if (!response || (response.status !== 'completed' && response.output === undefined)) return;
     if (!Array.isArray(response.output)) return 'output-array';
-    const typed = item => item !== null && typeof item === 'object' && !Array.isArray(item) &&
-        typeof item.type === 'string' && item.type.trim().length > 0;
     const callIds = new Set();
+    const itemIds = new Set();
     for (const item of response.output) {
         if (!typed(item)) return 'output-item';
+        if (item.type === 'compaction') {
+            if (!validCompactionItem(item)) return 'output-compaction-content';
+            if (!identified(item.id)) return 'output-compaction-id';
+        }
+        if (Object.hasOwn(item, 'id')) {
+            if (!identified(item.id)) return 'output-item-id';
+            if (itemIds.has(item.id)) return 'output-duplicate-item-id';
+            itemIds.add(item.id);
+        }
+        if (!allowReplayMessages && item.type === 'message' && Object.hasOwn(item, 'role') &&
+            item.role !== 'assistant') return 'output-message-role';
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (part.type === 'output_text' && typeof part.text !== 'string') ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
-        if (item.type === 'compaction') {
-            if (!validCompactionItem(item)) return 'output-compaction-content';
-            if (typeof item.id !== 'string' || !item.id.trim()) return 'output-compaction-id';
-        }
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {
             const custom = item.type === 'custom_tool_call';
             if (typeof item.call_id !== 'string' || !item.call_id.trim() ||

@@ -120,9 +120,18 @@ test('admin Health alert reads bind the notification and pass the project owner 
     assert.equal(valid.exit, 0);
     assert.equal(valid.result.receipt.credentialRoute, 'openai-admin-api-key');
     assert.equal(valid.result.receipt.healthAlert.ownerProjectId, 'proj_fixture');
+    assert.equal(valid.result.receipt.healthAlert.projectComparison, 'not-reported');
     assert.equal((await invoke(client, name, { project_id: 'proj_other' }, { id })).exit, 1);
     assert.equal((await invoke(client, 'admin.health.alerts.retrieve', {}, { id })).result.receipt.healthAlert.owner, 'organization');
     assert.equal(operationCatalog()[name].mutatesRemoteState, false);
+    for (const [dimension, compared] of [['proj_fixture', 'match'], ['proj_aggregate', 'different'], [null, 'aggregate']]) {
+        organization.projects.health.alerts.retrieve = () => response({ ...alert, dimensions: { project_id: dimension } });
+        const result = await invoke(client, name, { project_id: 'proj_fixture' }, { id });
+        assert.equal(result.exit, 0);
+        assert.equal(result.result.receipt.healthAlert.ownerProjectId, 'proj_fixture');
+        assert.equal(result.result.receipt.healthAlert.measurementProjectId, dimension);
+        assert.equal(result.result.receipt.healthAlert.projectComparison, compared);
+    }
 });
 
 test('the locked SDK sends Health reads to the owner-specific endpoint with only admin authorization', async () => {

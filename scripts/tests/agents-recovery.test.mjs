@@ -34,7 +34,10 @@ test('Batch retains verified outputs when staging cleanup fails and preserves in
         const batch = { object: 'batch', id: 'batch_fixture', status: 'completed', endpoint: '/v1/responses',
             input_file_id: 'file-input', output_file_id: 'file-output', request_counts: { total: 1, completed: 1, failed: 0 } };
         const input = JSON.stringify({ custom_id: 'row', method: 'POST', url: '/v1/responses', body: {} });
-        const output = JSON.stringify({ custom_id: 'row', response: { status_code: 200, body: {} }, error: null });
+        const output = JSON.stringify({ custom_id: 'row', response: { status_code: 200, body: {
+            object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant',
+                content: [{ type: 'output_text', text: 'fixture' }] }],
+        } }, error: null });
         for (const status of [200, 404, 429]) {
             const outputDirectory = await mkdtemp(join(directory, 'case-'));
             const client = { batches: { retrieve: () => response(batch) }, files: { content: id => ({

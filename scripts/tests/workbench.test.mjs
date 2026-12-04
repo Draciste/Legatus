@@ -67,6 +67,89 @@ test('MCP inventories real checkpoints with legacy names and ignores unrelated f
     assert.deepEqual(JSON.parse(result.content[0].text).jobs.map(row => path.basename(row.checkpoint)), [path.basename(receipt)]);
 }));
 
+test('checkpoint pages preserve corrupted legacy evidence and can advance past foreign logs', () => fixture(async dir => {
+    const write = (name, value) => writeFile(path.join(dir, name), value);
+    const witness = JSON.stringify({ action: 'responses.create', phase: 'result', clientRequestId: 'legacy',
+        resourceId: 'resp_fixture', resourceStatus: 'completed', outcome: 'response.completed',
+        responseOutputVerification: { state: 'unverified', reason: 'output-item' } }) + '\n';
+    await write('a-log.txt', '{"unrelated":"日本"}\n'.repeat(5000));
+    await write('broken 日本', witness + 'malformed\n');
+    await write('broken-encoding', Buffer.concat([Buffer.from(witness), Buffer.from([255, 10])]));
+    await write('legacy-good', witness.replace('"action"', '"\\u0061ction"'));
+    await write('only-tail', '{"unfinished"');
+    const now = new Date();
+    for (const name of await readdir(dir)) await utimes(path.join(dir, name), now, now);
+    const jobsEntry = fileURLToPath(new URL('../openai-jobs.ps1', import.meta.url));
+    let cursor = '';
+    const jobs = [];
+    for (let pageIndex = 0; pageIndex < 7; pageIndex++) {
+        const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
+            '& $env:FIXTURE_JOBS -Directory $env:FIXTURE_DIR -Cursor $env:FIXTURE_CURSOR -Limit 1 -ScanCandidates 1 -Page -WithNext';
+        const page = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command],
+            { encoding: 'utf8', windowsHide: true, env: { ...mcpTestEnv,
+                FIXTURE_DIR: dir, FIXTURE_JOBS: jobsEntry, FIXTURE_CURSOR: cursor } });
+        assert.equal(page.status, 0, page.stderr);
+        const result = JSON.parse(page.stdout);
+        if (pageIndex === 0) {
+            assert.deepEqual(result.jobs, []);
+            assert.equal(result.scan.state, 'budget-limited');
+        }
+        jobs.push(...result.jobs);
+        if (!result.hasMore) { cursor = ''; break; }
+        assert.ok(result.nextCursor && result.nextCursor !== cursor);
+        cursor = result.nextCursor;
+    }
+    assert.equal(cursor, '');
+    assert.deepEqual(jobs.map(job => [path.basename(job.checkpoint), job.state, job.next.category]), [
+        ['broken 日本', 'invalid_checkpoint_lines', 'reconcile'],
+        ['broken-encoding', 'invalid_checkpoint_lines', 'reconcile'],
+        ['legacy-good', 'recorded', 'review_response'],
+    ]);
+    assert.equal(jobs.at(-1).outcome, 'response-output-unverified');
+    assert.equal(jobs.at(-1).observedResponseOutcome, 'response.completed');
+}));
+
+test('result inventory is read-only, scoped, searchable and truthfully paginated', () => fixture(async dir => {
+    const data = ['case 日本-01.md', 'case 日本-02.txt', 'other.json', '.hidden.md'];
+    for (const name of data) await writeFile(path.join(dir, name), 'body requires explicit read');
+    function list(args) {
+        const [, result] = mcpReplies(dir, [['tools/call', { name: 'list_results', arguments: args }]]);
+        assert.equal(result.isError, undefined);
+        return JSON.parse(result.content[0].text);
+    }
+    const first = list({ contains: '日本', limit: 1 });
+    assert.deepEqual(first.items.map(item => item.name), [data[0]]);
+    assert.equal(first.hasMore, true);
+    assert.equal(first.complete, true);
+    assert.equal(first.items[0].text, undefined);
+    const second = list({ contains: '日本', limit: 1, after: first.nextAfter });
+    assert.deepEqual(second.items.map(item => item.name), [data[1]]);
+    assert.equal(second.hasMore, false);
+    assert.deepEqual(list({ modifiedAfter: '2099-01-01T04:05:06+01:00' }).items, []);
+    assert.deepEqual(list({}).items.map(item => item.name), data.slice(0, 3));
+}));
+
+test('discovery identifies available MCP routes and honors content constraints', () => {
+    const mcpTools = ['find_action', 'update_status'];
+    for (const [query, action] of [['find_action', 'discover'], ['list_jobs', 'jobs'], ['read_result', 'result.read'],
+        ['list_results', 'result.list'], ['update_status', 'update.status'], ['read model by ID', 'models.retrieve'],
+        ['search files in a vector store', 'vectorstores.search'], ['API pricing', 'estimate'],
+        ['create a response with an uploaded file', 'responses.create'], ['download the batch error file', 'batches.retrieve'],
+        ['přečti konkrétní lokální výsledek', 'result.read']]) {
+        assert.equal(discover(query, 5, { mcpTools }).matches[0]?.action, action, query);
+    }
+    assert.equal(discover('read_result', 5, { mcpTools }).matches[0].mcp.available, false);
+    assert.equal(discover('update_status', 5, { mcpTools }).matches[0].mcp.available, true);
+    assert.match(discover('show upload metadata').guidance, /files\.retrieve/);
+    const scanCredits = discover('how many credits remain in Defense Factory');
+    assert.equal(scanCredits.matches[0].action, 'funding');
+    assert.match(scanCredits.guidance, /Daybreak Defense Factory/);
+    const list = discover('list files with metadata without downloading');
+    assert.deepEqual(list.matches.map(row => row.action), ['files.list', 'files.retrieve']);
+    assert.equal(discover('download file content').matches[0].action, 'files.content');
+    assert.deepEqual(discover('do not create a response with an uploaded file').matches, []);
+});
+
 test('MCP paged result reading preserves UTF-8 boundaries and expires changed file versions', () => fixture(async dir => {
     const name = 'výsledek 日本.md';
     const filename = path.join(dir, name);
@@ -294,7 +377,8 @@ test('peak TPM uses the maximum supplied estimate and reports only fresh scoped 
         capacity: { tpm: 800, tpmUsed: 300, organization: 'org_fixture', project: 'proj_fixture', model: 'fixture',
             mode: 'standard', source: 'fixture quota observation', checkedAt: before, validUntil: after } };
     const predicted = estimateWork(input);
-    assert.deepEqual(predicted.peakTpm, { explicit: 250, windowPeak: 600, base: 600, inputsDisagree: true, headroom: 50 });
+    assert.deepEqual(predicted.peakTpm, { explicit: 250, windowPeak: 600, base: 600, scope: 'window-sample',
+        inputsDisagree: true, headroom: 50 });
     assert.deepEqual(predicted.checks[0], { kind: 'tpm', free: 500, need: 650, numericalFit: false, fitsEstimate: false });
     assert.equal(predicted.capacityEvidence.scopeMatches, true);
     assert.equal(predicted.capacityEvidence.fresh, true);
@@ -316,7 +400,11 @@ test('peak TPM uses the maximum supplied estimate and reports only fresh scoped 
     }
     const group = estimateWork({ ...input, scope: { organization: 'org_fixture', project: null, limitGroup: 'shared' },
         capacity: { ...input.capacity, project: null, model: 'group-member', limitGroup: 'shared', tpm: 1100 } });
-    assert.equal(group.checks[0].fitsEstimate, true);
+    assert.equal(group.checks[0].numericalFit, true);
+    assert.equal(group.checks[0].fitsEstimate, null);
+    const correctedPeak = estimateWork({ ...input, forecast: { ...input.forecast, tpm: 600 },
+        capacity: { ...input.capacity, tpm: 1100 } });
+    assert.equal(correctedPeak.checks[0].fitsEstimate, true);
     const badPeak = estimateWork({ ...input, forecast: { ...input.forecast, minuteWindows: [{ modelInputTokens: -1 }] } });
     assert.equal(badPeak.checks[0].need, null);
     assert.equal(badPeak.checks[0].fitsEstimate, null);
@@ -401,7 +489,8 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     const originalLine = JSON.stringify(requests[1]).replace('0.125', '0.125000000000000000000001');
     const original = await artifact('input.jsonl', 'file-in', [requests[0], originalLine]);
     const output = await artifact('output.jsonl', 'file-out',
-        [{ custom_id: 'Done', response: { status_code: 200, body: { status: 'completed' } } }]);
+        [{ custom_id: 'Done', response: { status_code: 200, body: { object: 'response', status: 'completed',
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] }] } } }]);
     const errors = await artifact('error.jsonl', 'file-error',
         [{ custom_id: 'done', response: null, error: { code: 'batch_expired' } }]);
     const input = { receipt: { action: 'files.content', requestedId: 'file-in' }, data: original };
@@ -458,7 +547,11 @@ test('Batch evidence rejects duplicate members in receipts and all joined rows',
     }
     const endpoint = '/v1/responses';
     const request = '{"custom_id":"one","method":"POST","url":"/v1/responses","body":{"model":"fixture"}}';
-    const response = '{"custom_id":"one","response":{"status_code":200,"body":{"status":"completed"}}}';
+    const response = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body: {
+        object: 'response', status: 'completed', output: [
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
+        ],
+    } } });
     const batch = { object: 'batch', id: 'batch_fixture', input_file_id: 'file-in', output_file_id: 'file-out',
         endpoint, status: 'completed', request_counts: { total: 1, completed: 1, failed: 0 } };
     const input = { receipt: { action: 'files.content', requestedId: 'file-in' }, data: await artifact('input.jsonl', 'file-in', request) };
@@ -570,7 +663,7 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     ]);
     assert.equal(replies[0].protocolVersion, '2025-11-25');
     assert.equal(replies[0].serverInfo.name, 'legatus-mcp');
-    assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'update_status']);
+    assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'list_results', 'update_status']);
     const jobs = JSON.parse(replies[2].content[0].text).jobs;
     const job = jobs.find(job => path.basename(job.checkpoint) === path.basename(checkpoint));
     assert.equal(path.basename(job.checkpoint), path.basename(checkpoint));
@@ -669,6 +762,8 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             usage: { input_tokens: 5, output_tokens: 2, total_tokens: 1 }, usageState: 'unverified' },
         { output: noMatch, status: 'comparison_failed', transportCompleted: true, expectedOutputsMatched: false, exitCode: 1 },
         { output: null, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
+        { output: pass, itemText: pass, status: 'completed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 0 },
+        { output: pass, itemText: noMatch, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
     ];
     const originalExitCode = process.exitCode;
     try {
@@ -677,8 +772,14 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             function terminal(id) {
                 if (expected.output === null) return { type: 'response.incomplete', response: { id, object: 'response', status: 'incomplete' } };
                 return { type: 'response.completed', response: { id, object: 'response', status: 'completed', usage: expected.usage, output: [
-                    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expected.output }] },
+                    { id: 'msg_qualified', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expected.output }] },
                 ] } };
+            }
+            function* observed(id) {
+                if (expected.itemText) yield { type: 'response.output_item.done', output_index: 0, sequence_number: 0,
+                    item: { id: 'msg_qualified', type: 'message', role: 'assistant',
+                        content: [{ type: 'output_text', text: expected.itemText }] } };
+                yield { ...terminal(id), sequence_number: expected.itemText ? 1 : 0 };
             }
             class FixtureWebSocket extends EventTarget {
                 readyState = 0;
@@ -688,15 +789,17 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
                     queueMicrotask(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); });
                 }
                 send() {
-                    const data = JSON.stringify(terminal('resp_ws' + ++this.turns));
-                    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
+                    for (const row of observed('resp_ws' + ++this.turns)) {
+                        const data = JSON.stringify(row);
+                        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
+                    }
                 }
                 close() { this.readyState = 3; }
             }
             let httpTurns = 0;
             const client = { baseURL: 'https://api.openai.com/v1', WebSocketTransport: FixtureWebSocket, responses: {
                 create: () => ({ withResponse: async () => ({
-                    data: (async function* () { yield terminal('resp_http' + ++httpTurns); })(),
+                    data: (async function* () { yield* observed('resp_http' + ++httpTurns); })(),
                     response: new Response('', { headers: { 'Content-Type': 'text/event-stream' } }),
                 }) }),
             } };

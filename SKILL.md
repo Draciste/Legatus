@@ -31,6 +31,10 @@ explicit file input. A local path mentioned in a prompt remains text.
 [Prepare review inputs](references/api-workflows.md#prepare-review-inputs).
 For a result larger than one MCP read, use `read_result` with `offset: 0`, then
 the returned `nextOffset` and `fileVersion`, or use a local file reader.
+Use `list_results` to find a basename in the configured result directory.
+Keep following `list_jobs` cursors after a budget-limited page, including empty
+pages. Compare final response verification and remote status before continuing
+work. Validate Batch output separately from collection and ID matching.
 
 The PowerShell launchers, local queue and job inventory are available on
 Linux, macOS and Windows. Use PowerShell 7.4+ on Linux/macOS and 7.2+ on

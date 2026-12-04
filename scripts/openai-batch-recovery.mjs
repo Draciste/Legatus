@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
+import { responseOutputIssue } from './openai-stream-integrity.mjs';
 
 const maxRows = 50000;
 const maxLineBytes = 16 * 1024 * 1024;
@@ -110,9 +111,60 @@ function validInputRow(row, endpoint) {
         row.body && typeof row.body === 'object' && !Array.isArray(row.body);
 }
 
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonemptyRows = (rows, valid) => Array.isArray(rows) && rows.length > 0 && rows.every(valid);
+const batchBodyChecks = new Map([
+    ['/v1/chat/completions', body => body.object === 'chat.completion' && nonemptyRows(body.choices, choice =>
+        object(choice?.message) && choice.message.role === 'assistant' &&
+        (typeof choice.message.content === 'string' || choice.message.content === null &&
+            (nonemptyRows(choice.message.tool_calls, object) || object(choice.message.function_call) ||
+                typeof choice.message.refusal === 'string')))],
+    ['/v1/completions', body => body.object === 'text_completion' &&
+        nonemptyRows(body.choices, choice => typeof choice?.text === 'string')],
+    ['/v1/embeddings', body => body.object === 'list' && nonemptyRows(body.data, item =>
+        item?.object === 'embedding' && Number.isSafeInteger(item.index) && item.index >= 0 &&
+        (typeof item.embedding === 'string' && item.embedding.length > 0 ||
+            nonemptyRows(item.embedding, value => Number.isFinite(JSON.isRawJSON(value) ? Number(value.rawJSON) : value))))],
+    ['/v1/moderations', body => nonemptyRows(body.results, row => typeof row?.flagged === 'boolean' &&
+        object(row.categories) && object(row.category_scores))],
+]);
+const imageBody = body => nonemptyRows(body.data, image => [image?.b64_json, image?.url]
+    .some(value => typeof value === 'string' && value.length > 0));
+batchBodyChecks.set('/v1/images/generations', imageBody);
+batchBodyChecks.set('/v1/images/edits', imageBody);
+
+function batchOutput(endpoint, response) {
+    const body = response.body;
+    if ([202, 206].includes(response.status_code)) return 'nonfinalResponses';
+    const check = batchBodyChecks.get(endpoint);
+    if (!object(body) || body.error != null) return 'invalidResponseOutputs';
+    if (endpoint !== '/v1/responses') {
+        return check ? check(body) ? 'verifiedResponseOutputs' : 'invalidResponseOutputs' : 'unassessedResponseOutputs';
+    }
+    if (body.object !== 'response') return 'invalidResponseOutputs';
+    if (['queued', 'in_progress', 'incomplete', 'failed', 'cancelled'].includes(body.status)) return 'nonfinalResponses';
+    if (body.status !== 'completed' || responseOutputIssue(body)) return 'invalidResponseOutputs';
+    if (body.output.length === 0) return 'emptyResponseOutputs';
+    if (body.output.some(item => item.type === 'message' && item.content.some(part => part.type === 'refusal'))) {
+        return 'refusalResponses';
+    }
+    return 'verifiedResponseOutputs';
+}
+
+function addOutputEvidence(observed, issues, endpoint, row) {
+    const state = batchOutput(endpoint, row.response);
+    observed[state] = (observed[state] ?? 0) + 1;
+    if (state !== 'verifiedResponseOutputs' && state !== 'unassessedResponseOutputs') {
+        if (issues.length < 12) issues.push({ customId: row.custom_id, issue: state });
+        return true;
+    }
+    return false;
+}
+
 export async function verifyBatchArtifacts(batch, files, signal, input) {
     const expected = { returned: batch.request_counts?.completed, errors: batch.request_counts?.failed };
     const observed = { returned: 0, errors: 0, expiredUnexecuted: 0 };
+    const outputIssues = [];
     const ids = new Set();
     try {
         for (const file of files) {
@@ -122,18 +174,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                 ids.add(row.custom_id);
                 const result = classifyArtifactRow(row, batch.status, file.type);
                 observed[result === 'reviewError' ? 'errors' : result]++;
-                if (result === 'returned' && (row.response.status_code === 202 || row.response.status_code === 206 ||
-                    row.response.body?.object === 'response' && row.response.body.status !== 'completed')) {
-                    observed.nonfinalResponses = (observed.nonfinalResponses ?? 0) + 1;
-                }
-                const body = row.response?.body;
-                if (result === 'returned' && body?.object === 'response' && body.status === 'completed' && Array.isArray(body.output)) {
-                    if (body.output.length === 0) observed.emptyResponseOutputs = (observed.emptyResponseOutputs ?? 0) + 1;
-                    if (body.output.some(item => item?.type === 'message' && Array.isArray(item.content) &&
-                        item.content.some(part => part?.type === 'refusal'))) {
-                        observed.refusalResponses = (observed.refusalResponses ?? 0) + 1;
-                    }
-                }
+                if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row);
             }, signal);
         }
     } catch {
@@ -164,7 +205,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
         [observed.errors, observed.errors + observed.expiredUnexecuted].includes(expected.errors) &&
         (!inputIdsCompared || ids.size === originalCount);
     return { state: matches ? (inputIdsCompared ? 'input-ids-verified' : 'counts-verified') : 'count-mismatch',
-        expected, observed, inputIdsCompared };
+        expected, observed, inputIdsCompared, outputIssues };
 }
 
 function downloadFromResult(result) {
@@ -204,6 +245,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     }
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
     const observed = new Map();
+    const outputChecks = {}, outputIssues = [];
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
         const fileId = batch[kind + '_file_id'];
         if (!fileId) continue;
@@ -215,12 +257,14 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         }
         await scanArtifact(artifact, row => {
             if (observed.has(row.custom_id)) throw Error('Duplicate or conflicting result custom_id.');
-            observed.set(row.custom_id, classifyArtifactRow(row, batch.status, kind));
+            const state = classifyArtifactRow(row, batch.status, kind);
+            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row);
+            observed.set(row.custom_id, review ? 'reviewOutput' : state);
         });
     }
 
-    const tally = { returned: 0, expiredUnexecuted: 0, reviewError: 0, unresolved: 0 };
-    const examples = { expiredUnexecuted: [], reviewError: [], unresolved: [] };
+    const tally = { returned: 0, expiredUnexecuted: 0, reviewError: 0, reviewOutput: 0, unresolved: 0 };
+    const examples = { expiredUnexecuted: [], reviewError: [], reviewOutput: [], unresolved: [] };
     const seen = new Set();
     if (target) await checkPublicationTarget(target);
     const temporary = target && path.join(target.parent, '.legatus-part-' + randomUUID());
@@ -247,7 +291,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         if (!total || [...observed.keys()].some(id => !seen.has(id))) throw Error('Result IDs do not match the original input.');
         const counts = batch.request_counts;
         const countsMatch = Boolean(!batchCountIssue(batch, true) &&
-            counts.total === total && counts.completed === tally.returned &&
+            counts.total === total && counts.completed === tally.returned + tally.reviewOutput &&
             Number.isSafeInteger(counts.failed) && [tally.reviewError, tally.reviewError + tally.expiredUnexecuted].includes(counts.failed));
         const canPublish = batch.status === 'expired' && countsMatch && !tally.unresolved && tally.expiredUnexecuted > 0;
         if (writer) await writer.sync();
@@ -255,8 +299,8 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
-            tally, examples, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
-            note: 'Returned means HTTP success. Assess the content separately. Unresolved and other errors need review.' };
+            tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
+            note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };
     } finally {
         await writer?.close();
         if (temporary) await discardStagedArtifact(temporary, staged, target);

@@ -79,4 +79,14 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
             QUALIFICATION_NAMED_CASES: JSON.stringify({ [path.join(alias, 'nested.test.mjs')]: ['required case'] }) },
     });
     assert.equal(viaAlias.status, 0, viaAlias.stdout + viaAlias.stderr);
+    await writeFile(requiredCases, JSON.stringify({'scripts/tests/release-maintenance.test.mjs': ['maintenance witness']}));
+    await writeFile(imported, "import test from 'node:test'; test('maintenance witness', () => {});");
+    const verifiedImport = run('--qualify');
+    assert.equal(verifiedImport.status, 0, verifiedImport.stdout + verifiedImport.stderr);
+    await writeFile(imported, "import test from 'node:test'; test.skip('maintenance witness', () => {}); test('sibling', () => {});");
+    await writeFile(path.join(tests, 'release-maintenance.test.mjs'),
+        "import '../update/maintenance-tests.mjs'; import test from 'node:test'; test('maintenance witness', () => {});");
+    const substitute = run('--qualify');
+    assert.equal(substitute.status, 1);
+    assert.match(substitute.stderr, /passing required case.*maintenance witness/);
 });

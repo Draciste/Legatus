@@ -226,6 +226,15 @@ polling. When collecting a completed Batch, Legatus checks the saved JSONL,
 unique IDs across its files and the counts reported by the server. A failed
 local verification preserves downloaded files and reports `review-required`
 with `artifactVerification`. The remote status remains in `batch.status`.
+With saved output, `responseCompletion` separately describes the endpoint's
+output check. In Responses it includes structural validation, incomplete or
+failed responses, refusals and empty output. Other supported Batch endpoints
+receive envelope and basic output checks. A future endpoint may remain
+`not-assessed` even if collection and identity checks pass. Use
+`artifactVerification.outputIssues` for examples of rows requiring review and
+`observed` for counts. In `batch.plan`, those rows are counted as
+`reviewOutput`; the retry file still includes only explicitly unexecuted
+expired requests.
 Batch create, retrieve, list and cancel also check the counts when present.
 `batchCountVerification` describes those metadata checks separately from
 completion and artifact coverage.

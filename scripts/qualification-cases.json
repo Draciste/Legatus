@@ -2,14 +2,32 @@
   "scripts/tests/audit-repairs.test.mjs": [
     "completed SSE reconciles emitted text with the same terminal item",
     "resumed stream keeps partial prefixes distinct from contradictory final evidence",
+    "SSE envelope and completed parts bind to terminal output and checkpoint recovery",
+    "completed tool and refusal projections compare without executing tool input",
+    "buffered Responses distinguish role and item identity from terminal state",
     "Workspace unsupported attachments never dispatch and inactive launcher flags still work",
     "model retrieve uses a read and verifies the returned model ID",
     "daily sharing expires at its UTC boundary while unrelated USD grants keep their validity",
     "discovery separates local jobs funding and external scan status from unrelated API routes",
-    "verified Batch receipts expose refusal and empty output without changing identity verification"
+    "verified Batch receipts expose refusal and empty output without changing identity verification",
+    "Batch completion uses endpoint evidence while byte and retry decisions stay independent",
+    "TPM samples can rule out fit without establishing a peak and token amounts are discrete"
+  ],
+  "scripts/tests/funding-and-provider.test.mjs": [
+    "admin Health alert reads bind the notification and pass the project owner through"
+  ],
+  "scripts/tests/november-capabilities.test.mjs": [
+    "steering observes the continuation and records no second create on queued, pending or lost acknowledgement"
+  ],
+  "scripts/tests/release-maintenance.test.mjs": [
+    "new launcher clients distinguish broken CLI, stale MCP and missing advertised tools; restoration is tested"
   ],
   "scripts/tests/workbench.test.mjs": [
     "MCP inventories real checkpoints with legacy names and ignores unrelated files",
-    "MCP paged result reading preserves UTF-8 boundaries and expires changed file versions"
+    "checkpoint pages preserve corrupted legacy evidence and can advance past foreign logs",
+    "result inventory is read-only, scoped, searchable and truthfully paginated",
+    "discovery identifies available MCP routes and honors content constraints",
+    "MCP paged result reading preserves UTF-8 boundaries and expires changed file versions",
+    "WebSocket pilot distinguishes transport completion, content mismatch and incomplete transport"
   ]
 }

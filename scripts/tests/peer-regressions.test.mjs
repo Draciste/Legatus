@@ -161,7 +161,9 @@ test('Batch wait compares exact IDs on request, preserves bytes and distinguishe
     for (const [second, exit, state] of [['b', 0, 'input-ids-verified'], ['c', 1, 'input-id-mismatch']]) {
         await scratch(async outputDirectory => {
             const output = ['a', second].map(custom_id => JSON.stringify({ custom_id,
-                response: { status_code: 200, body: {} }, error: null })).join('\n');
+                response: { status_code: 200, body: { object: 'response', status: 'completed', output: [
+                    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
+                ] } }, error: null })).join('\n');
             const calls = [];
             const fetch = async url => {
                 const pathname = new URL(url).pathname;
