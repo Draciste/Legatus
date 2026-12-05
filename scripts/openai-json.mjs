@@ -10,6 +10,14 @@ export function parseZonedTime(value) {
     return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] ? Date.parse(value) : NaN;
 }
 
+export function exactZonedTime(value) {
+    const milliseconds = parseZonedTime(value);
+    if (!Number.isFinite(milliseconds)) return null;
+    const fraction = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/i.exec(value)?.[1] ?? '';
+    if (/[1-9]/.test(fraction.slice(9))) return null;
+    return BigInt(milliseconds) * 1000000n + BigInt(fraction.slice(3, 9).padEnd(6, '0'));
+}
+
 export function assertUniqueJsonMembers(text) {
     // Call after grammar validation, so a string followed by a colon is a key.
     const stack = [];

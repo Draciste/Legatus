@@ -138,7 +138,8 @@ Supply `model`, `mode` and `forecast` with total `inputTokens` and
 `outputTokens` including reasoning. Optional `cachedInputTokens` and
 `cacheWriteTokens` are disjoint subsets of input. Specify `tpm`, `rpm`
 and `queuedInputTokens` in the forecast when applicable. For a single
-ordinary standard call TPM defaults to input plus output. Set `multiStep:true`
+ordinary online call, input plus output is the conservative TPM floor used by
+the estimate across Standard, Fast, Priority, Flex and Ultrafast. Set `multiStep:true`
 for multiple model rounds and supply an estimated peak `tpm` or
 `minuteWindows:[{modelInputTokens,modelOutputTokens},...]` for sampled rolling
 60-second windows. A sample can rule out fit when it already exceeds capacity.
@@ -281,11 +282,15 @@ code such as `file_not_found`, `file_too_large` with `limitBytes`, or
 returned `nextOffset` and `fileVersion` with the same basename. Each page ends at a
 UTF-8 character boundary and reports `hasMore`. When a file changes, start again.
 Use `list_results` to look up basenames, modification times and byte counts first.
-Optional `contains` filters by a case-sensitive substring, for example an ID embedded
-in a filename. `modifiedAfter` takes a date-time with a zone. Keep the same filters
-and pass `nextAfter` as `after` to continue in filename order. This bounded scan
-reports `complete: false` and an unknown `hasMore` if it can't establish a full
-listing. It reports names and metadata without reading file contents.
+Supply `name` for metadata on a specific basename. Optional `contains` filters
+by a case-sensitive substring. `modifiedAfter` accepts a date-time with a zone
+and up to nanosecond precision. For a complete scan, keep the same filters and
+pass `nextAfter` as `after` to continue in filename order. For a large scan, pass
+the returned `nextCursor` as `cursor` without repeating the original filters.
+Continue even if that segment has no matches. Each segment is sorted separately.
+Cursors belong to the current MCP process and expire after two minutes of
+inactivity. Restart the scan if its directory changes. `hasMore` can include
+unscanned entries. This operation reports metadata without reading file contents.
 Use CLI or file tools when the entire file is needed in one read. The server reads local data and uses no API key
 or remote operations. Use the launchers to submit API work.
 
@@ -348,8 +353,10 @@ The collection flag requires matching counts and successful local downloads.
 An expired job still needs review. Use the local batch.plan route to compare
 all original request IDs before producing a file of explicitly expired requests.
 A successful HTTP request and the model's completion status have separate evidence.
-In buffered Responses results, read the status and `receipt.responseCompletion`
-before treating an HTTP success as a usable result. The SDK's
+In buffered Responses results, read the status, `receipt.responseCompletion`
+and `receipt.responseOutputKinds` before treating HTTP success as usable output.
+The kinds distinguish text, structured output, tool calls, refusal and empty
+results. The SDK's
 `receipt.modelIdentity` compares requested and reported identifiers. A different
 identifier can be a resolved alias, so compare it with the requested pin when
 exact model identity matters.
@@ -364,9 +371,9 @@ older receipts without a digest, check the original journal separately
 before passing a cursor. Incomplete HTTP acknowledgements or contradictory
 storage metadata leave a response or delegation attempt pending review.
 A conflict between an explicit SSE event name and its JSON type stops the
-stream with both values in `streamTypeConflict`. Reconcile text, refusals and
-tool-input representations across typed events, completed parts and items, and
-the terminal output. Raw events are provider observations. Check
+stream with both values in `streamTypeConflict`. Reconcile text, refusals,
+observed tool identities and citations across typed events, completed parts
+and items, and the terminal output. Raw events are provider observations. Check
 `responseOutputVerification` and the final `outcome` before advancing a job.
 The checkpoint carries the same final verdict and preserves the observed
 server outcome separately when they differ.

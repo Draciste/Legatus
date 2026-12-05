@@ -1,6 +1,7 @@
 {
   "scripts/tests/audit-repairs.test.mjs": [
     "completed SSE reconciles emitted text with the same terminal item",
+    "stream binds terminal call identities and citations without rejecting ordinary state progress",
     "resumed stream keeps partial prefixes distinct from contradictory final evidence",
     "SSE envelope and completed parts bind to terminal output and checkpoint recovery",
     "completed tool and refusal projections compare without executing tool input",
@@ -11,7 +12,8 @@
     "discovery separates local jobs funding and external scan status from unrelated API routes",
     "verified Batch receipts expose refusal and empty output without changing identity verification",
     "Batch completion uses endpoint evidence while byte and retry decisions stay independent",
-    "TPM samples can rule out fit without establishing a peak and token amounts are discrete"
+    "TPM samples can rule out fit without establishing a peak and token amounts are discrete",
+    "single request budgets and funding instants preserve source and precision across modes"
   ],
   "scripts/tests/funding-and-provider.test.mjs": [
     "admin Health alert reads bind the notification and pass the project owner through"
@@ -26,6 +28,7 @@
     "MCP inventories real checkpoints with legacy names and ignores unrelated files",
     "checkpoint pages preserve corrupted legacy evidence and can advance past foreign logs",
     "result inventory is read-only, scoped, searchable and truthfully paginated",
+    "result scan cursors advance even over empty pages and reject a changed source",
     "discovery identifies available MCP routes and honors content constraints",
     "MCP paged result reading preserves UTF-8 boundaries and expires changed file versions",
     "WebSocket pilot distinguishes transport completion, content mismatch and incomplete transport"

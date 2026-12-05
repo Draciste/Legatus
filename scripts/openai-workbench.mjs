@@ -2,7 +2,7 @@ import { responseUsageIssue } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseApiJson, parseZonedTime as zonedTime } from './openai-json.mjs';
+import { parseApiJson, exactZonedTime as zonedTime } from './openai-json.mjs';
 import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
 import { parseBatchJson, planBatchRecovery } from './openai-batch-recovery.mjs';
 import { fundingReview } from './openai-funding.mjs';
@@ -200,7 +200,7 @@ const matchesVocabulary = (words, vocabulary) => Object.entries(vocabulary)
 function discoverSubjects(words) {
     let subjects = matchesVocabulary(words, subjectWords);
     const checkpoint = words.some(word => /^(?:checkpoints?|checkpointu|checkpointy|checkpointech)$/.test(word));
-    const local = words.some(word => ['local', 'offline', 'mistni', 'lokalni', 'mistnich', 'lokalnich'].includes(word));
+    const local = words.some(word => /^(?:local|offline|(?:mistni|lokalni)(?:ho|m|ch|mi)?)$/.test(word));
     const job = words.some(word => ['job', 'jobs', 'uloha', 'ulohu', 'ulohy', 'uloh', 'uloze'].includes(word));
     const remote = words.some(word => ['remote', 'server', 'vzdaleny', 'vzdalenou', 'vzdalenych'].includes(word));
     if (checkpoint && !remote || local && job) return ['jobs'];
@@ -209,10 +209,13 @@ function discoverSubjects(words) {
          words.some(word => ['daily', 'denni', 'complimentary', 'free'].includes(word)) &&
          words.some(word => ['tokens', 'tokeny', 'tokenu'].includes(word)))) return ['funding'];
     if (words.includes('defense') && words.includes('factory')) return ['defense-factory.status'];
-    if ((local || words.some(word => ['saved', 'ulozeny', 'ulozeneho', 'ulozene'].includes(word))) &&
-        words.some(word => ['result', 'results', 'vysledek', 'vysledku', 'vysledky'].includes(word))) {
-        return [words.some(word => ['list', 'seznam', 'vypis', 'search', 'find', 'vyhledej'].includes(word)) ? 'result.list' : 'result.read'];
+    if ((local || words.some(word => /^(?:saved|ulozen(?:y|eho|e|ych|ym|ymi))$/.test(word))) &&
+        words.some(word => /^(?:results?|vysled(?:ek|ku|ky|kem|cich|kum))$/.test(word))) {
+        return [words.some(word => ['list', 'seznam', 'vypis', 'vypsat', 'search', 'find', 'vyhledej', 'metadata'].includes(word))
+            ? 'result.list' : 'result.read'];
     }
+    if (words.some(word => ['installed', 'nainstalovane', 'nainstalovanych'].includes(word)) &&
+        words.some(word => ['dependencies', 'dependency', 'zavislosti'].includes(word))) return ['update.status'];
     if (!subjects.length && words.some(word => ['token', 'tokens', 'tokeny', 'tokenu'].includes(word)) &&
         words.some(word => ['input', 'prompt', 'zadani', 'vstup', 'vstupu'].includes(word))) return ['responses'];
     if (words.some(word => ['update','updates','aktualizace','aktualizaci'].includes(word)) &&
@@ -339,6 +342,9 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         words.some(word => /^(?:errors?|chyb\p{L}*)$/u.test(word));
     const excludesContent = /(?:\b(?:without|avoid|exclude|no)\s+(?:file\s+|the\s+)?(?:download\w*|content|bytes)\b|\bbez\s+(?:stahovani|stazeni|obsahu)\b|\b(?:nestahuj|nestahovat)\b)/u
         .test(query.toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''));
+    const wantsBatchOutput = subjects.includes('batches') && !excludesContent &&
+        words.some(word => ['output', 'outputs', 'vystup', 'vystupy'].includes(word)) &&
+        words.some(word => ['download', 'collect', 'stahni', 'stahnout'].includes(word));
     const lookupModel = subjects[0] === 'models' && words.includes('id') && !listRequested;
     const apiPricing = words.some(word => ['pricing','cenik'].includes(word)) && words.includes('api');
     const findUploadMetadata = subjects[0] === 'uploads' && intents.includes('read') && metadataRequested;
@@ -347,7 +353,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     const contentSearch = subjects[0] === 'vectorstores.files' &&
         (contentRequested || words.some(word => ['in','inside','within','obsah','obsahu','v','ve'].includes(word)));
     const naturalLookup = intents.length <= 1 && ({
-        read: wantsBatchErrors ? 'batches.retrieve' : lookupModel ? 'models.retrieve' : findUploadMetadata ? 'uploads.retrieve' : null,
+        read: wantsBatchErrors ? 'batches.retrieve' : wantsBatchOutput ? 'batches.wait' : lookupModel ? 'models.retrieve' : findUploadMetadata ? 'uploads.retrieve' : null,
         search: lookupModel ? 'models.retrieve' : contentSearch ? 'vectorstores.search' : subjects[0] === 'result.list' ? 'result.list' : null,
         start: attachments ? 'responses.create' : null,
     })[intents[0] ?? (lookupModel ? 'read' : '')];
@@ -399,6 +405,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || a.action.localeCompare(b.action));
     const targetedGuidance = !negated && !constrainedMutation && (
         wantsBatchErrors && naturalLookup ? 'Retrieve the Batch by Batch ID, then use error_file_id with files.content or collect with batches.wait.' :
+        wantsBatchOutput && naturalLookup ? 'Use batches.wait with the Batch ID and an output directory, or files.content with the exact output_file_id.' :
         attachments && naturalLookup ? 'Use a supported input_file part in responses.create. Upload or identify the file separately as needed.' :
         uploadRoute ? 'No upload metadata read is exposed. Inspect the local upload receipt; after completion, use files.retrieve with the resulting File ID.' :
         apiPricing ? 'Use current official OpenAI pricing for the selected model and tier as estimate input.' :
@@ -489,7 +496,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     }
     const matchingPrice = pricing?.model === model && pricing?.mode === mode && typeof pricing.currency === 'string' &&
         /^[A-Z]{3}$/.test(pricing.currency) && typeof pricing.source === 'string' && Boolean(pricing.source) &&
-        Number.isFinite(pricingDate(pricing.checkedAt));
+        pricingDate(pricing.checkedAt) !== null;
     function tokenCost(input, output, cached, writes) {
         if (!writes || ![input, output, cached].every(validCount)) return null;
         const ordinary = input - cached - writes.reduce((sum, [count]) => sum + count, 0);
@@ -531,7 +538,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const windowPeak = validWindows ? windows.reduce(
         (peak, window) => Math.max(peak, window.modelInputTokens + window.modelOutputTokens), 0) : null;
     const explicit = validCount(forecast.tpm) ? forecast.tpm : null;
-    const singleRequest = mode === 'standard' && !forecast.multiStep
+    const singleRequest = ['standard', 'default', 'fast', 'priority', 'flex', 'ultrafast'].includes(mode) && !forecast.multiStep
         ? forecast.inputTokens + forecast.outputTokens : 0;
     let baseTpm = null;
     if ((forecast.tpm == null || explicit !== null) && (windows === undefined || validWindows)) {
@@ -550,20 +557,24 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         label(scope.limitGroup) && scope.limitGroup === capacity.limitGroup;
     const scopeMatches = label(scope?.organization) && scope.organization === capacity.organization &&
         projectMatches && modelMatches && mode === capacity.mode;
-    const now = Date.now();
+    const now = BigInt(Date.now()) * 1000000n;
     const checkedAt = zonedTime(capacity.checkedAt);
     const validUntil = zonedTime(capacity.validUntil);
-    const capacityExpired = Number.isFinite(validUntil) && validUntil < now;
+    const capacityExpired = validUntil !== null && validUntil < now;
     const method = typeof capacity.sourceMethod === 'string' ? capacity.sourceMethod.trim().toUpperCase() : undefined;
     const sourceAction = typeof capacity.sourceAction === 'string' ? capacity.sourceAction.trim().toLowerCase() : '';
-    const sourceMetadata = operationCatalog()[sourceAction];
+    const actions = operationCatalog();
+    const sourceMetadata = Object.hasOwn(actions, sourceAction) ? actions[sourceAction] : undefined;
+    const unknownSource = capacity.sourceAction != null && !sourceMetadata &&
+        !['retrieveresponse', 'inputtokens', 'models', 'responses', 'batch', 'security'].includes(sourceAction);
     const billingRead = sourceMetadata?.credential === 'openai-admin-api-key';
     const knownRead = ['read', 'download', 'watch', 'wait'].includes(sourceMetadata?.kind) ||
         /(?:\.(?:retrieve|list|search|inputtokens|content|downloadrecording|wait|status|stream)$|^(?:retrieveresponse|inputtokens|models)$)/.test(sourceAction);
-    const sourceApplies = !billingRead &&
+    const sourceApplies = !billingRead && !unknownSource &&
         (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
         (!(knownRead || ['GET', 'HEAD'].includes(method)) || capacity.scopeConfirmed === true);
-    const fresh = Boolean(sourceApplies && label(capacity.source) && checkedAt <= now && validUntil >= now && validUntil >= checkedAt);
+    const fresh = Boolean(sourceApplies && label(capacity.source) && checkedAt !== null && validUntil !== null &&
+        checkedAt <= now && validUntil >= now && validUntil >= checkedAt);
     const priceCheckedAt = zonedTime(pricing?.checkedAt);
     const priceValidUntil = zonedTime(pricing?.validUntil);
     const checks = [
@@ -584,7 +595,8 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         observedTokens: usage ? { input: usage.input_tokens, output: usage.output_tokens,
             reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
         pricingEvidence: matchingPrice ? { source: pricing.source, checkedAt: pricing.checkedAt, validUntil: pricing.validUntil,
-            fresh: priceCheckedAt <= now && priceValidUntil >= now && priceValidUntil >= priceCheckedAt } : null,
+            fresh: priceCheckedAt !== null && priceValidUntil !== null &&
+                priceCheckedAt <= now && priceValidUntil >= now && priceValidUntil >= priceCheckedAt } : null,
         peakTpm: { explicit, windowPeak, base: validCount(baseTpm) ? baseTpm : null, scope: peakScope,
             inputsDisagree: explicit !== null && windowPeak !== null && explicit !== windowPeak ||
                  (explicit !== null || windowPeak !== null) && singleRequest > Math.max(explicit ?? 0, windowPeak ?? 0),
@@ -594,7 +606,8 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
             checkedAt: capacity.checkedAt, validUntil: capacity.validUntil, organization: capacity.organization,
             project: capacity.project, model: capacity.model, limitGroup: capacity.limitGroup, mode: capacity.mode,
             scopeMatches, fresh, expired: capacityExpired,
-            ...(billingRead ? { sourceApplicability: 'billing-only' } : {}) } : null,
+            ...(billingRead ? { sourceApplicability: 'billing-only' } :
+                unknownSource ? { sourceApplicability: 'unknown-action' } : {}) } : null,
         checks, advisoryOnly: true,
         note: 'Plan for later model rounds and shared capacity. Scoped fit uses the supplied source and its validity window. Both comparisons are advisory. Token cost excludes separate tool charges.' };
 }

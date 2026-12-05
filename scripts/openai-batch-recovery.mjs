@@ -4,7 +4,9 @@ import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
-import { responseOutputIssue } from './openai-stream-integrity.mjs';
+import { responseOutputIssue, responseOutputKinds } from './openai-stream-integrity.mjs';
+import { embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
+import { verifyImageStructure } from './openai-image-structure.mjs';
 
 const maxRows = 50000;
 const maxLineBytes = 16 * 1024 * 1024;
@@ -113,52 +115,114 @@ function validInputRow(row, endpoint) {
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonemptyRows = (rows, valid) => Array.isArray(rows) && rows.length > 0 && rows.every(valid);
-const batchBodyChecks = new Map([
-    ['/v1/chat/completions', body => body.object === 'chat.completion' && nonemptyRows(body.choices, choice =>
-        object(choice?.message) && choice.message.role === 'assistant' &&
-        (typeof choice.message.content === 'string' || choice.message.content === null &&
-            (nonemptyRows(choice.message.tool_calls, object) || object(choice.message.function_call) ||
-                typeof choice.message.refusal === 'string')))],
-    ['/v1/completions', body => body.object === 'text_completion' &&
-        nonemptyRows(body.choices, choice => typeof choice?.text === 'string')],
-    ['/v1/embeddings', body => body.object === 'list' && nonemptyRows(body.data, item =>
-        item?.object === 'embedding' && Number.isSafeInteger(item.index) && item.index >= 0 &&
-        (typeof item.embedding === 'string' && item.embedding.length > 0 ||
-            nonemptyRows(item.embedding, value => Number.isFinite(JSON.isRawJSON(value) ? Number(value.rawJSON) : value))))],
-    ['/v1/moderations', body => nonemptyRows(body.results, row => typeof row?.flagged === 'boolean' &&
-        object(row.categories) && object(row.category_scores))],
-]);
-const imageBody = body => nonemptyRows(body.data, image => [image?.b64_json, image?.url]
-    .some(value => typeof value === 'string' && value.length > 0));
-batchBodyChecks.set('/v1/images/generations', imageBody);
-batchBodyChecks.set('/v1/images/edits', imageBody);
+const imageEndpoints = new Set(['/v1/images/generations', '/v1/images/edits']);
+const nonblank = value => typeof value === 'string' && Boolean(value.trim());
+function functionCall(call) {
+    if (!object(call) || !nonblank(call.name) || typeof call.arguments !== 'string') return false;
+    try { return object(parseApiJson(call.arguments, { preserveNumbers: true })); } catch { return false; }
+}
+function completionOutput(body, expected, chat) {
+    const kinds = new Set();
+    const indexes = new Set();
+    if (body.object !== (chat ? 'chat.completion' : 'text_completion') || !Array.isArray(body.choices) || !body.choices.length ||
+        (expected?.count !== undefined && body.choices.length !== expected.count)) return 'invalidResponseOutputs';
+    for (const choice of body.choices) {
+        if (!Number.isSafeInteger(choice?.index) || choice.index < 0 || choice.index >= body.choices.length ||
+            indexes.has(choice.index)) return 'invalidResponseOutputs';
+        indexes.add(choice.index);
+        const reason = choice.finish_reason;
+        if (!chat && typeof choice.text !== 'string') return 'invalidResponseOutputs';
+        const message = choice.message;
+        if (chat && (!object(message) || message.role !== 'assistant' ||
+            (message.content != null && typeof message.content !== 'string'))) return 'invalidResponseOutputs';
+        if (reason === 'length' || reason === 'content_filter') kinds.add('nonfinalResponses');
+        else if (chat && nonblank(message.refusal)) kinds.add('refusalResponses');
+        else if (chat && ['tool_calls', 'function_call'].includes(reason)) {
+            const ids = new Set();
+            const valid = reason === 'function_call' ? functionCall(message.function_call) :
+                nonemptyRows(message.tool_calls, call => {
+                    if (!nonblank(call?.id) || ids.has(call.id)) return false;
+                    ids.add(call.id);
+                    return call.type === 'function' ? functionCall(call.function) :
+                        call.type === 'custom' && nonblank(call.custom?.name) && typeof call.custom?.input === 'string';
+                });
+            if (!valid) return 'invalidResponseOutputs';
+            kinds.add('toolActionResponses');
+        } else if (reason === 'stop') {
+            if (chat && (message.tool_calls != null || message.function_call != null)) return 'invalidResponseOutputs';
+            if (!nonblank(chat ? message.content : choice.text)) kinds.add('emptyResponseOutputs');
+        } else return 'invalidResponseOutputs';
+    }
+    return ['nonfinalResponses', 'refusalResponses', 'toolActionResponses', 'emptyResponseOutputs']
+        .find(kind => kinds.has(kind)) ?? (expected?.count === undefined ? 'unboundResponseOutputs' : 'verifiedResponseOutputs');
+}
 
-function batchOutput(endpoint, response) {
+function imageOutput(body, expected) {
+    if (!nonemptyRows(body.data, image => validImageResult(image, expected?.representation)) ||
+        (expected?.count !== undefined && expected.count !== body.data.length)) return 'invalidResponseOutputs';
+    for (const image of body.data) {
+        if (!image.b64_json) continue;
+        const bytes = Buffer.from(image.b64_json, 'base64');
+        const format = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'png' :
+            bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' :
+                bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' :
+                    bytes.toString('ascii', 0, 3) === 'GIF' ? 'gif' : null;
+        if (!format || expected?.format && format !== expected.format) return 'invalidResponseOutputs';
+        try { verifyImageStructure(bytes, format); } catch { return 'invalidResponseOutputs'; }
+    }
+    if (body.data.some(image => image.url)) return 'referenceResponseOutputs';
+    return expected?.count === undefined ? 'unboundResponseOutputs' : 'verifiedResponseOutputs';
+}
+
+function batchOutput(endpoint, response, expected) {
     const body = response.body;
     if ([202, 206].includes(response.status_code)) return 'nonfinalResponses';
-    const check = batchBodyChecks.get(endpoint);
     if (!object(body) || body.error != null) return 'invalidResponseOutputs';
-    if (endpoint !== '/v1/responses') {
-        return check ? check(body) ? 'verifiedResponseOutputs' : 'invalidResponseOutputs' : 'unassessedResponseOutputs';
-    }
+    if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions')
+        return completionOutput(body, expected, endpoint === '/v1/chat/completions');
+    if (endpoint === '/v1/embeddings') return embeddingIssue(body, expected) ? 'invalidResponseOutputs' :
+        expected?.count === undefined ? 'unboundResponseOutputs' : 'verifiedResponseOutputs';
+    if (endpoint === '/v1/moderations') return moderationIssue(body, expected ?? {}) ? 'invalidResponseOutputs' :
+        expected?.count === undefined ? 'unboundResponseOutputs' : 'verifiedResponseOutputs';
+    if (imageEndpoints.has(endpoint)) return imageOutput(body, expected);
+    if (endpoint !== '/v1/responses') return 'unassessedResponseOutputs';
     if (body.object !== 'response') return 'invalidResponseOutputs';
     if (['queued', 'in_progress', 'incomplete', 'failed', 'cancelled'].includes(body.status)) return 'nonfinalResponses';
     if (body.status !== 'completed' || responseOutputIssue(body)) return 'invalidResponseOutputs';
-    if (body.output.length === 0) return 'emptyResponseOutputs';
-    if (body.output.some(item => item.type === 'message' && item.content.some(part => part.type === 'refusal'))) {
-        return 'refusalResponses';
-    }
+    const kinds = responseOutputKinds(body);
+    if (kinds.includes('empty')) return 'emptyResponseOutputs';
+    if (kinds.includes('refusal')) return 'refusalResponses';
+    if (kinds.includes('tool-call')) return 'toolActionResponses';
     return 'verifiedResponseOutputs';
 }
 
-function addOutputEvidence(observed, issues, endpoint, row) {
-    const state = batchOutput(endpoint, row.response);
+function addOutputEvidence(observed, issues, endpoint, row, expected) {
+    const state = batchOutput(endpoint, row.response, expected);
     observed[state] = (observed[state] ?? 0) + 1;
-    if (state !== 'verifiedResponseOutputs' && state !== 'unassessedResponseOutputs') {
+    if (state !== 'verifiedResponseOutputs' && state !== 'unassessedResponseOutputs' && state !== 'referenceResponseOutputs' &&
+        (state !== 'unboundResponseOutputs' || expected !== undefined)) {
         if (issues.length < 12) issues.push({ customId: row.custom_id, issue: state });
         return true;
     }
     return false;
+}
+
+async function batchInputs(artifact, endpoint, signal) {
+    const original = new Map();
+    await scanArtifact(artifact, row => {
+        if (!validInputRow(row, endpoint) || original.has(row.custom_id)) throw Error('Invalid original request.');
+        const body = row.body;
+        const count = body.n == null ? 1 : Number.isSafeInteger(body.n) && body.n > 0 ? body.n : -1;
+        let expected;
+        if (endpoint === '/v1/embeddings') expected = embeddingProfileFor(body);
+        else if (endpoint === '/v1/moderations') expected = moderationProfileFor(body);
+        else if (imageEndpoints.has(endpoint)) expected = { count,
+            representation: ['url', 'b64_json'].includes(body.response_format) ? body.response_format : undefined,
+            format: ['png', 'gif', 'webp', 'jpeg'].includes(body.output_format) ? body.output_format : undefined };
+        else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = { count };
+        original.set(row.custom_id, expected);
+    }, signal);
+    return original;
 }
 
 export async function verifyBatchArtifacts(batch, files, signal, input) {
@@ -166,6 +230,11 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
     const observed = { returned: 0, errors: 0, expiredUnexecuted: 0 };
     const outputIssues = [];
     const ids = new Set();
+    let original;
+    if (input) {
+        try { original = await batchInputs(requireDownload(input, batch.input_file_id), batch.endpoint, signal); }
+        catch { return { state: signal?.aborted ? 'deadline' : 'invalid-input', expected, observed, inputIdsCompared: false }; }
+    }
     try {
         for (const file of files) {
             if (file.error) return { state: 'incomplete-download', expected };
@@ -174,25 +243,14 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                 ids.add(row.custom_id);
                 const result = classifyArtifactRow(row, batch.status, file.type);
                 observed[result === 'reviewError' ? 'errors' : result]++;
-                if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row);
+                if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row, original?.get(row.custom_id));
             }, signal);
         }
     } catch {
         return { state: signal?.aborted ? 'deadline' : 'invalid-results', expected, observed };
     }
-    let inputIdsCompared = false, originalCount;
-    if (input) {
-        const original = new Set();
-        try {
-            await scanArtifact(requireDownload(input, batch.input_file_id), row => {
-                if (!validInputRow(row, batch.endpoint) || original.has(row.custom_id)) throw Error('Invalid original request.');
-                original.add(row.custom_id);
-            }, signal);
-        } catch {
-            return { state: signal?.aborted ? 'deadline' : 'invalid-input', expected, observed, inputIdsCompared };
-        }
-        inputIdsCompared = true;
-        originalCount = original.size;
+    const inputIdsCompared = Boolean(original);
+    if (original) {
         if (Array.from(ids).some(id => !original.has(id)) || (batch.status === 'completed' && ids.size !== original.size)) {
             return { state: 'input-id-mismatch', expected, observed, inputIdsCompared };
         }
@@ -203,7 +261,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
     const rows = observed.returned + observed.errors + observed.expiredUnexecuted;
     const matches = rows === batch.request_counts.total && expected.returned === observed.returned &&
         [observed.errors, observed.errors + observed.expiredUnexecuted].includes(expected.errors) &&
-        (!inputIdsCompared || ids.size === originalCount);
+        (!original || ids.size === original.size);
     return { state: matches ? (inputIdsCompared ? 'input-ids-verified' : 'counts-verified') : 'count-mismatch',
         expected, observed, inputIdsCompared, outputIssues };
 }
@@ -244,6 +302,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         throw Error('A matching terminal Batch receipt with a valid endpoint and File identities is required.');
     }
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
+    const constraints = await batchInputs(original, batch.endpoint);
     const observed = new Map();
     const outputChecks = {}, outputIssues = [];
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
@@ -258,7 +317,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         await scanArtifact(artifact, row => {
             if (observed.has(row.custom_id)) throw Error('Duplicate or conflicting result custom_id.');
             const state = classifyArtifactRow(row, batch.status, kind);
-            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row);
+            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id));
             observed.set(row.custom_id, review ? 'reviewOutput' : state);
         });
     }

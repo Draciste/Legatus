@@ -1,3 +1,4 @@
+import { base64Length, embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, mkdtemp, open, realpath, rmdir, unlink, readFile } from 'node:fs/promises';
@@ -18,7 +19,7 @@ import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } fr
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
-import { hasInvalidCompactionInput, responseOutputIssue, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
+import { hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
@@ -179,12 +180,6 @@ const conversationTextTypes = new Set(['text', 'input_text', 'output_text', 'sum
 const conversationImageDetails = new Set(['auto', 'low', 'high', 'original']);
 const conversationFileDetails = new Set(['auto', 'low', 'high']);
 const workspaceStatuses = new Set(['queued', 'in_progress', 'suspended', 'completed', 'failed']);
-const moderationCategories = ['harassment', 'harassment/threatening', 'hate', 'hate/threatening', 'self-harm',
-    'self-harm/instructions', 'self-harm/intent', 'sexual', 'sexual/minors', 'violence', 'violence/graphic'];
-const omniModerationCategories = [...moderationCategories, 'illicit', 'illicit/violent'];
-const imageOnlyModerationCategories = ['likely-csam', 'likely-csam/gen-ai'];
-const imageModerationCategories = new Set(['self-harm', 'self-harm/instructions', 'self-harm/intent',
-    'sexual', 'violence', 'violence/graphic', ...imageOnlyModerationCategories]);
 for (const action of ['responses.delete', 'files.delete', 'containers.delete', 'containers.files.delete']) {
     operations.get(action).emptyStatus = 204;
 }
@@ -935,7 +930,8 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
     const verified = ['counts-verified', 'input-ids-verified'].includes(artifactVerification.state);
     const observed = artifactVerification.observed ?? {};
     const responseCompletion = artifactVerification.outputIssues?.length ? 'review-required' :
-        verified && observed.verifiedResponseOutputs > 0 && !observed.unassessedResponseOutputs ? 'verified' : 'not-assessed';
+        verified && observed.verifiedResponseOutputs > 0 && !observed.unassessedResponseOutputs &&
+            !observed.unboundResponseOutputs && !observed.referenceResponseOutputs ? 'verified' : 'not-assessed';
     const clean = batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
         counts.completed === counts.total && counts.failed === 0 &&
         (!outputDirectory || verified && responseCompletion !== 'review-required');
@@ -991,27 +987,6 @@ function verifyAnchors(page, params) {
     if (page.has_more !== undefined) return tokenPagination(page.has_more, identifier(ids.at(-1)), params.after);
 }
 
-const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-function base64Length(value) {
-    if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]+={0,2}$/.test(value) ||
-        (value.endsWith('=') && value.length % 4 !== 0)) return 0;
-    const length = value.length - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0);
-    const extra = length % 4;
-    const last = base64Alphabet.indexOf(value[length - 1]);
-    if (last < 0 || extra === 1 || (extra === 2 && (last & 15)) || (extra === 3 && (last & 3))) return 0;
-    return Math.floor(length * 3 / 4);
-}
-
-function embeddingLength(value, encoding) {
-    if (Array.isArray(value)) return encoding !== 'base64' && value.length && value.every(Number.isFinite) ? value.length : 0;
-    if (encoding === 'float') return 0;
-    const length = base64Length(value);
-    if (!length || length % 4 !== 0) return 0;
-    const bytes = Buffer.from(value, 'base64');
-    for (let at = 0; at < bytes.length; at += 4) if (!Number.isFinite(bytes.readFloatLE(at))) return 0;
-    return bytes.length / 4;
-}
-
 const probability = value => Number.isFinite(value) && value >= 0 && value <= 1;
 const duration = value => Number.isFinite(value) && value >= 0;
 const interval = value => plainObject(value) && duration(value.start) && duration(value.end) && value.end >= value.start;
@@ -1025,14 +1000,6 @@ function verifyDistribution(entries, expected, sameLabel) {
         total += entry.probability;
     }
     return Math.abs(total - 1) <= entries.length * 1e-5;
-}
-
-function validImageResult(image, requestedFormat) {
-    if (!plainObject(image)) return false;
-    const useUrl = image.url != null, useBytes = image.b64_json != null;
-    if (useUrl === useBytes || (requestedFormat === 'url' && !useUrl) || (requestedFormat === 'b64_json' && !useBytes)) return false;
-    if (useBytes) return base64Length(image.b64_json) > 0;
-    return typeof image.url === 'string' && URL.canParse(image.url) && ['https:', 'http:'].includes(new URL(image.url).protocol);
 }
 
 function conversationContent(part, functionOutput = false) {
@@ -1209,55 +1176,6 @@ function describeConversationVerification(receipt, items, partial = false) {
         ...(partial ? { correlation: 'partial' } : {}), ...(uncheckedArguments ? { uncheckedArguments } : {}),
         ...(uncheckedAttachments ? { uncheckedAttachments } : {}),
         ...(uncheckedTypes.length ? { uncheckedTypes } : {}), ...(outputsWithoutCallId ? { outputsWithoutCallId } : {}) };
-}
-
-function moderationProfile(model) {
-    return model?.startsWith('text-moderation-') ? 'legacy' :
-        model?.startsWith('omni-moderation-csam-') ? 'image-only' :
-        model?.startsWith('omni-moderation-') ? 'omni' : undefined;
-}
-
-function moderationIssue(result, params) {
-    const count = Array.isArray(params.input) && params.input.every(value => typeof value === 'string') ? params.input.length : 1;
-    if (!identifier(result?.id) || !safeToken(result.model) || !Array.isArray(result.results) ||
-        !count || result.results.length !== count) return 'result-envelope-or-count';
-    const expectedProfile = moderationProfile(safeToken(params.model));
-    const observedProfile = moderationProfile(result.model);
-    if (expectedProfile && expectedProfile !== observedProfile) return 'model-profile-mismatch';
-    const legacy = observedProfile === 'legacy';
-    const imageOnly = observedProfile === 'image-only';
-    const categoriesRequired = legacy ? moderationCategories : imageOnly ? imageOnlyModerationCategories : omniModerationCategories;
-    const inputModes = Array.isArray(params.input) && params.input.every(value => typeof value !== 'string')
-        ? new Set(params.input.map(value => value?.type === 'image_url' ? 'image' : value?.type === 'text' ? 'text' : undefined))
-        : new Set(['text']);
-    for (const entry of result.results) {
-        if (!plainObject(entry)) return 'result-item';
-        const { categories, category_scores: scores, category_applied_input_types: modalities, flagged } = entry;
-        if (typeof flagged !== 'boolean' || !plainObject(categories) || !plainObject(scores) ||
-            (!legacy || modalities !== undefined) && !plainObject(modalities)) return 'category-maps';
-        const keys = Object.keys(categories);
-        if (categoriesRequired.some(key => !Object.hasOwn(categories, key)) ||
-            keys.length !== Object.keys(scores).length || (modalities && keys.length !== Object.keys(modalities).length)) {
-            return 'category-coverage';
-        }
-        let anyFlagged = false;
-        for (const key of keys) {
-            const value = categories[key];
-            if (typeof value !== 'boolean' && !(value === null && ['illicit', 'illicit/violent'].includes(key))) return 'category-value';
-            anyFlagged ||= value === true;
-            if (!Object.hasOwn(scores, key) || !probability(scores[key])) return 'category-score';
-            if (modalities) {
-                const types = modalities[key];
-                if (!Array.isArray(types) || new Set(types).size !== types.length ||
-                    types.some(type => type !== 'text' && type !== 'image' || (imageOnly && type !== 'image') ||
-                        (type === 'image' && (legacy || categoriesRequired.includes(key) && !imageModerationCategories.has(key))))) {
-                    return 'category-modality';
-                }
-                if (types.some(type => !inputModes.has(type))) return 'input-modality-mismatch';
-            }
-        }
-        if (flagged !== anyFlagged) return 'flag-contradiction';
-    }
 }
 
 function provenanceIssue(data, mediaType) {
@@ -1811,22 +1729,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
             receipt.embeddingModel = { requested, reported, verification: 'mismatch' };
             throw Error('Embedding result does not identify the requested model.');
         }
-        const input = params.input;
-        const count = Array.isArray(input) && typeof input[0] !== 'number' ? input.length : 1;
-        let dimensions = params.dimensions;
-        let encoding = params.encoding_format;
-        if (result?.object !== 'list' || !safeToken(result.model) ||
-            !Number.isSafeInteger(result.usage?.prompt_tokens) || result.usage.prompt_tokens < 0 ||
-            !Number.isSafeInteger(result.usage?.total_tokens) || result.usage.total_tokens < result.usage.prompt_tokens ||
-            !Array.isArray(result.data) || result.data.length === 0 ||
-            result.data.length !== count ||
-            result.data.some((item, index) => {
-                if (item?.object !== 'embedding' || item.index !== index) return true;
-                encoding ??= Array.isArray(item.embedding) ? 'float' : 'base64';
-                const length = embeddingLength(item.embedding, encoding);
-                dimensions ??= length;
-                return !length || length !== dimensions;
-            })) {
+        if (embeddingIssue(result, embeddingProfileFor(params), { ordered: true })) {
             throw Error('Expected ordered embeddings with model identity, consistent usage, encoding and dimensions.');
         }
         return;
@@ -1896,12 +1799,16 @@ function emitPreflight(action, error, emit) {
 
 function recordResponseOutputVerification(receipt, reason) {
     receipt.responseOutputVerification = reason ? { state: 'unverified', reason } : { state: 'verified' };
-    if (reason) process.exitCode = 1;
+    if (reason) {
+        delete receipt.responseOutputKinds;
+        process.exitCode = 1;
+    }
 }
 
 function recordResponseOutput(receipt, response) {
     const reason = responseOutputIssue(response);
     if (reason || response.status === 'completed') recordResponseOutputVerification(receipt, reason);
+    if (!reason && response.status === 'completed') receipt.responseOutputKinds = responseOutputKinds(response);
 }
 
 function recordResponseModel(receipt, reportedModel) {
@@ -2366,6 +2273,8 @@ async function runApiInvocation(client, invocation, emit) {
         const eventRecord = { kind: withheld ? 'stream-observation' : 'event', event,
             ...(responseStream && responseTerminal.has(event.type) && receipt.responseOutputVerification
                 ? { responseOutputVerification: receipt.responseOutputVerification } : {}),
+            ...(responseStream && responseTerminal.has(event.type) && receipt.responseOutputKinds
+                ? { responseOutputKinds: receipt.responseOutputKinds } : {}),
             ...(disposition && disposition !== 'in-order' ? { streamDisposition: disposition } : {}) };
         if (!eventOutput) {
             if (!withheld) await emit(eventRecord);
@@ -2553,7 +2462,7 @@ async function runApiInvocation(client, invocation, emit) {
             const pagination = verifyResult(action, id, params, result, operation, receipt);
             if (pagination) receipt.pagination = pagination;
             if (action === 'moderations.create') {
-                const reason = moderationIssue(result, params);
+                const reason = moderationIssue(result, moderationProfileFor(params));
                 receipt.moderationVerification = reason ? { state: 'unverified', reason } : { state: 'verified' };
                 if (reason) process.exitCode = 1;
             }

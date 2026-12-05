@@ -61,8 +61,14 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $message = '{"type":"message","id":"msg_fixture","role":"assistant","content":[{"type":"output_text","text":"fixture"}]}'
     $verifiedMessage = $checked.Replace($arguments, $message)
     Assert-Equal (Write-LocalApiResult $verifiedMessage @{} 'application/json' $null).receipt.responseCompletion 'completed' 'Valid message was rejected.'
+    Assert-Equal ((Write-LocalApiResult $verifiedMessage @{} 'application/json' $null).receipt.responseOutputKinds -join ',') 'text' 'Visible text evidence was lost.'
+    $emptyMessage = $verifiedMessage.Replace('[{"type":"output_text","text":"fixture"}]','[]')
+    Assert-Equal ((Write-LocalApiResult $emptyMessage @{} 'application/json' $null).receipt.responseOutputKinds -join ',') 'empty' 'Empty output should stay distinct from usable text.'
     foreach ($case in @(
         @{ Field = 'responseOutputIssue'; Reason = 'output-message-role'; Body = $verifiedMessage.Replace('"assistant"', '"user"') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-message-role'; Body = $verifiedMessage.Replace('"role":"assistant",', '') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-item-id'; Body = $verifiedMessage.Replace('"id":"msg_fixture",', '') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-item-status'; Body = $verifiedMessage.Replace('"role":"assistant"', '"role":"assistant","status":"in_progress"') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-duplicate-item-id'; Body = $verifiedMessage.Replace("[$message]", "[$message,$message]") },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace(',"input":""','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace('"call_id":"call_custom",','') },

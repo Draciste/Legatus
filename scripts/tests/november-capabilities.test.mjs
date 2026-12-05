@@ -131,7 +131,7 @@ test('session spend control is explicit, validated, verified and visible when pa
 test('Multi-agent uses explicit beta routing, preserves child output and verifies returned IDs', async () => {
     const calls = [];
     const outputs = [{ type: 'multi_agent_call', id: 'mac_example', status: 'completed' },
-        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Synthesis' }] }];
+        { id: 'msg_synthesis', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Synthesis' }] }];
     let responseId = 'resp_run';
     const client = await buildClient(projectKey, runtime, async (url, init) => {
         calls.push({ url: new URL(url), body: init.body ? JSON.parse(init.body) : undefined,

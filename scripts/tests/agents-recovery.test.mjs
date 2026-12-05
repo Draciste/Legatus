@@ -35,7 +35,7 @@ test('Batch retains verified outputs when staging cleanup fails and preserves in
             input_file_id: 'file-input', output_file_id: 'file-output', request_counts: { total: 1, completed: 1, failed: 0 } };
         const input = JSON.stringify({ custom_id: 'row', method: 'POST', url: '/v1/responses', body: {} });
         const output = JSON.stringify({ custom_id: 'row', response: { status_code: 200, body: {
-            object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant',
+            object: 'response', status: 'completed', output: [{ id: 'msg_fixture', type: 'message', role: 'assistant',
                 content: [{ type: 'output_text', text: 'fixture' }] }],
         } }, error: null });
         for (const status of [200, 404, 429]) {

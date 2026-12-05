@@ -265,7 +265,8 @@ function fixtureStage(failure) {
           '  if (fail === "substitute") names[0] = "local_test";',
           '  if (fail === "duplicate") names[0] = names[1];',
           '  const schemas = {schema:[], "nested-schema":{type:"object",properties:{label:{type:"string",minLength:-1}}}, "missing-ref":{type:"object",properties:{label:{$ref:"#/$defs/missing"}}}, "invalid-pattern":{type:"object",properties:{label:{type:"string",pattern:"["}}}};',
-          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: schemas[fail] ?? {type:"object",properties:{label:{$ref:"#/$defs/label"}},$defs:{label:{type:"string"}}}})) : []});',
+          '  const incompatible = (name) => fail === "discovery-input" && name === "find_action" ? {type:"object",properties:{query:{type:"integer"}},required:["query"]} : fail === "status-input" && name === "update_status" ? {type:"object",properties:{requiredFlag:{type:"boolean"}},required:["requiredFlag"]} : null;',
+          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: schemas[fail] ?? incompatible(name) ?? {type:"object",properties:{label:{$ref:"#/$defs/label"}},$defs:{label:{type:"string"}}}})) : []});',
           '  if (method === "tools/call" && params.name === "find_action") reply(id, {structuredContent:{version,matches:fail === "discover" ? [] : [{action:params.arguments.query}]}});',
           '  if (method === "tools/call" && params.name !== "find_action") reply(id, {isError: fail === "call", structuredContent: {product:' + JSON.stringify(product.name) + ',installed:version,clientObservation:{version}}});',
           '}'
@@ -330,6 +331,8 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     ['nested-schema', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['missing-ref', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
     ['invalid-pattern', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
+    ['discovery-input', 'mcp', 'MCP_TOOL_INPUT_INCOMPATIBLE'],
+    ['status-input', 'mcp', 'MCP_TOOL_INPUT_INCOMPATIBLE'],
     ['discover', 'mcp', 'MCP_DISCOVERY_CALL_FAILED'],
     ['call', 'mcp', 'MCP_STATUS_CALL_FAILED']
   ]) {

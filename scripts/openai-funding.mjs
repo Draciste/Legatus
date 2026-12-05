@@ -1,4 +1,4 @@
-import { parseZonedTime } from './openai-json.mjs';
+import { exactZonedTime, parseZonedTime } from './openai-json.mjs';
 
 const sources = new Map([
     ['platform-grant', { scope: 'organization', unit: 'USD', workloads: ['platform'] }],
@@ -21,17 +21,18 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
     if (unit === 'tokens' && estimatedAmount != null && !Number.isSafeInteger(estimatedAmount)) {
         throw Error('Token estimates must be whole numbers. Supply a nonnegative integer.');
     }
+    const nowNs = BigInt(now) * 1000000n;
     const records = observations.map(row => {
         if (!object(row) || !sources.has(row.kind)) throw Error('Unknown funding observation kind.');
         const source = sources.get(row.kind);
-        const checkedAt = parseZonedTime(row.checkedAt);
-        const validUntil = parseZonedTime(row.validUntil);
-        const expiresAt = row.expiresAt == null ? null : parseZonedTime(row.expiresAt);
+        const checkedAt = exactZonedTime(row.checkedAt);
+        const validUntil = exactZonedTime(row.validUntil);
+        const expiresAt = row.expiresAt == null ? null : exactZonedTime(row.expiresAt);
         const signedBalance = row.unit === 'USD' && typeof row.remaining === 'number' && row.remaining < 0 &&
             row.remaining >= -Number.MAX_SAFE_INTEGER;
         if (!identifier(row.scopeId) || !identifier(row.source) || (!optionalAmount(row.remaining) && !signedBalance) ||
-            row.unit !== source.unit || !Number.isFinite(checkedAt) || !Number.isFinite(validUntil) || validUntil < checkedAt ||
-            (row.expiresAt != null && !Number.isFinite(expiresAt)) ||
+            row.unit !== source.unit || checkedAt === null || validUntil === null || validUntil < checkedAt ||
+            (row.expiresAt != null && expiresAt === null) ||
             (row.available != null && typeof row.available !== 'boolean') ||
             (row.outcome != null && !identifier(row.outcome)) ||
             (row.kind === 'daily-sharing' && (!identifier(row.modelGroup) ||
@@ -41,9 +42,9 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
         const scopeMatches = identifier(scope[source.scope]) && scope[source.scope] === row.scopeId;
         const applicable = source.workloads.includes(workload) && scopeMatches;
         const dailyWindowChanged = row.kind === 'daily-sharing' &&
-            Math.floor(checkedAt / 86400000) !== Math.floor(now / 86400000);
-        const fresh = checkedAt <= now && now <= validUntil && !dailyWindowChanged;
-        const expired = expiresAt !== null && expiresAt <= now;
+            Math.floor(parseZonedTime(row.checkedAt) / 86400000) !== Math.floor(now / 86400000);
+        const fresh = checkedAt <= nowNs && nowNs <= validUntil && !dailyWindowChanged;
+        const expired = expiresAt !== null && expiresAt <= nowNs;
         const unavailable = row.available === false || row.outcome === 'credits_exhausted' || signedBalance;
         const contradictory = (unavailable && row.remaining > 0) ||
             (row.available === true && (row.outcome === 'credits_exhausted' || signedBalance));

@@ -250,7 +250,7 @@ test('Responses accepts explicit Daybreak and preserves the provider refusal wit
         assert.deepEqual(request.access_programs, { cyber: blue });
         assert.equal(options.maxRetries, 0);
         return sdkResponse({ id: 'resp_daybreak_fixture', object: 'response', status: 'completed', model,
-            access_programs: { cyber: blue }, output: [{ type: 'message', content: [refusal] }] });
+            access_programs: { cyber: blue }, output: [{ id: 'msg_fixture', type: 'message', role: 'assistant', content: [refusal] }] });
     } } };
     const request = { model, input, access_programs: { cyber: blue } };
     const { exit, result } = await invoke(client, 'responses.create', { request });

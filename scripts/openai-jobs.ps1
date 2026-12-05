@@ -166,6 +166,12 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 $verification = Get-OpenAiResponseVerification $row $facet
                 if ($verification) { $snapshot['response' + $facet + 'Verification'] = $verification }
             }
+            if ($snapshot['responseOutputVerification'] -and $snapshot['responseOutputVerification'].state -ceq 'unverified') {
+                $snapshot.Remove('responseOutputKinds')
+            } elseif ($row['responseOutputKinds'] -is [array] -and $row['responseOutputKinds'].Count -le 5 -and
+                !@($row['responseOutputKinds'] | Where-Object { $_ -cnotin 'text','structured','tool-call','refusal','empty' }).Count) {
+                $snapshot.responseOutputKinds = @($row['responseOutputKinds'] | Select-Object -Unique)
+            }
             if ($row['storeVerification'] -cin 'matching','conflicting','not-reported') {
                 $snapshot.storageVerification = $row['storeVerification']
             }

@@ -106,9 +106,24 @@ const typed = value => value !== null && typeof value === 'object' && !Array.isA
 // surrogate pair split across events compares identically to the final field.
 export function trackResponseContent({ resumed = false } = {}) {
     const parts = new Map();
+    const itemIdentities = new Map();
     const finishedItems = new Map();
     let incomplete = resumed, issue;
     const fingerprint = text => createHash('sha256').update(text, 'utf16le').digest('hex');
+    const digest = value => fingerprint(JSON.stringify(value, sortObjectMembers));
+    function bindItem(output, item) {
+        const fields = ['id', 'type', ...(item.type === 'message' ? ['role'] :
+            Object.hasOwn(itemStreamKinds, item.type) ? ['name', 'call_id'] : [])];
+        if (!itemIdentities.has(output) && itemIdentities.size >= 4096) { incomplete = true; return; }
+        const witness = itemIdentities.get(output) ?? {};
+        for (const field of fields) {
+            if (!Object.hasOwn(item, field)) continue;
+            if (!identified(item[field]) || (Object.hasOwn(witness, field) && witness[field] !== item[field])) {
+                issue ??= 'stream-item-identity';
+            } else witness[field] = item[field];
+        }
+        itemIdentities.set(output, witness);
+    }
     function observePart(kind, phase, id, output, part, value) {
         const [field, content] = streamedFields[kind];
         if (!identified(id) || !index(output) || content && !index(part) || typeof value !== 'string') {
@@ -138,6 +153,15 @@ export function trackResponseContent({ resumed = false } = {}) {
         if (!typed(part)) { issue ??= 'stream-content-event-shape'; return; }
         if (part.type === 'output_text' || part.type === 'refusal') {
             observePart(part.type, 'done', id, output, partIndex, part[streamedFields[part.type][0]]);
+            if (part.annotations !== undefined) {
+                if (!Array.isArray(part.annotations)) { issue ??= 'stream-content-event-shape'; return; }
+                const record = parts.get(JSON.stringify([output, partIndex]));
+                if (!record || record.id !== id || record.kind !== part.type) return;
+                if (part.annotations.length > 256) { incomplete = true; return; }
+                const annotations = part.annotations.map(digest);
+                if (record.annotations?.some((proof, index) => annotations[index] !== proof)) issue ??= 'stream-done-conflict';
+                record.annotations = annotations;
+            }
         }
     }
     return {
@@ -148,11 +172,13 @@ export function trackResponseContent({ resumed = false } = {}) {
                 } else observeCompletedPart(event.part, event.item_id, event.output_index, event.content_index);
                 return;
             }
-            if (event.type === 'response.output_item.done') {
+            if (event.type === 'response.output_item.added' || event.type === 'response.output_item.done') {
                 const { item, output_index: output } = event;
                 if (!typed(item) || !index(output)) { issue ??= 'stream-content-event-shape'; return; }
-                if (item.type !== 'message' && !Object.hasOwn(itemStreamKinds, item.type)) return;
                 if (!identified(item.id)) { issue ??= 'stream-content-event-shape'; return; }
+                bindItem(output, item);
+                if (event.type === 'response.output_item.added') return;
+                if (item.type !== 'message' && !Object.hasOwn(itemStreamKinds, item.type)) { incomplete = true; return; }
                 if (!finishedItems.has(output) && finishedItems.size >= 4096) { incomplete = true; return; }
                 const count = Array.isArray(item.content) ? item.content.length : undefined;
                 const prior = finishedItems.get(output);
@@ -160,7 +186,10 @@ export function trackResponseContent({ resumed = false } = {}) {
                     issue ??= 'stream-done-conflict';
                     return;
                 }
-                finishedItems.set(output, { id: item.id, type: item.type, count });
+                const annotations = item.type === 'message' && Array.isArray(item.content)
+                    ? digest(item.content.map(part => part?.annotations ?? [])) : undefined;
+                if (prior && prior.annotations !== annotations) issue ??= 'stream-done-conflict';
+                finishedItems.set(output, { id: item.id, type: item.type, count, annotations });
                 if (item.type === 'message') {
                     if (count === undefined) { issue ??= 'stream-content-event-shape'; return; }
                     item.content.forEach((part, partIndex) => observeCompletedPart(part, item.id, output, partIndex));
@@ -180,8 +209,17 @@ export function trackResponseContent({ resumed = false } = {}) {
             if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
             for (const [output, item] of finishedItems) {
                 const actual = response.output[output];
-                if (actual?.id !== item.id || actual.type !== item.type ||
-                    item.type === 'message' && actual.content?.length !== item.count) issue ??= 'stream-output-part-missing';
+                if (actual?.id !== item.id || actual.type !== item.type || item.type === 'message' &&
+                    (!Array.isArray(actual.content) || actual.content.length !== item.count)) issue ??= 'stream-output-part-missing';
+                else if (item.annotations !== undefined &&
+                    item.annotations !== digest(actual.content.map(part => part?.annotations ?? []))) {
+                    issue ??= 'stream-output-annotations-mismatch';
+                }
+            }
+            for (const [output, witness] of itemIdentities) {
+                if (Object.entries(witness).some(([field, value]) => response.output[output]?.[field] !== value)) {
+                    issue ??= 'stream-item-identity';
+                }
             }
             for (const record of parts.values()) {
                 const item = response.output[record.output];
@@ -194,6 +232,8 @@ export function trackResponseContent({ resumed = false } = {}) {
                 const expected = fingerprint(value[record.field]);
                 if (record.done && record.done !== expected || !resumed && contiguous && record.hasDelta &&
                     record.hash.copy().digest('hex') !== expected) issue ??= 'stream-output-content-mismatch';
+                if (record.annotations?.some((proof, index) => value.annotations?.[index] === undefined ||
+                    digest(value.annotations[index]) !== proof)) issue ??= 'stream-output-annotations-mismatch';
             }
             return issue ? { state: 'mismatch', reason: issue } :
                 { state: incomplete || !contiguous ? 'partial' :
@@ -223,13 +263,18 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
             if (itemIds.has(item.id)) return 'output-duplicate-item-id';
             itemIds.add(item.id);
         }
-        if (!allowReplayMessages && item.type === 'message' && Object.hasOwn(item, 'role') &&
-            item.role !== 'assistant') return 'output-message-role';
+        if (!allowReplayMessages && item.type === 'message') {
+            if (Object.hasOwn(item, 'role') && item.role !== 'assistant' ||
+                response.status === 'completed' && item.role !== 'assistant') return 'output-message-role';
+            if (response.status === 'completed' && !identified(item.id)) return 'output-item-id';
+            if (response.status === 'completed' && item.status !== undefined && item.status !== 'completed') return 'output-item-status';
+        }
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (part.type === 'output_text' && typeof part.text !== 'string') ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {
             const custom = item.type === 'custom_tool_call';
+            if (response.status === 'completed' && item.status !== undefined && item.status !== 'completed') return 'output-item-status';
             if (typeof item.call_id !== 'string' || !item.call_id.trim() ||
                 typeof item.name !== 'string' || !item.name.trim() ||
                 typeof item[custom ? 'input' : 'arguments'] !== 'string') {
@@ -246,4 +291,20 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
             } catch { return 'output-function-call-arguments'; }
         }
     }
+}
+
+export function responseOutputKinds(response) {
+    const kinds = new Set();
+    for (const item of response.output ?? []) {
+        if (item.type !== 'message') {
+            if (item.type !== 'reasoning') kinds.add(Object.hasOwn(itemStreamKinds, item.type) ? 'tool-call' : 'structured');
+            continue;
+        }
+        for (const part of item.content) {
+            if (part.type === 'refusal') kinds.add('refusal');
+            else if (part.type === 'output_text' && part.text.trim()) kinds.add('text');
+            else if (part.type !== 'output_text') kinds.add('structured');
+        }
+    }
+    return kinds.size ? [...kinds] : ['empty'];
 }

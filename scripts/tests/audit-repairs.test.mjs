@@ -27,7 +27,7 @@ async function observe(run) {
 test('completed SSE reconciles emitted text with the same terminal item', async () => {
     const id = 'resp_fixture';
     const base = { item_id: 'msg_1', output_index: 0, content_index: 0 };
-    const output = text => [{ id: base.item_id, type: 'message', content: [{ type: 'output_text', text }] }];
+    const output = text => [{ id: base.item_id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }];
     async function run(terminal, extra = {}) {
         const events = [
             { type: 'response.created', sequence_number: 0, response: { object: 'response', id, status: 'queued' } },
@@ -69,6 +69,37 @@ test('resumed stream keeps partial prefixes distinct from contradictory final ev
     unicode.observe({ ...target, type: 'response.output_text.delta', delta: '\ude80' });
     assert.equal(unicode.verify({ status: 'completed', output: [{ id: 'm', type: 'message',
         content: [{ type: 'output_text', text: '🚀' }] }] }).state, 'observed-parts-match');
+});
+
+test('stream binds terminal call identities and citations without rejecting ordinary state progress', () => {
+    for (const [type, field] of [['function_call', 'arguments'], ['custom_tool_call', 'input']]) {
+        const done = { id: 'tool_1', type, name: 'example', call_id: 'call_1', [field]: '{}', status: 'completed' };
+        for (const [changes, reason] of [[{}, null], [{ call_id: 'call_2' }, 'stream-item-identity'],
+            [{ name: 'other' }, 'stream-item-identity']]) {
+            for (const resumed of [false, true]) {
+                const track = trackResponseContent({resumed});
+                if (!resumed) track.observe({type:'response.output_item.added', output_index:0, item:{...done, status:'in_progress', [field]:''}});
+                track.observe({type:'response.output_item.done', output_index:0, item:done});
+                const receipt = track.verify({status:'completed',output:[{...done,...changes}]});
+                assert.equal(receipt.reason, reason ?? undefined);
+                assert.equal(receipt.state, reason ? 'mismatch' : resumed ? 'partial' : 'observed-parts-match');
+            }
+        }
+    }
+    const annotation = { type: 'url_citation', url: 'https://example.test/one', start_index: 0, end_index: 3 };
+    const part = { type: 'output_text', text: '日本🚀', annotations: [annotation] };
+    const finished = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [part] };
+    for (const [changed, reason, added = {}] of [[finished, undefined],
+        [{ ...finished, role: 'user' }, 'stream-item-identity'],
+        [{ ...finished, content: [{ ...part, annotations: [] }] }, 'stream-output-annotations-mismatch'],
+        [finished, 'stream-item-identity', { id: 'different' }]]) {
+        const track = trackResponseContent();
+        track.observe({ type: 'response.output_item.added', output_index: 0, item: { ...finished, content: [], ...added } });
+        track.observe({ type: 'response.content_part.done', output_index: 0, content_index: 0,
+            item_id: finished.id, part: { ...part, annotations: [] } });
+        track.observe({ type: 'response.output_item.done', output_index: 0, item: finished });
+        assert.equal(track.verify({ status: 'completed', output: [changed] }).reason, reason);
+    }
 });
 
 test('SSE envelope and completed parts bind to terminal output and checkpoint recovery', async t => {
@@ -152,8 +183,10 @@ test('completed tool and refusal projections compare without executing tool inpu
 
 test('buffered Responses distinguish role and item identity from terminal state', async () => {
     const message = { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'výsledek' }] };
-    for (const [output, reason] of [[[message], null], [[{ ...message, role: 'user' }], 'output-message-role'],
-        [[message, { ...message }], 'output-duplicate-item-id'], [[], null]]) {
+    for (const [output, reason, kinds] of [[[message], null, ['text']], [[{ ...message, role: 'user' }], 'output-message-role'],
+        [[{ ...message, id: undefined }], 'output-item-id'], [[{ ...message, role: undefined }], 'output-message-role'],
+        [[{ ...message, status: 'in_progress' }], 'output-item-status'], [[message, { ...message }], 'output-duplicate-item-id'],
+        [[{ ...message, content: [] }], null, ['empty']], [[], null, ['empty']]]) {
         const client = await buildClient('fixture', sdkRoot, async () => Response.json({
             object: 'response', id: 'resp_fixture', status: 'completed', store: false, model: 'dated-model', output,
         }));
@@ -162,6 +195,7 @@ test('buffered Responses distinguish role and item identity from terminal state'
         assert.equal(result.exit, reason ? 1 : 0);
         assert.equal(result.last.receipt.responseCompletion, reason ? 'review-required' : 'completed');
         assert.equal(result.last.receipt.responseOutputVerification.reason, reason ?? undefined);
+        assert.deepEqual(result.last.receipt.responseOutputKinds, kinds);
         assert.deepEqual(result.last.receipt.modelIdentity, {
             requested: 'friendly-alias', reported: 'dated-model', state: 'different-identifier',
         });
@@ -240,7 +274,7 @@ test('verified Batch receipts expose refusal and empty output without changing i
         url: '/v1/responses', body: { model: 'gpt-4o-mini', input: 'fixture' } })));
     const output = await file('file-output', [[{ type: 'output_text', text: 'fixture' }], [{ type: 'refusal', refusal: 'fixture' }], null].map((content, i) => ({
         custom_id: ['filled', 'refused', 'empty'][i], error: null, response: { status_code: 200,
-            body: { object: 'response', status: 'completed', output: content ? [{ type: 'message', content }] : [] } },
+            body: { object: 'response', status: 'completed', output: content ? [{ id: 'msg_fixture', type: 'message', role: 'assistant', content }] : [] } },
     })));
     const result = await verifyBatchArtifacts({ status: 'completed', endpoint: '/v1/responses', input_file_id: input.fileId,
         request_counts: { total: 3, completed: 3, failed: 0 } }, [{ ...output, type: 'output' }], undefined, input);
@@ -252,7 +286,7 @@ test('verified Batch receipts expose refusal and empty output without changing i
 test('Batch completion uses endpoint evidence while byte and retry decisions stay independent', async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'legatus-batch-contract-'));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const msg = content => ({ type: 'message', role: 'assistant', content: [content] });
+    const msg = content => ({ id: 'msg_batch', type: 'message', role: 'assistant', status: 'completed', content: [content] });
     const response = output => ({ object: 'response', status: 'completed', output });
     const endpointCases = [
         ['valid', '/v1/responses', response([msg({ type: 'output_text', text: '日本' })]), 'verified'],
@@ -262,19 +296,39 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
         ['refusal', '/v1/responses', response([msg({ type: 'refusal', refusal: 'fixture' })]), 'review-required'],
         ['empty', '/v1/responses', response([]), 'review-required'],
         ['pending', '/v1/responses', { ...response([]), status: 'in_progress' }, 'review-required'],
-        ['chat', '/v1/chat/completions', { object: 'chat.completion', choices: [{ message: {
-            role: 'assistant', content: null, tool_calls: [{ id: 'tool_fixture' }],
-        } }] }, 'verified'],
-        ['embeddings', '/v1/embeddings', { object: 'list', data: [
+        ['response-nested-pending', '/v1/responses', response([{ ...msg({ type: 'output_text', text: '部分' }), status: 'in_progress' }]), 'review-required'],
+        ['response-nested-empty', '/v1/responses', response([{ ...msg({ type: 'output_text', text: '' }), content: [] }]), 'review-required'],
+        ['chat', '/v1/chat/completions', { object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Result' } }] }, 'verified'],
+        ...['length','content_filter',null].map(reason => ['chat-'+reason, '/v1/chat/completions', { object: 'chat.completion', choices: [
+            { index: 0, finish_reason: reason, message: { role: 'assistant', content: 'Partial' } }] }, 'review-required']),
+        ['chat-missing-choice', '/v1/chat/completions', { object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Result' } }] }, 'review-required', { model: 'fixture', n: 2 }],
+        ...[[{}, 'invalidResponseOutputs'], [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"x":1}' } },
+            'toolActionResponses']].map(([call, category]) => ['chat-'+category, '/v1/chat/completions', { object: 'chat.completion', choices: [
+                { index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [call] } }] }, 'review-required', undefined, category]),
+        ['embeddings', '/v1/embeddings', { object: 'list', model: 'fixture', usage: { prompt_tokens: 1, total_tokens: 1 }, data: [
             { object: 'embedding', index: 0, embedding: [0.031249999733763221, -0.5] },
-        ] }, 'verified'],
+        ] }, 'verified', { model: 'fixture', input: 'value', encoding_format: 'float', dimensions: 2 }],
+        ...[[[1, 0], 'verified', 2, 'fixture'], [[0, 0], 'review-required', 2, 'fixture'],
+            [[0], 'review-required', 2, 'fixture'], [[0, 1], 'review-required', 3, 'fixture'],
+            [[0, 1], 'review-required', 2, 'foreign']].map(([indexes, expected, dimensions, model], i) =>
+            ['vectors-'+i, '/v1/embeddings', { object: 'list', model, usage: { prompt_tokens: 2, total_tokens: 2 }, data: indexes.map(index =>
+                ({ object: 'embedding', index, embedding: [0.125, -0.25] })) }, expected,
+                { model: 'fixture', input: ['a','b'], dimensions, encoding_format: 'float' }]),
+        ['moderation-short', '/v1/moderations', { id: 'modr_fixture', model: 'text-moderation-latest',
+            results: [{ flagged: false, categories: {}, category_scores: {} }] }, 'review-required', { input: ['a','b'] }],
+        ['image-invalid', '/v1/images/generations', { data: [{ b64_json: 'bm90LWltYWdl' }] }, 'review-required'],
+        ['image-reference', '/v1/images/generations', { data: [{ url: 'https://example.test/actual.png' }] }, 'not-assessed',
+            { response_format: 'url' }, 'referenceResponseOutputs'],
+        ['image-png', '/v1/images/generations', { data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mOsMAoIYGBgYGBigAIAFF4BTnydIREAAAAASUVORK5CYII=' }] }, 'verified', { output_format: 'png' }],
         ['future', '/v1/future/endpoint', { object: 'future', result: 'fixture' }, 'not-assessed'],
     ];
-    for (const [label, endpoint, body, expected] of endpointCases) {
+    for (const [label, endpoint, body, expected, request = { model: 'fixture' }, category] of endpointCases) {
         const outputDirectory = await mkdtemp(path.join(root, 'batch-'));
         const batch = { object: 'batch', id: 'batch_fixture', status: 'completed', endpoint, input_file_id: 'file-in',
             output_file_id: 'file-out', request_counts: { total: 1, completed: 1, failed: 0 } };
-        const input = JSON.stringify({ custom_id: 'one', method: 'POST', url: endpoint, body: { model: 'fixture' } }) + '\n';
+        const input = JSON.stringify({ custom_id: 'one', method: 'POST', url: endpoint, body: request }) + '\n';
         const output = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body } }) + '\n';
         const calls = [];
         const client = await buildClient('fixture', sdkRoot, async (url, init) => {
@@ -289,6 +343,7 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
         assert.equal(wait.exit, expected === 'review-required' ? 1 : 0, label);
         assert.equal(wait.last.data.responseCompletion, expected, label);
         assert.equal(wait.last.data.artifactVerification.state, 'input-ids-verified', label);
+        if (category) assert.equal(wait.last.data.artifactVerification.observed[category], 1, label);
         assert.equal(await readFile(wait.last.data.files[0].path, 'utf8'), output);
         assert.equal(calls.length, 3);
         const inputSourcePath = path.join(outputDirectory, 'input.jsonl');
@@ -322,4 +377,28 @@ test('TPM samples can rule out fit without establishing a peak and token amounts
     assert.throws(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'tokens' }));
     assert.doesNotThrow(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'USD' }));
     assert.doesNotThrow(() => fundingReview({ ...common, estimatedAmount: 1, unit: 'tokens' }));
+});
+
+test('single request budgets and funding instants preserve source and precision across modes', () => {
+    const at = Date.parse('2026-10-25T01:30:00Z');
+    const row = {kind:'platform-grant', scopeId:'org-fixture', source:'platform', remaining:6, unit:'USD',
+        checkedAt:'2026-10-25T02:25:00+01:00', validUntil:'2026-10-25T02:40:00+01:00'};
+    const fund = expiresAt => fundingReview({workload:'platform', scope:{ organization:'org-fixture' },
+        observations:[{...row,expiresAt}], estimatedAmount:5, unit:'USD'},at).observations[0];
+    assert.equal(fund('2026-10-25T02:30:00.000000001+01:00').estimateFits,true);
+    assert.equal(fund('2026-10-25T02:30:00.000000000+01:00').expired,true);
+    assert.equal(fund('2026-10-25T02:30:00.999999999+02:00').expired,true);
+    const common = { model:'model', scope:{ organization:'org-fixture', project:'project' },
+        forecast:{ inputTokens:80, outputTokens:20, tpm:25 } };
+    const estimate = (mode, sourceAction, tpm = 50) => estimateWork({ ...common, mode,
+        capacity:{ ...common.scope, mode, model:common.model, tpm, tpmUsed:0, source:'test', sourceAction, sourceMethod:'POST',
+            checkedAt:new Date(Date.now()-10000).toISOString(), validUntil:new Date(Date.now()+300000).toISOString() } });
+    for (const mode of ['standard','priority','fast','flex']) {
+        assert.equal(estimate(mode,'responses.create').checks[0].fitsEstimate,false);
+        assert.equal(estimate(mode,'responses.create',100).checks[0].fitsEstimate,true);
+    }
+    for (const source of ['responses.misspelled','constructor','responses.inputtokens']) {
+        assert.equal(estimate('standard',source,100).checks[0].fitsEstimate,null);
+    }
+    assert.equal(estimate('batch','responses.create').peakTpm.base,25);
 });

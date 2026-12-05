@@ -32,6 +32,8 @@ explicit file input. A local path mentioned in a prompt remains text.
 For a result larger than one MCP read, use `read_result` with `offset: 0`, then
 the returned `nextOffset` and `fileVersion`, or use a local file reader.
 Use `list_results` to find a basename in the configured result directory.
+Pass `name` for exact metadata, or follow `nextCursor` with `cursor` when the
+scan spans several segments. An empty segment can still have a continuation.
 Keep following `list_jobs` cursors after a budget-limited page, including empty
 pages. Compare final response verification and remote status before continuing
 work. Validate Batch output separately from collection and ID matching.

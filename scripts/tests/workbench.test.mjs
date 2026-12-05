@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { benchmark, discover, estimateWork, validateAudit } from '../openai-workbench.mjs';
@@ -127,6 +129,50 @@ test('result inventory is read-only, scoped, searchable and truthfully paginated
     assert.equal(second.hasMore, false);
     assert.deepEqual(list({ modifiedAfter: '2099-01-01T04:05:06+01:00' }).items, []);
     assert.deepEqual(list({}).items.map(item => item.name), data.slice(0, 3));
+    assert.deepEqual(list({ name: data[1] }).items.map(item => item.name), [data[1]]);
+    assert.deepEqual(list({ name: 'absent.txt' }).items, []);
+}));
+
+test('result scan cursors advance even over empty pages and reject a changed source', { timeout: 60000 }, () => fixture(async dir => {
+    const target = 'tail_日本_🚀.txt';
+    const foreign = Array.from({ length: 5001 }, (_, index) => path.join(dir, `foreign-${index}`));
+    for (let offset = 0; offset < foreign.length; offset += 256) {
+        await Promise.all(foreign.slice(offset, offset + 256).map(name => writeFile(name, '')));
+    }
+    await writeFile(path.join(dir, target), 'result');
+    const mcp = spawn(process.execPath, [mcpEntry, dir, dir], { env: mcpTestEnv, stdio: ['pipe','pipe','inherit'] });
+    const finish = once(mcp, 'close');
+    const reader = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
+    let id = 0;
+    async function request(method, params) {
+        mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
+        const reply = JSON.parse((await reader.next()).value);
+        assert.equal(reply.id, id);
+        return reply.result;
+    }
+    const list = async args => JSON.parse((await request('tools/call', { name: 'list_results', arguments: args })).content[0].text);
+    try {
+        await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+        const first = await list({ contains: target });
+        assert.equal(first.complete, false);
+        assert.equal(first.nextAfter, null);
+        assert.ok(first.nextCursor);
+        let next = first;
+        const names = first.items.map(item => item.name);
+        for (let step = 0; next.nextCursor && step < 12; step++) {
+            next = await list({ cursor: next.nextCursor });
+            names.push(...next.items.map(item => item.name));
+        }
+        assert.equal(next.complete, true);
+        assert.deepEqual(names, [target]);
+        assert.equal((await list({ cursor: first.nextCursor })).code, 'result_cursor_expired');
+        const stale = await list({ contains: 'absent' });
+        await writeFile(path.join(dir, 'new-result.txt'), '');
+        assert.equal((await list({ cursor: stale.nextCursor })).code, 'result_source_changed');
+    } finally {
+        mcp.stdin.end();
+        await finish;
+    }
 }));
 
 test('discovery identifies available MCP routes and honors content constraints', () => {
@@ -135,6 +181,9 @@ test('discovery identifies available MCP routes and honors content constraints',
         ['list_results', 'result.list'], ['update_status', 'update.status'], ['read model by ID', 'models.retrieve'],
         ['search files in a vector store', 'vectorstores.search'], ['API pricing', 'estimate'],
         ['create a response with an uploaded file', 'responses.create'], ['download the batch error file', 'batches.retrieve'],
+        ['seznam uložených výsledků a jejich metadata bez čtení obsahu', 'result.list'],
+        ['výpis souborů z místního adresáře výsledků', 'result.list'],
+        ['list installed dependency versions', 'update.status'], ['download batch output', 'batches.wait'],
         ['přečti konkrétní lokální výsledek', 'result.read']]) {
         assert.equal(discover(query, 5, { mcpTools }).matches[0]?.action, action, query);
     }
@@ -490,7 +539,7 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     const original = await artifact('input.jsonl', 'file-in', [requests[0], originalLine]);
     const output = await artifact('output.jsonl', 'file-out',
         [{ custom_id: 'Done', response: { status_code: 200, body: { object: 'response', status: 'completed',
-            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] }] } } }]);
+            output: [{ id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] }] } } }]);
     const errors = await artifact('error.jsonl', 'file-error',
         [{ custom_id: 'done', response: null, error: { code: 'batch_expired' } }]);
     const input = { receipt: { action: 'files.content', requestedId: 'file-in' }, data: original };
@@ -549,7 +598,7 @@ test('Batch evidence rejects duplicate members in receipts and all joined rows',
     const request = '{"custom_id":"one","method":"POST","url":"/v1/responses","body":{"model":"fixture"}}';
     const response = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body: {
         object: 'response', status: 'completed', output: [
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
+            { id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
         ],
     } } });
     const batch = { object: 'batch', id: 'batch_fixture', input_file_id: 'file-in', output_file_id: 'file-out',

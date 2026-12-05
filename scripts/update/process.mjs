@@ -231,7 +231,7 @@ function identity(name, version, expectedName, expectedVersion, component) {
   return observed;
 }
 const requireRuntime = createRequire(path.join(source, product.runtime, 'package.json'));
-function validToolSchema(schema) {
+function compileToolSchema(schema) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return false;
   const dialect = schema.$schema;
   const name = dialect == null || /^https?:\/\/json-schema\.org\/draft\/2020-12\/schema#?$/.test(dialect)
@@ -246,7 +246,7 @@ function validToolSchema(schema) {
     const validator = new Ajv({ strict: false });
     const meta = name === '07' ? 'http://json-schema.org/draft-07/schema#'
       : 'https://json-schema.org/draft/' + (name === '2020' ? '2020-12' : '2019-09') + '/schema';
-    return typeof validator.compile(dialect == null ? schema : { ...schema, $schema: meta }) === 'function';
+    return validator.compile(dialect == null ? schema : { ...schema, $schema: meta });
   }
   catch { return false; }
 }
@@ -260,6 +260,9 @@ async function checkMcp(entry, args, version, options) {
   let observed, toolCount, functional = false, discovery = false;
   const checkStatus = compare(version, product.updateToolsSince) >= 0;
   const checkDiscovery = compare(version, '0.1.17') >= 0;
+  const statusParameters = { name: product.updateTool, arguments: {} };
+  const discoveryParameters = { name: 'find_action', arguments: { query: 'models.retrieve', limit: 1 } };
+  const probes = [checkStatus && statusParameters, checkDiscovery && discoveryParameters].filter(Boolean);
   const send = (stream, msg) => stream.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
   await run(process.execPath, [entry, ...args], {
     ...options,
@@ -292,20 +295,23 @@ async function checkMcp(entry, args, version, options) {
         const missing = required.filter((name) => !names.has(name));
         if (names.size !== tools.length || missing.length)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'Duplicate MCP names or missing required tools: ' + missing.join(', '));
-        const invalid = tools.find(tool => !validToolSchema(tool.inputSchema));
+        const validators = new Map(tools.map(tool => [tool.name, compileToolSchema(tool.inputSchema)]));
+        const invalid = tools.find(tool => !validators.get(tool.name));
         if (invalid)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP advertised an invalid input schema for ' + invalid.name.slice(0, 100));
+        for (const { name, arguments: args } of probes) {
+          if (!validators.get(name)(args))
+            throw fault('MCP_TOOL_INPUT_INCOMPATIBLE', 'MCP advertised a schema incompatible with the qualification call for ' + name);
+        }
         toolCount = names.size;
-        if (checkStatus) send(stdin, { id: 3, method: 'tools/call',
-          params: { name: product.updateTool, arguments: {} } });
+        if (checkStatus) send(stdin, { id: 3, method: 'tools/call', params: statusParameters });
         else stdin.end();
       } else if (reply.id === 3 && toolCount && checkStatus && !functional) {
         const status = toolWitness(reply.result);
         if (status?.product !== product.name || status.installed !== version || status.clientObservation?.version !== version)
           throw fault('MCP_STATUS_CALL_FAILED', 'The read-only status call did not identify this running version.');
         functional = true;
-        if (checkDiscovery) send(stdin, { id: 4, method: 'tools/call',
-          params: { name: 'find_action', arguments: { query: 'models.retrieve', limit: 1 } } });
+        if (checkDiscovery) send(stdin, { id: 4, method: 'tools/call', params: discoveryParameters });
         else stdin.end();
       } else if (reply.id === 4 && functional && checkDiscovery && !discovery) {
         const result = toolWitness(reply.result);

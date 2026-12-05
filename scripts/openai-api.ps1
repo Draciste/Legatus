@@ -71,7 +71,7 @@ function Write-LocalApiCheckpoint {
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
         'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
-        'responseCompletion',
+        'responseCompletion', 'responseOutputKinds',
         'inputFileId', 'batchCreateState', 'scanId', 'scanStatus') {
         if ($Details -and $Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_-]{1,240}\z') {
             $entry[$name] = $Details[$name]
@@ -450,7 +450,7 @@ function Test-LocalCompactionContent([System.Text.Json.JsonElement]$Item) {
         ![string]::IsNullOrWhiteSpace($content.GetString()))
 }
 
-function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [string]$Status) {
+function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [string]$Status, [ref]$Kinds) {
     $output = [System.Text.Json.JsonElement]::new()
     if (!$Root.TryGetProperty('output', [ref]$output)) {
         if ($Status -ceq 'completed') { return 'output-array' }
@@ -459,6 +459,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
     if ($output.ValueKind -ne 'Array') { return 'output-array' }
     $calls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $itemIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $outputKinds = [Collections.Generic.List[string]]::new()
     foreach ($item in $output.EnumerateArray()) {
         $type = [System.Text.Json.JsonElement]::new()
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
@@ -474,6 +475,11 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         if ($item.TryGetProperty('id', [ref]$identity)) {
             if ($identity.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($identity.GetString())) { return 'output-item-id' }
             if (!$itemIds.Add($identity.GetString())) { return 'output-duplicate-item-id' }
+        } elseif ($Status -ceq 'completed' -and $itemType -ceq 'message') { return 'output-item-id' }
+        if ($Status -ceq 'completed' -and $itemType -cin 'message','function_call','custom_tool_call') {
+            $presentStatus = [System.Text.Json.JsonElement]::new()
+            if ($item.TryGetProperty('status', [ref]$presentStatus) -and
+                ($presentStatus.ValueKind -ne 'String' -or $presentStatus.GetString() -cne 'completed')) { return 'output-item-status' }
         }
         if ($itemType -cin 'function_call','custom_tool_call') {
             $custom = $itemType -ceq 'custom_tool_call'
@@ -490,6 +496,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 return 'output-function-call-fields'
             }
             if (!$calls.Add($callId.GetString())) { return 'output-duplicate-call-id' }
+            if (!$outputKinds.Contains('tool-call')) { $outputKinds.Add('tool-call') }
             if ($custom) { continue }
             $itemStatus = [System.Text.Json.JsonElement]::new()
             if ($Status -ceq 'completed' -or ($item.TryGetProperty('status', [ref]$itemStatus) -and
@@ -503,9 +510,10 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 finally { if ($argumentsDocument) { $argumentsDocument.Dispose() } }
             }
         }
-        if ($type.GetString() -ceq 'message') {
+        if ($itemType -ceq 'message') {
             $role = [System.Text.Json.JsonElement]::new()
-            if ($item.TryGetProperty('role', [ref]$role) -and
+            $hasRole = $item.TryGetProperty('role', [ref]$role)
+            if (($hasRole -or $Status -ceq 'completed') -and
                 ($role.ValueKind -ne 'String' -or $role.GetString() -cne 'assistant')) { return 'output-message-role' }
             $content = [System.Text.Json.JsonElement]::new()
             if (!$item.TryGetProperty('content', [ref]$content) -or $content.ValueKind -ne 'Array') { return 'output-message-content' }
@@ -516,9 +524,16 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 if ($field -and (!$part.TryGetProperty($field, [ref]$type) -or $type.ValueKind -ne 'String')) {
                     return 'output-message-content'
                 }
+                $kind = if ($field -ceq 'refusal') { 'refusal' }
+                    elseif (!$field) { 'structured' }
+                    elseif (![string]::IsNullOrWhiteSpace($type.GetString())) { 'text' }
+                if ($kind -and !$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
             }
+        } elseif ($itemType -cnotin 'function_call','custom_tool_call','reasoning' -and !$outputKinds.Contains('structured')) {
+            $outputKinds.Add('structured')
         }
     }
+    if ($Kinds) { $Kinds.Value = if ($outputKinds.Count) { $outputKinds.ToArray() } else { @('empty') } }
 }
 
 function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
@@ -655,7 +670,8 @@ function Write-LocalApiResult {
                         $Receipt.observedResponseStatus = $responseStatus
                     }
                 }
-                $issue = Get-LocalResponseOutputIssue $root $responseStatus
+                $kinds = $null
+                $issue = Get-LocalResponseOutputIssue $root $responseStatus ([ref]$kinds)
                 if ($issue) {
                     $Receipt.responseCompletion = 'review-required'
                     $Receipt.responseOutputIssue = $issue
@@ -668,6 +684,7 @@ function Write-LocalApiResult {
                     throw 'The Response usage is unverified.'
                 }
                 $Receipt.responseCompletion = $Receipt['responseStatus'] ?? 'unconfirmed'
+                if ($responseStatus -ceq 'completed') { $Receipt.responseOutputKinds = @($kinds) }
             } elseif ($Operation -eq 'Batch' -and $BatchAction -eq 'List') {
                 foreach ($batch in $root.GetProperty('data').EnumerateArray()) {
                     $issue = Get-OpenAiBatchCountIssue $batch

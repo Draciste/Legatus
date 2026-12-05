@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lstat, open, opendir, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { parseApiJson, parseZonedTime } from './openai-json.mjs';
+import { parseApiJson, exactZonedTime } from './openai-json.mjs';
 import { legatusVersion } from './openai-agents.mjs';
 import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, localText } from './openai-workbench.mjs';
 
@@ -23,46 +23,99 @@ const versionOf = info => createHash('sha256').update([
     info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs,
 ].join(':')).digest('hex');
 
-async function listResults(root, { contains, modifiedAfter, after, limit = 10, ...unknown }) {
-    const time = modifiedAfter === undefined ? -Infinity : parseZonedTime(modifiedAfter);
+const resultScanLifetimeMs = 120000;
+
+async function directoryIdentity(root) {
+    const info = await lstat(root, { bigint: true });
+    if (!info.isDirectory() || !info.ino || await realpath(root) !== root) {
+        throw new LocalTextError('result_source_changed', 'The configured result directory changed.');
+    }
+    return [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':');
+}
+
+async function resultMetadata(root, name, time) {
+    const info = await lstat(path.join(root, name), { bigint: true });
+    if (info.isFile() && (time === null || info.mtimeNs > time)) {
+        return { name, modifiedAt: info.mtime.toISOString(), bytes: Number(info.size) };
+    }
+}
+
+async function listResults(root, cursors, { name, contains, modifiedAfter, after, cursor, limit = 10, ...unknown }) {
+    const time = modifiedAfter === undefined ? null : exactZonedTime(modifiedAfter);
     if (Object.keys(unknown).length || !Number.isInteger(limit) || limit < 1 || limit > 30 ||
-        after !== undefined && !validResultName(after) || modifiedAfter !== undefined && !Number.isFinite(time) ||
-        contains !== undefined && (typeof contains !== 'string' || !contains.trim() || contains.length > 128)) {
-        throw new ToolInputError('Supply optional contains, a zoned modifiedAfter, a returned after basename and a limit of 1–30.');
+        after !== undefined && !validResultName(after) || modifiedAfter !== undefined && time === null ||
+        contains !== undefined && (typeof contains !== 'string' || !contains.trim() || contains.length > 128) ||
+        name !== undefined && (!validResultName(name) || contains !== undefined || after !== undefined || cursor !== undefined) ||
+        cursor !== undefined && (typeof cursor !== 'string' || !/^[0-9a-f-]{36}$/.test(cursor) ||
+            contains !== undefined || modifiedAfter !== undefined || after !== undefined)) {
+        throw new ToolInputError('Use a result basename, optional filters, or a returned scan cursor. Supply limit 1–30.');
     }
-    async function directoryIdentity() {
-        const info = await lstat(root, { bigint: true });
-        if (!info.isDirectory() || !info.ino || await realpath(root) !== root) {
-            throw new LocalTextError('result_source_changed', 'The configured result directory changed.');
+    const identity = await directoryIdentity(root);
+    const base = { scope: 'configured_result_directory', trust: 'untrusted_local_filenames' };
+    if (name !== undefined) {
+        let item;
+        try { item = await resultMetadata(root, name, time); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        if (await directoryIdentity(root) !== identity) {
+            throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
         }
-        return String(info.dev) + ':' + String(info.ino);
+        return { ...base, items: item ? [item] : [], complete: true, scanned: 1, unreadable: 0, hasMore: false, nextAfter: null };
     }
-    const identity = await directoryIdentity();
-    const items = [];
-    const deadline = performance.now() + 2000;
-    let scanned = 0, incomplete = false, unreadable = 0;
-    for await (const entry of await opendir(root)) {
-        if (scanned >= 5000 || performance.now() > deadline) { incomplete = true; break; }
-        scanned++;
-        if (!entry.isFile() || !validResultName(entry.name) || after !== undefined && entry.name <= after ||
-            contains !== undefined && !entry.name.includes(contains)) continue;
-        try {
-            const info = await lstat(path.join(root, entry.name));
-            if (info.isFile() && info.mtimeMs > time) {
-                items.push({ name: entry.name, modifiedAt: info.mtime.toISOString(), bytes: info.size });
+    let scan = cursor === undefined ? null : cursors.get(cursor);
+    if (cursor !== undefined && !scan) throw new LocalTextError('result_cursor_expired', 'Restart the result scan.');
+    if (scan) {
+        cursors.delete(cursor);
+        clearTimeout(scan.timer);
+    } else {
+        scan = { identity, contains, after, time, directory: await opendir(root), items: [], unreadable: 0, done: false };
+    }
+    let retained = false;
+    try {
+        if (identity !== scan.identity) throw new LocalTextError('result_source_changed', 'The result directory changed. Restart the scan.');
+        const deadline = performance.now() + 2000;
+        let scanned = 0;
+        if (!scan.items.length) {
+            while (!scan.done && scanned < 5000 && performance.now() <= deadline) {
+                const entry = await scan.directory.read();
+                if (!entry) { scan.done = true; break; }
+                scanned++;
+                if (!entry.isFile() || !validResultName(entry.name) || scan.after !== undefined && entry.name <= scan.after ||
+                    scan.contains !== undefined && !entry.name.includes(scan.contains)) continue;
+                try {
+                    const metadata = await resultMetadata(root, entry.name, scan.time);
+                    if (metadata) scan.items.push(metadata);
+                } catch { scan.unreadable++; }
             }
-        } catch { unreadable++; }
-    }
-    if (await directoryIdentity() !== identity) {
-        throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
-    }
-    items.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
-    const selected = items.slice(0, limit);
-    const complete = !incomplete && !unreadable;
-    return { items: selected, complete, scanned, unreadable,
-        hasMore: complete ? items.length > limit : null,
-        nextAfter: complete && items.length > limit ? selected.at(-1).name : null,
-        scope: 'configured_result_directory', trust: 'untrusted_local_filenames' };
+            scan.items.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
+        }
+        if (await directoryIdentity(root) !== identity) {
+            throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
+        }
+        const items = scan.items.splice(0, limit);
+        const complete = scan.done && !scan.unreadable;
+        const more = scan.items.length > 0 || !scan.done;
+        const segmented = cursor !== undefined || !scan.done;
+        let nextCursor;
+        if (segmented && more) {
+            if (cursors.size >= 8) {
+                const [key, oldest] = cursors.entries().next().value;
+                cursors.delete(key);
+                clearTimeout(oldest.timer);
+                await oldest.directory.close();
+            }
+            nextCursor = randomUUID();
+            scan.timer = setTimeout(() => {
+                cursors.delete(nextCursor);
+                void scan.directory.close().catch(() => {});
+            }, resultScanLifetimeMs).unref();
+            cursors.set(nextCursor, scan);
+            retained = true;
+        }
+        return { ...base, items, complete, scanned, unreadable: scan.unreadable,
+            hasMore: more ? true : complete ? false : null,
+            nextAfter: !segmented && complete && more ? items.at(-1).name : null,
+            ...(segmented ? { nextCursor: nextCursor ?? null, ordering: 'within-scan-segment' } : {}) };
+    } finally { if (!retained) await scan.directory.close(); }
 }
 
 async function readResultPart(filename, selected, offset, expected) {
@@ -145,6 +198,7 @@ async function serve(checkpoints, results, powerShell) {
     const updateNotice = maintenance ? await maintenance.startup({protocol:true}) :
         'Update diagnostics unavailable. Reinstall the updater to restore maintenance capabilities.';
     const levels = ['debug','info','notice','warning','error','critical','alert','emergency'];
+    const resultCursors = new Map();
     let monitorStarted=false, logLevel='info';
     const tools = [{
         name: 'find_action', description: 'Find a few local API operations by task intent.',
@@ -171,6 +225,8 @@ async function serve(checkpoints, results, powerShell) {
     if (results) tools.push({
         name: 'list_results', description: 'List bounded metadata in the configured result directory without reading any file contents.',
         inputSchema: { type: 'object', additionalProperties: false, properties: {
+            name: { type: 'string', pattern: resultNamePattern.source },
+            cursor: { type: 'string', pattern: '^[0-9a-f-]{36}$' },
             contains: { type: 'string', minLength: 1, maxLength: 128 },
             modifiedAfter: { type: 'string' },
             after: { type: 'string', pattern: resultNamePattern.source },
@@ -240,7 +296,7 @@ async function serve(checkpoints, results, powerShell) {
                     : 'PowerShell 7 is unavailable for list_jobs. Put pwsh on PATH or pass the absolute path to its executable.');
             }
             case 'list_results':
-                return listResults(results, args);
+                return listResults(results, resultCursors, args);
             case 'read_result': {
                 if (Object.keys(args).some(key => !['name', 'offset', 'fileVersion'].includes(key)) || !validResultName(args.name)) {
                     throw new ToolInputError('Select a single .json, .jsonl, .txt or .md result basename.');
