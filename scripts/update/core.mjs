@@ -129,7 +129,7 @@ export async function marker(home) {
     throw Error('Invalid managed installation record');
   return state;
 }
-export async function context(root = source, managed = null) {
+export async function context(root = source, managed = null, { allowUnselected = false } = {}) {
   root = await realpath(root);
   const local = (await json(path.join(root, product.meta))).version;
   if (!validVersion(local)) throw Error('Invalid installed version');
@@ -141,7 +141,7 @@ export async function context(root = source, managed = null) {
   if (managed) {
     managed = await realpath(managed);
     const record = await marker(managed);
-    if (path.relative(managed, root) !== path.join('releases', local) || !record.active)
+    if (path.relative(managed, root) !== path.join('releases', local) || (!record.active && !allowUnselected))
       throw Error('Managed path mismatch');
     ownership = 'managed';
   } else if (

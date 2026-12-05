@@ -11,6 +11,7 @@ import {
   realpath,
   readFile,
   copyFile,
+  symlink,
   chmod
 } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -21,6 +22,7 @@ import { codeDir, probeEntries, run } from './process.mjs';
 import { pathToFileURL } from 'node:url';
 import { windowsReplacementEvidence, withCleanup } from './diagnostics.mjs';
 import { announcement, execute, needsRefresh, parse, refresh, status } from './cli.mjs';
+import { cachedStatus } from './notice.mjs';
 import {
   atomic,
   compare,
@@ -319,6 +321,67 @@ test('qualified selection, failed candidate, compatibility, dirty files and roll
 });
 const journalAt = (home) => path.join(home, 'maintenance', 'last-installation.json');
 const seed = (home, stage) => activate(home, '0.3.1', { stage, smoke: goodSmoke, initial: true });
+
+test('MCP status identifies a first-install candidate while the selection is empty', async (t) => {
+  const home = await fixtureHome(t);
+  const version = product.updateToolsSince;
+  const dir = path.join(home, 'releases', version);
+  await mkdir(dir);
+  await fixtureStage()(version, dir);
+  await assert.rejects(context(dir), /Managed path mismatch/);
+  const pending = await cachedStatus(dir, undefined, version);
+  assert.equal(pending.installed, version);
+  assert.equal(pending.clientObservation.version, version);
+  assert.equal(pending.clientObservation.selection, 'no-active-release');
+  assert.equal(pending.active, null);
+  assert.equal(pending.passiveChecksEnabled, false);
+  assert.equal(pending.passiveCheckReason, 'no-active-release');
+  assert.equal((await marker(home)).active, null);
+  await assert.rejects(cachedStatus(dir, path.join(home, 'bootstrap'), version));
+  await seed(home, fixtureStage());
+  const unselected = await cachedStatus(dir, undefined, version);
+  assert.equal(unselected.clientObservation.selection, 'using-other-version');
+  assert.equal(unselected.active, '0.3.1');
+});
+
+test('bootstrap verifies legacy releases without an SDK validator and without network access', async (t) => {
+  const home = await fixtureHome(t);
+  const boot = path.join(home, 'bootstrap');
+  for (const name of ['process.mjs', 'package-lock.json']) {
+    await copyFile(path.join(codeDir, name), path.join(boot, name));
+  }
+  const { probeEntries: bootProbe } = await import(pathToFileURL(path.join(boot, 'process.mjs')).href);
+  const stage = fixtureStage();
+  await activate(home, '0.1.8', { initial: true, stage, smoke: goodSmoke });
+  const installed = path.join(home, 'releases', '0.1.8');
+  const before = await bootProbe(installed, '0.1.8');
+  assert.equal(before.mcp.code, 'MCP_VALIDATOR_UNAVAILABLE');
+  const hash = digest(await readFile(path.join(boot, 'package-lock.json')));
+  const libs = path.join(home, 'maintenance', 'libraries',
+    hash.slice(0, 32) + '-' + process.platform + '-' + process.arch);
+  await mkdir(libs, { recursive: true });
+  await symlink(path.join(source, product.runtime, 'node_modules'), path.join(libs, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(path.join(libs, '.ready'), 'wrong-lock-digest');
+  assert.equal((await bootProbe(installed, '0.1.8')).mcp.code, 'MCP_VALIDATOR_UNAVAILABLE');
+  await writeFile(path.join(libs, '.ready'), hash);
+  const direct = await bootProbe(installed, '0.1.8');
+  assert.equal(direct.ok, true, JSON.stringify(direct));
+  assert.equal(direct.mcp.statusCall, 'unavailable-in-this-release');
+  assert.equal((await verifySelection(home, '0.1.8', bootProbe)).ok, true);
+  const switched = await activate(home, '0.3.2', { stage, smoke: goodSmoke, probe: bootProbe });
+  assert.equal(switched.health.mcp.discoveryCall, 'verified');
+  const restored = await rollback(home, { smoke: goodSmoke, probe: bootProbe });
+  assert.equal(restored.version, '0.1.8');
+  assert.equal(restored.health.mcp.statusCall, 'unavailable-in-this-release');
+});
+
+test('external apply requires an absolute managed home with an active release', async (t) => {
+  const home = await fixtureHome(t);
+  await assert.rejects(execute(['apply', '--to', 'relative-home']), /absolute managed installation/);
+  await assert.rejects(execute(['apply', '--to', home]), { code: 'NO_ACTIVE_RELEASE' });
+  assert.equal((await marker(home)).active, null);
+});
 
 test('new launcher clients distinguish broken CLI, stale MCP and missing advertised tools; restoration is tested', async (t) => {
   for (const [failure, component, code] of [

@@ -19,7 +19,7 @@ import {
 import { product } from './product.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFile, realpath } from 'node:fs/promises';
-import { at, diagnostic } from './diagnostics.mjs';
+import { at, diagnostic, fault } from './diagnostics.mjs';
 import { dependencies } from './inventory.mjs';
 const productTTL = day,
   dependencyTTL = 7 * day;
@@ -187,6 +187,10 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
     latest = release?.version;
   const order = validVersion(latest) ? compare(latest, ctx.local) : null;
   const current = ctx.managed ? await marker(ctx.managed) : null;
+  const pendingSelection = current?.active === null;
+  const selection = !current ? 'outside-managed-installation'
+    : pendingSelection ? 'no-active-release'
+    : loadedVersion === current.active ? 'using-selected-version' : 'using-other-version';
   const specified = cfg.pin ?? null;
   let identity = 'version-only';
   if (current && order === 0 && release.manifestSha256) {
@@ -208,18 +212,15 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
       pid: process.pid,
       version: loadedVersion,
       root: ctx.root,
-      selection: current
-        ? loadedVersion === current.active
-          ? 'using-selected-version'
-          : 'using-other-version'
-        : 'outside-managed-installation'
+      selection
     },
     mode: cfg.mode,
     configuredMode: settingsDiagnostic ? null : cfg.mode,
     settingsDiagnostic: settingsDiagnostic ?? null,
     effectiveMode: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'manual' : cfg.mode,
-    passiveChecksEnabled: cfg.mode !== 'manual' && !passiveDisabled(),
-    passiveCheckReason: settingsDiagnostic ? 'invalid-settings' : process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
+    passiveChecksEnabled: !pendingSelection && cfg.mode !== 'manual' && !passiveDisabled(),
+    passiveCheckReason: pendingSelection ? 'no-active-release'
+      : settingsDiagnostic ? 'invalid-settings' : process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
       : cfg.mode === 'manual' ? 'configured-manual' : process.env.CI ? 'ci' : process.env.NODE_TEST_CONTEXT ? 'node-test' : 'enabled',
     pin: specified,
     active: current?.active ?? null,
@@ -305,7 +306,7 @@ const commands = {
   plan: ['fresh'],
   configure: ['mode', 'pin', 'unpin', 'inventory'],
   install: ['to', 'version'],
-  apply: ['version'],
+  apply: ['version', 'to'],
   rollback: [],
   tick: [],
   schedule: [],
@@ -346,7 +347,7 @@ export async function execute(argv, root = source, managed = null) {
       default: 'notify',
       commands,
       notes:
-        'status is cached. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation.'
+        'status is cached. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
     };
   if (cmd === 'install') return (await import('./managed.mjs')).bootstrap(opts.to, opts.version);
   if (cmd === 'verify' && (opts.to || managed)) {
@@ -356,6 +357,13 @@ export async function execute(argv, root = source, managed = null) {
       await at('locate-managed-installation', () => realpath(home)),
       opts.expect
     );
+  }
+  if (cmd === 'apply' && opts.to) {
+    if (!path.isAbsolute(opts.to)) throw Error('Use an absolute managed installation directory');
+    managed = await at('locate-managed-installation', () => realpath(opts.to));
+    const { active } = await at('read-selection', () => marker(managed));
+    if (!active) throw fault('NO_ACTIVE_RELEASE', 'Finish the initial managed install before applying an update.');
+    root = path.join(managed, 'releases', active);
   }
   const ctx = await context(root, managed);
   if (cmd === 'verify') {

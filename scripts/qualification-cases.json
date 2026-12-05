@@ -22,6 +22,9 @@
     "steering observes the continuation and records no second create on queued, pending or lost acknowledgement"
   ],
   "scripts/tests/release-maintenance.test.mjs": [
+    "MCP status identifies a first-install candidate while the selection is empty",
+    "bootstrap verifies legacy releases without an SDK validator and without network access",
+    "external apply requires an absolute managed home with an active release",
     "new launcher clients distinguish broken CLI, stale MCP and missing advertised tools; restoration is tested"
   ],
   "scripts/tests/workbench.test.mjs": [

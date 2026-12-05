@@ -152,9 +152,14 @@ export async function ci(dir, { node = process.execPath, optional = false, scrip
     max: 4 * 1024 * 1024
   });
 }
-async function privatePackage(from, cache, opts) {
+async function packageCache(from, cache) {
   const locked = await readFile(path.join(from, 'package-lock.json'));
-  const dest = path.join(cache, digest(locked).slice(0, 32) + '-' + process.platform + '-' + process.arch);
+  const hash = digest(locked);
+  const dest = path.join(cache, hash.slice(0, 32) + '-' + process.platform + '-' + process.arch);
+  return { dest, hash };
+}
+async function privatePackage(from, cache, opts) {
+  const { dest, hash } = await packageCache(from, cache);
   try {
     await access(path.join(dest, '.ready'));
     return dest;
@@ -170,7 +175,7 @@ async function privatePackage(from, cache, opts) {
       for (const file of ['package.json', 'package-lock.json'])
         await copyFile(path.join(from, file), path.join(tmp, file));
       await ci(tmp, opts);
-      await (await import('node:fs/promises')).writeFile(path.join(tmp, '.ready'), digest(locked));
+      await (await import('node:fs/promises')).writeFile(path.join(tmp, '.ready'), hash);
       await rename(tmp, dest);
     },
     () => rm(tmp, { recursive: true, force: true }),
@@ -230,25 +235,48 @@ function identity(name, version, expectedName, expectedVersion, component) {
     });
   return observed;
 }
-const requireRuntime = createRequire(path.join(source, product.runtime, 'package.json'));
-function compileToolSchema(schema) {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return false;
-  const dialect = schema.$schema;
-  const name = dialect == null || /^https?:\/\/json-schema\.org\/draft\/2020-12\/schema#?$/.test(dialect)
-    ? '2020' : /^https?:\/\/json-schema\.org\/draft-07\/schema#?$/.test(dialect) ? '07'
-    : /^https?:\/\/json-schema\.org\/draft\/2019-09\/schema#?$/.test(dialect) ? '2019' : null;
-  if (!name) return false;
+const fromBootstrap = path.basename(codeDir) === 'bootstrap';
+async function schemaValidatorRoot(maintenance) {
+  const local = path.join(source, product.runtime);
   try {
-    const module = name === '07' ? 'ajv' : 'ajv/dist/' + name;
-    const Ajv = requireRuntime(module).default;
-    // Compile without a loader or a shared registry. One tool's schema must
-    // resolve using its own definitions and the local dialect alone.
-    const validator = new Ajv({ strict: false });
-    const meta = name === '07' ? 'http://json-schema.org/draft-07/schema#'
-      : 'https://json-schema.org/draft/' + (name === '2020' ? '2020-12' : '2019-09') + '/schema';
-    return validator.compile(dialect == null ? schema : { ...schema, $schema: meta });
+    if (!fromBootstrap) {
+      await access(path.join(local, 'node_modules', 'ajv', 'package.json'));
+      return local;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
   }
-  catch { return false; }
+  if (!maintenance) return null;
+  // The legacy release has no Ajv. Use the private verifier's exact locked
+  // cache so even an offline verify or rollback can qualify that release.
+  const { dest, hash } = await packageCache(codeDir, path.join(maintenance, 'libraries'));
+  try {
+    if (await readFile(path.join(dest, '.ready'), 'utf8') !== hash) return null;
+    await access(path.join(dest, 'node_modules', 'ajv', 'package.json'));
+    return dest;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+function compileToolSchema(schema, compilers, runtime) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return null;
+  const dialect = schema.$schema;
+  if (dialect !== undefined && typeof dialect !== 'string') return null;
+  const parsed = dialect?.match(/^https?:\/\/json-schema\.org\/(draft-07|draft\/2019-09|draft\/2020-12)\/schema#?$/);
+  if (dialect !== undefined && !parsed) return null;
+  const name = parsed?.[1] === 'draft-07' ? '07' : parsed?.[1] === 'draft/2019-09' ? '2019' : '2020';
+  if (!compilers.has(name)) {
+    const module = name === '07' ? 'ajv' : 'ajv/dist/' + name;
+    const requireRuntime = createRequire(path.join(runtime, 'package.json'));
+    const Ajv = requireRuntime(path.join(runtime, 'node_modules', module)).default;
+    // Tool schemas resolve independently, without a network loader.
+    compilers.set(name, new Ajv({ strict: false, addUsedSchema: false, logger: false }));
+  }
+  const meta = name === '07' ? 'http://json-schema.org/draft-07/schema#'
+    : 'https://json-schema.org/draft/' + (name === '2020' ? '2020-12' : '2019-09') + '/schema';
+  try { return compilers.get(name).compile(dialect === undefined ? schema : { ...schema, $schema: meta }); }
+  catch { return null; }
 }
 function toolWitness(result) {
   if (result?.isError === true) return null;
@@ -256,7 +284,7 @@ function toolWitness(result) {
   const content = result?.content?.find?.(entry => entry?.type === 'text');
   try { return JSON.parse(content?.text); } catch { return null; }
 }
-async function checkMcp(entry, args, version, options) {
+async function checkMcp(entry, args, version, options, runtime) {
   let observed, toolCount, functional = false, discovery = false;
   const checkStatus = compare(version, product.updateToolsSince) >= 0;
   const checkDiscovery = compare(version, '0.1.17') >= 0;
@@ -295,12 +323,20 @@ async function checkMcp(entry, args, version, options) {
         const missing = required.filter((name) => !names.has(name));
         if (names.size !== tools.length || missing.length)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'Duplicate MCP names or missing required tools: ' + missing.join(', '));
-        const validators = new Map(tools.map(tool => [tool.name, compileToolSchema(tool.inputSchema)]));
+        if (!runtime)
+          throw fault('MCP_VALIDATOR_UNAVAILABLE', 'The pinned MCP schema validator is missing. Use a current installed Legatus or repair the managed installation with update apply --to.');
+        const compilers = new Map();
+        const validators = new Map(tools.map(tool => [tool.name, compileToolSchema(tool.inputSchema, compilers, runtime)]));
         const invalid = tools.find(tool => !validators.get(tool.name));
         if (invalid)
           throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP advertised an invalid input schema for ' + invalid.name.slice(0, 100));
         for (const { name, arguments: args } of probes) {
-          if (!validators.get(name)(args))
+          let compatible;
+          try { compatible = validators.get(name)(args); }
+          catch {
+            throw fault('MCP_TOOLS_UNAVAILABLE', 'MCP input schema could not evaluate the qualification call for ' + name);
+          }
+          if (!compatible)
             throw fault('MCP_TOOL_INPUT_INCOMPATIBLE', 'MCP advertised a schema incompatible with the qualification call for ' + name);
         }
         toolCount = names.size;
@@ -329,7 +365,7 @@ async function checkMcp(entry, args, version, options) {
     ...(checkDiscovery ? { discoveryCall: 'verified' } : {}) };
 }
 // Exercise the two entry points independently so one broken route cannot hide the other.
-export async function probeEntries(dir, version, { launcher = false, timeout = 20000 } = {}) {
+export async function probeEntries(dir, version, { launcher = false, timeout = 20000, maintenance } = {}) {
   const entry = (component) => path.join(dir, launcher ? 'launch.mjs' : product[component]);
   // Real clients can start from outside the installation.
   const options = { timeout, launcher };
@@ -367,7 +403,12 @@ export async function probeEntries(dir, version, { launcher = false, timeout = 2
     );
     return identity(data.name, data.version, product.name, version, 'cli');
   });
-  const mcp = await observe('mcp', () => checkMcp(entry('mcp'), [...(launcher ? ['mcp'] : []), ...(product.name === 'Legatus' ? [dir, dir] : [])], version, options));
+  const mcp = await observe('mcp', async () => {
+    const state = maintenance ?? (launcher ? path.join(dir, 'maintenance')
+      : fromBootstrap ? path.join(codeDir, '..', 'maintenance') : undefined);
+    return checkMcp(entry('mcp'), [...(launcher ? ['mcp'] : []), dir, dir], version, options,
+      await schemaValidatorRoot(state));
+  });
   return {
     ok: cli.state === 'verified' && mcp.state === 'verified',
     expected: version,
@@ -376,7 +417,9 @@ export async function probeEntries(dir, version, { launcher = false, timeout = 2
     mcp
   };
 }
-export async function qualify(dir, version, { install = false } = {}) {
+export async function qualify(dir, version, { install = false, maintenance, prepareVerifier = false } = {}) {
+  if (prepareVerifier && maintenance && !await schemaValidatorRoot(maintenance))
+    await at('install-private-verifier', () => verifier(maintenance));
   if (install) {
     await at('install-private-runtime', () =>
       ci(path.join(dir, product.runtime), {
@@ -394,7 +437,7 @@ export async function qualify(dir, version, { install = false } = {}) {
   }
   const invoke = (entry, args, opts = {}) =>
     run(process.execPath, [path.join(dir, entry), ...args], { cwd: dir, ...opts });
-  const health = await probeEntries(dir, version);
+  const health = await probeEntries(dir, version, { maintenance });
   if (!health.ok)
     throw fault('CANDIDATE_ENTRY_FAILED', 'Candidate CLI or MCP qualification failed.', { health });
   await at('qualify-product-runtime', async () => {

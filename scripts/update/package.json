@@ -6,6 +6,7 @@
     "@sigstore/bundle": "5.0.1",
     "@sigstore/tuf": "5.0.2",
     "@sigstore/verify": "4.1.4",
+    "ajv": "8.20.0",
     "yauzl": "3.4.0"
   }
 }

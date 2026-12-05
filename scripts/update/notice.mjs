@@ -8,7 +8,7 @@ import { product } from './product.mjs';
 import { announcement, cacheOf, needsRefresh, passiveDisabled, status } from './cli.mjs';
 
 export async function cachedStatus(root, managed, loadedVersion) {
-  return status(await context(root, managed), undefined, loadedVersion);
+  return status(await context(root, managed, { allowUnselected: true }), undefined, loadedVersion);
 }
 // Called after MCP initialization. Observe the worker's atomic cache replacement,
 // including the first check in this process, without blocking ordinary calls.

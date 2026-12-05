@@ -289,7 +289,9 @@ export async function activate(
       await at('carry-media-configuration', () =>
         carryMediaConfig(path.join(base, prior.active), target, wasQualified)
       );
-    await at('qualify-candidate', () => smoke(target, version, { install: !wasQualified }));
+    await at('qualify-candidate', () => smoke(target, version, {
+      install: !wasQualified, maintenance: path.join(home, 'maintenance'), prepareVerifier: true
+    }));
     const checked = await at('recheck-candidate-inventory', () => installed(home, version));
     if (!wasQualified)
       await at('record-qualified-release', () => atomic(qualifiedFile, { version, commit: checked.commit }));
@@ -329,7 +331,9 @@ export async function rollback(home, { smoke = qualify, probe = probeEntries } =
     if (!stored.previous) throw Error('No qualified previous release is recorded');
     const target = path.join(home, 'releases', stored.previous);
     await at('check-retained-inventory', () => installed(home, stored.previous));
-    await at('qualify-retained-release', () => smoke(target, stored.previous));
+    await at('qualify-retained-release', () => smoke(target, stored.previous, {
+      maintenance: path.join(home, 'maintenance')
+    }));
     const health = await switchVerified(
       home,
       stored,

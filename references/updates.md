@@ -48,7 +48,7 @@ Point the AI host at the stable `SKILL.md` and the MCP command `node /absolute/p
 
 `auto` is opt-in. It checks release identity, compatibility, the current source inventory, the candidate CLI and an MCP handshake before changing the active version. Within 0.x it follows patch releases in the same minor series. Later major series stay separate. A pin limits the selected version. Rollback rechecks a retained release and pauses automatic reactivation until `configure --unpin` or an explicit successful forward switch. Running clients keep their release. To recover work through a previously qualified version, use `node launch.mjs --release X.Y.Z cli …` or `mcp …`.
 
-Checkpoints and supplied result paths stay with their owner. Candidate qualification uses the local SDK fixture and an MCP handshake. It does not submit an OpenAI task. Existing PowerShell-selected SDKs retain their runtime installer and settings.
+Checkpoints and supplied result paths stay with their owner. Candidate qualification uses the local SDK fixture and an MCP handshake. It does not submit an OpenAI task. During a first installation, the candidate can identify its running version while returning `clientObservation.selection: "no-active-release"`. The installer verifies the selected CLI and MCP again through the stable launcher. Existing PowerShell-selected SDKs retain their runtime installer and settings.
 
 ## Trust, recovery and tools
 
@@ -59,6 +59,18 @@ The update client fetches the named ZIP and manifest over HTTPS and verifies Git
 1. Run `node launch.mjs update verify --expect X.Y.Z` from the managed directory. This offline check launches a fresh CLI and opens a fresh MCP connection through that launcher. It checks both product identities and versions and waits for MCP to answer tool discovery. It validates the status and discovery probe arguments against the schemas advertised by that connection before sending the probes. The CLI and MCP results are independent. An unexpected version, failed connection, incompatible tool schema, incomplete tool list or a selection change during the check produces an unsuccessful exit. Omit `--expect` to test the version selected on disk. If the launcher itself cannot start, run `node scripts/openai-agents.mjs update verify --to ABSOLUTE_MANAGED_HOME --expect X.Y.Z` from a working checkout.
 2. Read `update status` for `lastInstallation`. A pending switch records the intended version before changing the selector. A failed attempt reports the phase, available OS evidence, selected version if readable, and recovery result. On a failed post-switch check the installer tries to restore the previous selection and retests both entry points. With a first install it clears the failed selection. If restoration is blocked, the result records the version still selected. A prepared directory alone is insufficient evidence of activation. After an interrupted check, `verify` provides a fresh observation and preserves the historical receipt.
 3. Check the client you actually use. Run its configured CLI with `version` and ask the connected MCP server for `update_status`. Compare `clientObservation.version`, `root` and `pid` with the intended installation. Older servers can supply their version at MCP initialization. If the host still starts a hard-coded release or an independent copy, point its command back at the stable launcher and reconnect that client. The installer observes the clients it starts. Another application's restart or a live connection needs evidence from that application.
+
+If an older launcher cannot apply an update, use a current trusted checkout or
+release to run `node scripts/openai-agents.mjs update apply --to ABSOLUTE_MANAGED_HOME`.
+Add `--version X.Y.Z` to choose a specific release. This uses the named
+installation's pins, lock, inventory, qualification and recovery checks. A home
+without an active release still needs `update install`.
+
+A legacy release may have no schema validator in its SDK. The bootstrap uses
+the validator in the pinned private verifier cache. Offline verification reports
+`MCP_VALIDATOR_UNAVAILABLE` when it has neither that cache nor an installed
+validator from the running updater. Explicit installation or apply can prepare
+the missing verifier separately from the active SDK.
 
 A read-only attribute on an installer file being replaced stops that write. Existing release files that only need reading may stay read-only. Filesystem errors include the operation and paths where the OS supplies them. On Windows, a failed replacement can trigger a read-only diagnostic using the system Windows PowerShell. It asks for the access needed to rename the existing file and immediately closes the handle. `replacementAccess` can confirm a sharing violation, a denial, or that access became available since the failure. If the check is unavailable the original error is retained. Check the named file, its parent and open handles before retrying. Installation uses the current user's rights and leaves unrelated processes running. [Windows file access and sharing](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
 
