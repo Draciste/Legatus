@@ -1,7 +1,7 @@
 # Large Responses delegations
 
-Split an audit into coherent parts. Keep peak load in mind across the full
-execution, including tool output, replayed context and later model turns.
+Keep peak load in mind across the full execution, including tool output,
+replayed context and later model turns.
 Use current applicable rate data and [advisory estimates](workbench.md) when
 you have them. Serial submission reduces overlap when shared headroom is
 uncertain. Treat the actual provider capacity separately. Check the queued
@@ -95,3 +95,64 @@ headroom or another supported route, use the ordinary API workflow explicitly.
 
 [Rate limits](https://developers.openai.com/api/docs/guides/rate-limits) ·
 [Background mode](https://developers.openai.com/api/docs/guides/background)
+
+## Decide whether the work can be split
+
+Before splitting, identify which conclusions need evidence from multiple
+parts and whether the synthesis can still verify those relationships.
+Independent reviews of components can run separately when each has the
+relevant shared constraints and the synthesis examines their interfaces.
+For example, a judgment about whether several policies grant a particular
+action needs the applicable rules, exceptions and execution evidence together.
+Separate preparation or evidence collection can still help if the final
+decision sees the full material it needs.
+
+Count the planned request for each independent part and its synthesis, or
+count the compact whole when evidence must stay together. Reserve context
+for accumulated tool input, reasoning and final output independently of rate
+and queue capacity. If the compact whole exceeds the estimate, consider an
+authorized route with more usable context or remove verified redundancy
+while preserving the decisive evidence. If it still cannot fit, report the
+constraint and decide scope before sending. Use the same rule when resuming
+after a context-limit failure. See [context headroom](workbench.md#context-headroom).
+
+## Check startup and choose follow-up
+
+When a launch matters, let submission finish and give the provider a short
+delay consistent with the route's expected startup and queue time. Then
+check the same job by WorkId or its saved Response ID. If it is still queued,
+use the expected queue time or any available provider signal to choose a
+later check. In the delegation summary, a Response ID
+confirms acceptance, `execution.phase=accepted-queued` shows it is waiting,
+and `running` shows the provider reported `in_progress`. A fast job may
+already be terminal. Check the terminal status and requested deliverables.
+
+Compare `execution.requested` with `execution.observed` for model and
+reasoning effort. The latter comes from the Response. `parameterComparison`
+reports exact equality, a difference, or unverified evidence. A different
+model string can be a resolved snapshot or a material difference. Check
+before deciding what to do. Missing fields or a failed retrieval leave the
+affected check unconfirmed. `execution.observedAt` timestamps the observation
+when known. If a later read fails, existing values can describe an earlier
+observation. Keep the ID and checkpoint and reconcile any uncertainty on the
+same job before considering another submission.
+
+After startup, choose the next check based on what you could learn or act on.
+For a self-contained job expected to run an hour, check near the expected
+result time or use a completion signal if available. Minute-by-minute or
+five-minute polling adds little when no decision depends on an earlier result.
+For work that may need supervision, clarification or intervention, time checks
+around expected input requests, milestones, dependent steps, quota resets or
+deadlines. Adjust the cadence when the provider's state or the expected
+duration changes. If the expected finish is missed, check the same job
+and assess the available evidence before deciding how to continue.
+Use supported resume or control operations where available and authorized.
+If collection or supervision is handed off, leave the job identity, its last
+confirmed state and the next check or action with whoever will follow through.
+
+For work split across several submissions, keep the expected parts and their
+accepted IDs together. When each part is due to start, check the available
+evidence for that part, especially if later work depends on it. Track queued
+or unsent parts separately. Group checks when useful and keep the follow-up
+cadence proportional to the work. For a native Batch, use the
+[provider's batch evidence](api-workflows.md#check-batch-startup).

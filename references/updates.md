@@ -57,10 +57,22 @@ The update client fetches the named ZIP and manifest over HTTPS and verifies Git
 ### If installation, a restart or reconnection looks incomplete
 
 1. Run `node launch.mjs update verify --expect X.Y.Z` from the managed directory. This offline check launches a fresh CLI and opens a fresh MCP connection through that launcher. It checks both product identities and versions and waits for MCP to answer tool discovery. It validates the status and discovery probe arguments against the schemas advertised by that connection before sending the probes. The CLI and MCP results are independent. An unexpected version, failed connection, incompatible tool schema, incomplete tool list or a selection change during the check produces an unsuccessful exit. Omit `--expect` to test the version selected on disk. If the launcher itself cannot start, run `node scripts/openai-agents.mjs update verify --to ABSOLUTE_MANAGED_HOME --expect X.Y.Z` from a working checkout.
+
+   Check `files.state` too. For a managed installation, verification compares
+   tracked bytes with the installation receipt before launching either client.
+   For an extracted release it checks the local release inventory when present.
+   A mismatch yields `inventory-unverified` and `entries: not-started`. A source
+   checkout without a release inventory can only prove startup. From the
+   selected release root also run `node scripts/release-status.mjs --verify-files --online`
+   to compare with published release evidence. Neither startup nor an inventory
+   of named files certifies arbitrary extra files.
+
 2. Read `update status` for `lastInstallation`. A pending switch records the intended version before changing the selector. A failed attempt reports the phase, available OS evidence, selected version if readable, and recovery result. On a failed post-switch check the installer tries to restore the previous selection and retests both entry points. With a first install it clears the failed selection. If restoration is blocked, the result records the version still selected. A prepared directory alone is insufficient evidence of activation. After an interrupted check, `verify` provides a fresh observation and preserves the historical receipt.
 3. Check the client you actually use. Run its configured CLI with `version` and ask the connected MCP server for `update_status`. Compare `clientObservation.version`, `root` and `pid` with the intended installation. Older servers can supply their version at MCP initialization. If the host still starts a hard-coded release or an independent copy, point its command back at the stable launcher and reconnect that client. The installer observes the clients it starts. Another application's restart or a live connection needs evidence from that application.
 
-If an older launcher cannot apply an update, use a current trusted checkout or
+If an older launcher cannot apply an update (including releases 0.1.17 and
+0.1.18 with incompatible discovery probes), first inspect the active selection
+and pending operation. Use a current trusted checkout or
 release to run `node scripts/openai-agents.mjs update apply --to ABSOLUTE_MANAGED_HOME`.
 Add `--version X.Y.Z` to choose a specific release. This uses the named
 installation's pins, lock, inventory, qualification and recovery checks. A home
@@ -76,7 +88,13 @@ A read-only attribute on an installer file being replaced stops that write. Exis
 
 Each installation admits one maintenance writer. If work was forcibly terminated, inspect the PID and host in `update.lock`. Once the owner has exited, remove that exact stale lock. Use `verify` before retrying a failed or interrupted switch, including a failure releasing the writer lock. When access prevents saving a receipt, the current command's output is the available evidence.
 
-Dependency checks compare installed npm packages with their release pins and public registry versions. Native tools, browser extensions and host plugins follow their original installation channel. An absent optional tool is left alone. Some hosts do not expose presence, versions or the selected profile to a standalone CLI. To supply host observations use `update configure --inventory ABSOLUTE_JSON_PATH`, then `update check --only dependencies --fresh`. Use `--inventory none` to stop reading the file. The snapshot takes `observedAt` in ISO 8601 and a `components` array of `{ "name": "...", "present": true, "installed": "1.2.3", "latest": "1.2.4" }`. Use a component name from `update status`. The host observation and timestamp remain separate from directly sampled versions.
+Dependency checks compare installed npm packages with their release pins and public registry versions. Native tools, browser extensions and host plugins follow their original installation channel. An absent optional tool is left alone. Some hosts do not expose presence, versions or the selected profile to a standalone CLI. To supply host observations use `update configure --inventory ABSOLUTE_JSON_PATH`, then `update check --only dependencies --fresh`. Use `--inventory none` to stop reading the file. The snapshot takes `observedAt` in ISO 8601 and a `components` array of `{ "name": "...", "present": true, "installed": "1.2.3", "latest": "1.2.4" }`. Use an exact name from `inventoryNames` in offline `update status`, even when
+`dependencies` is empty. For example, use `OpenAI Plugin Eval`. Unknown names
+are rejected. Include a time zone and use a real calendar date. Observations
+over five minutes ahead are invalid. At seven days they become historical
+(`host.freshness` is `stale`) and cannot trigger a new version notice.
+Removing or switching the inventory invalidates its cached observations.
+Distinguish unknown host presence from absence in a particular interpreter.
 
 Set `LEGATUS_UPDATE_PYTHON` to the absolute interpreter used for optional tiktoken. Other Python environments or WSL installations can differ. The OpenAI Developers/Platform, optional Daybreak Defense Factory and optional Plugin Eval entries reflect information the Codex host provides. Logging into a plugin or querying an OpenAI account is unnecessary for these checks.
 
@@ -94,3 +112,19 @@ or invalid version data retains the last valid observation when available.
 An unreadable JSON observation cache is reported separately from installation
 state. Use update check --fresh to rebuild recoverable observations.
 MCP qualification validates the object-shaped input schema of each tool.
+
+## Check a quiet updater
+
+`passiveChecksEnabled` describes policy. `passiveRefreshEligible` means that at
+the observation time a refresh was due, allowed and unblocked. It does not
+confirm a worker started. `available: current` compares the last recorded release.
+Check `lastSuccess`, `releaseAgeMs` (null when unknown or in the future),
+`releaseError` and `passiveCheckBlock` before trusting its freshness.
+
+An unreadable lock still blocks a writer. `maintenanceOwner` reports a local
+PID observation only. A matching PID may have been reused and a missing PID
+does not authorize automatic cleanup. Confirm the host, actual writer, pending
+switches and last installation receipt. If interrupted, retain the exact
+unchanged lock as a backup once no writer is active. Verify a pending switch
+first. Then run `update check --only product --fresh` and check the new
+successful timestamp and lock release. Never clear a lock based on age alone.

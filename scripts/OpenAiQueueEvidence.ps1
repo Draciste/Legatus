@@ -1,4 +1,24 @@
-function ConvertTo-OpenAiDelegationRequest([Collections.IDictionary]$Request) {
+function Get-OpenAiExecutionSettings([Text.Json.JsonElement]$Object) {
+    $model = [Text.Json.JsonElement]::new()
+    $reasoning = [Text.Json.JsonElement]::new()
+    $effort = [Text.Json.JsonElement]::new()
+    $modelName = if ($Object.TryGetProperty('model', [ref]$model) -and $model.ValueKind -eq 'String') {
+        $model.GetString()
+    }
+    $effortName = if ($Object.TryGetProperty('reasoning', [ref]$reasoning) -and $reasoning.ValueKind -eq 'Object') {
+        # A conflicting or malformed optional setting must not invalidate an otherwise usable Response.
+        $fields = @($reasoning.EnumerateObject() | Where-Object { $_.Name -ieq 'effort' })
+        if ($fields.Count -eq 1 -and $reasoning.TryGetProperty('effort', [ref]$effort) -and $effort.ValueKind -eq 'String') {
+            $effort.GetString()
+        }
+    }
+    @{
+        model = if ($modelName -cmatch '\A[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\z') { $modelName }
+        reasoningEffort = if ($effortName -cmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z') { $effortName }
+    }
+}
+
+function ConvertTo-OpenAiDelegationRequest([Collections.IDictionary]$Request, [ref]$ExecutionSettings) {
     $wire = ConvertTo-Json -InputObject $Request -Compress -Depth 100 -WarningAction Stop
     if ([Text.Encoding]::UTF8.GetByteCount($wire) -gt 16MB) { throw 'Request exceeds 16 MiB.' }
     $document = [Text.Json.JsonDocument]::Parse($wire)
@@ -20,6 +40,7 @@ function ConvertTo-OpenAiDelegationRequest([Collections.IDictionary]$Request) {
         if ($root.TryGetProperty('stream', [ref]$field) -and $field.ValueKind -ne 'False') {
             throw 'Submit requires stream=false or an omitted stream member.'
         }
+        if ($ExecutionSettings) { $ExecutionSettings.Value = Get-OpenAiExecutionSettings $root }
     } finally { $document.Dispose() }
     $wire
 }
@@ -66,13 +87,22 @@ function Get-OpenAiResponseObservation([string]$Wire) {
              $receipt['httpStatus'] -notin 200,201)) {
             throw 'Response transport evidence is incomplete.'
         }
+        if ($status -ceq 'completed') {
+            foreach ($field in 'error','incomplete_details') {
+                if ($data.TryGetProperty($field,[ref]$errorField) -and $errorField.ValueKind -ne 'Null') {
+                    $receipt.responseOutputVerification = @{ state='unverified'; reason="output-conflict-$field" }
+                    $receipt.responseCompletion = 'review-required'
+                    break
+                }
+            }
+        }
         $store = [Text.Json.JsonElement]::new()
         $storage = if ($data.TryGetProperty('store', [ref]$store) -and $store.ValueKind -in 'True','False') {
             if ($store.GetBoolean()) { 'matching' } else { 'conflicting' }
         } else { 'not-reported' }
         if ($receipt['storeVerification'] -ceq 'conflicting') { $storage = 'conflicting' }
         @{ id=$id; status=$status; storage=$storage; terminal=$status -cin 'completed','failed','incomplete','cancelled'
-           receipt=$receipt; error=$failure }
+           receipt=$receipt; error=$failure; executionSettings=(Get-OpenAiExecutionSettings $data) }
     } finally { $document.Dispose() }
 }
 

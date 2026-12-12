@@ -452,6 +452,10 @@ function Test-LocalCompactionContent([System.Text.Json.JsonElement]$Item) {
 
 function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [string]$Status, [ref]$Kinds) {
     $output = [System.Text.Json.JsonElement]::new()
+    if ($Status -ceq 'completed') {
+        if ($Root.TryGetProperty('error', [ref]$output) -and $output.ValueKind -ne 'Null') { return 'output-error-conflict' }
+        if ($Root.TryGetProperty('incomplete_details', [ref]$output) -and $output.ValueKind -ne 'Null') { return 'output-incomplete-conflict' }
+    }
     if (!$Root.TryGetProperty('output', [ref]$output)) {
         if ($Status -ceq 'completed') { return 'output-array' }
         return
@@ -465,6 +469,15 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
             $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString())) { return 'output-item' }
         $itemType = $type.GetString()
+        if ($Status -ceq 'completed' -and $itemType -cnotin @(
+            'multi_agent_call', 'message', 'file_search_call', 'function_call', 'function_call_output',
+            'web_search_call', 'computer_call', 'computer_call_output', 'reasoning',
+            'program', 'program_output', 'tool_search_call', 'tool_search_output',
+            'additional_tools', 'compaction', 'image_generation_call', 'code_interpreter_call',
+            'local_shell_call', 'local_shell_call_output', 'shell_call', 'shell_call_output',
+            'apply_patch_call', 'apply_patch_call_output', 'mcp_call', 'mcp_list_tools',
+            'mcp_approval_request', 'mcp_approval_response', 'custom_tool_call', 'custom_tool_call_output'
+        )) { return 'output-item-unassessed' }
         if ($itemType -ceq 'compaction') {
             if (!(Test-LocalCompactionContent $item)) { return 'output-compaction-content' }
             $id = [System.Text.Json.JsonElement]::new()
@@ -521,6 +534,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 if ($part.ValueKind -ne 'Object' -or !$part.TryGetProperty('type', [ref]$type) -or
                     $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString())) { return 'output-message-content' }
                 $field = switch -CaseSensitive ($type.GetString()) { 'output_text' { 'text' } 'refusal' { 'refusal' } }
+                if (!$field -and $Status -ceq 'completed') { return 'output-message-content' }
                 if ($field -and (!$part.TryGetProperty($field, [ref]$type) -or $type.ValueKind -ne 'String')) {
                     return 'output-message-content'
                 }
@@ -591,6 +605,7 @@ function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemTyp
     } elseif ($ItemType -ceq 'model') { return $false }
     if ($Root.TryGetProperty('has_more', [ref]$value) -and $value.ValueKind -notin 'True','False') { return $false }
     if (!$Root.TryGetProperty('data', [ref]$value) -or $value.ValueKind -ne 'Array') { return $false }
+    $modelIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($item in $value.EnumerateArray()) {
         if ($item.ValueKind -ne 'Object') { return $false }
         Assert-OpenAiJsonMembers $item
@@ -598,6 +613,8 @@ function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemTyp
         if (!$item.TryGetProperty('object', [ref]$field) -or $field.ValueKind -ne 'String' -or
             $field.GetString() -cne $ItemType -or !$item.TryGetProperty('id', [ref]$field) -or
             $field.ValueKind -ne 'String' -or !$field.GetString().Length -or
+            ($ItemType -ceq 'model' -and ($field.GetString() -cnotmatch '\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}\z' -or
+                !$modelIds.Add($field.GetString()))) -or
             ($ItemType -ceq 'batch' -and $field.GetString() -cnotmatch '\A[A-Za-z0-9_-]{1,256}\z')) { return $false }
     }
     return $true
@@ -620,7 +637,7 @@ function Write-LocalApiResult {
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($property in $root.EnumerateObject()) {
                 if ($property.Name -iin 'object', 'id', 'status', 'data', 'has_more', 'input_tokens', 'output', 'completion_window',
-                    'input_file_id', 'usage' -and !$seen.Add($property.Name)) {
+                    'input_file_id', 'usage', 'error', 'incomplete_details' -and !$seen.Add($property.Name)) {
                     throw 'Ambiguous response fields.'
                 }
             }
@@ -649,6 +666,8 @@ function Write-LocalApiResult {
                         $value.GetString() -cmatch '\A[a-z][a-z0-9_]{0,79}\z'
                 }
             }
+            if ($Operation -notin 'Responses','RetrieveResponse' -and $root.TryGetProperty('error', [ref]$value) -and
+                $value.ValueKind -ne 'Null') { throw 'Conflicting error in success envelope.' }
             if (!$valid) { throw 'Unexpected JSON shape.' }
             if ($Operation -eq 'RetrieveResponse' -and $root.GetProperty('id').GetString() -cne $ResponseId) {
                 $Receipt.identityMismatch = $true

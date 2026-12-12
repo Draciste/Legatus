@@ -240,8 +240,8 @@ export async function verifySpeech(file, format, size, signal) {
     if (!size) throw malformed(format);
     if (format === 'sse') return eventFrames(file, signal);
     if (format === 'wav') {
-        await verifyWave(file, size, signal);
-        return { validation: 'wave-structure' };
+        const { codec, decoded } = await verifyWave(file, size, signal);
+        return { validation: 'wave-structure', codec, decoded };
     }
     if (format === 'pcm') {
         if (size % 2) throw malformed(format);

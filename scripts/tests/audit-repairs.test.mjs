@@ -287,9 +287,20 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
     const root = await mkdtemp(path.join(tmpdir(), 'legatus-batch-contract-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const msg = content => ({ id: 'msg_batch', type: 'message', role: 'assistant', status: 'completed', content: [content] });
-    const response = output => ({ object: 'response', status: 'completed', output });
+    const response = output => ({ object: 'response', id: 'resp_ok', model: 'fixture', status: 'completed', output });
     const endpointCases = [
         ['valid', '/v1/responses', response([msg({ type: 'output_text', text: '日本' })]), 'verified'],
+        ...Object.entries({
+            'effort-different': { reasoning: { effort: 'low' } },
+            'model-unreported': { model: undefined },
+            'alias-different': { model: 'fixture-2026' },
+            'bad-usage': { usage: { input_tokens: 1, output_tokens: 2, total_tokens: 1 } },
+            'missing-identity': { id: undefined },
+            'error-conflict': { error: { code: 'server_error' } },
+            'partial-conflict': { incomplete_details: { reason: 'max_output_tokens' } },
+        }).map(([label, patch]) => [label, '/v1/responses',
+            { ...response([msg({ type: 'output_text', text: '日本' })]), ...patch }, 'review-required',
+            { model: 'fixture', ...(patch.reasoning ? { reasoning: { effort: 'high' } } : {}) }]),
         ['object', '/v1/responses', { object: 'list', data: [] }, 'review-required'],
         ['error-body', '/v1/responses', { error: { code: 'fixture' } }, 'review-required'],
         ['malformed', '/v1/responses', response([msg({ type: 'output_text', text: false })]), 'review-required'],
@@ -318,6 +329,7 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
                 { model: 'fixture', input: ['a','b'], dimensions, encoding_format: 'float' }]),
         ['moderation-short', '/v1/moderations', { id: 'modr_fixture', model: 'text-moderation-latest',
             results: [{ flagged: false, categories: {}, category_scores: {} }] }, 'review-required', { input: ['a','b'] }],
+        ['image-size', '/v1/images/generations', { data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mOsMAoIYGBgYGBigAIAFF4BTnydIREAAAAASUVORK5CYII=' }] }, 'review-required', { size: '1024x1024' }],
         ['image-invalid', '/v1/images/generations', { data: [{ b64_json: 'bm90LWltYWdl' }] }, 'review-required'],
         ['image-reference', '/v1/images/generations', { data: [{ url: 'https://example.test/actual.png' }] }, 'not-assessed',
             { response_format: 'url' }, 'referenceResponseOutputs'],

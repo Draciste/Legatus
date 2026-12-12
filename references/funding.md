@@ -68,6 +68,10 @@ known. Daily sharing observations become stale at the next UTC midnight even
 when a supplied validity window extends beyond the reset. Estimate fit is numerical and advisory. The command keeps conflicting
 availability visible and leaves fit unknown for inapplicable, expired, stale,
 blocked or unpriced comparisons. Each observation is reported independently.
+For example, `outcome: insufficient_quota`, `billing_hard_limit_reached` or
+`permission_denied` conflicts with a positive availability assertion. Resolve
+the cause and obtain fresh evidence for that scope. A denied operation does
+not establish the balance or availability of another source.
 
 ## Daybreak Defense Factory
 

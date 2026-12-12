@@ -20,12 +20,12 @@ A Git checkout reports its revision and working-tree state. The published ZIP in
 Starting with **0.1.8**, choose the named ZIP attached to the release. Substitute the intended tag everywhere in this example. Use a new directory for the download and another for extraction.
 
 ```text
-gh release download v0.1.19 --repo Draciste/Legatus --dir downloads --pattern "Legatus-v0.1.19.zip"
-gh release verify v0.1.19 --repo Draciste/Legatus
-gh release verify-asset v0.1.19 downloads/Legatus-v0.1.19.zip --repo Draciste/Legatus
+gh release download v0.1.20 --repo Draciste/Legatus --dir downloads --pattern "Legatus-v0.1.20.zip"
+gh release verify v0.1.20 --repo Draciste/Legatus
+gh release verify-asset v0.1.20 downloads/Legatus-v0.1.20.zip --repo Draciste/Legatus
 ```
 
-The same verification command accepts the attached `Legatus-v0.1.19.manifest.json` and `SHA256SUMS` after downloading them. GitHub's automatically generated source archives have a different verification path. For a Git installation, fetch from the trusted remote and compare the tag's resolved **commit**, including for annotated tags, before selecting it. Older releases have only the evidence actually published with them. [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+The same verification command accepts the attached `Legatus-v0.1.20.manifest.json` and `SHA256SUMS` after downloading them. GitHub's automatically generated source archives have a different verification path. For a Git installation, fetch from the trusted remote and compare the tag's resolved **commit**, including for annotated tags, before selecting it. Older releases have only the evidence actually published with them. [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
 
 Extract the verified ZIP into an empty installation directory using the native archive tool. Run `npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional`, then `node scripts/openai-agents.mjs qualify` in the extracted directory. The test uses a local transport. If you also use the PowerShell launcher, qualify and select its SDK through the [runtime installer](runtime-maintenance.md). Retain user state, credentials and ongoing jobs when updating the installed skill and reconnecting MCP. Leave a working previous installation available until the new invocation succeeds. For shared dependencies, keep the installation channel and package manager that own them.
 
@@ -36,7 +36,8 @@ Extract the verified ZIP into an empty installation directory using the native a
 3. Identify the **Portability** run for this tag. The branch summary identifies runs that defer to a matching tag. Check the tag's completed platform matrix and its `Release archive verified` job. From a trusted checkout, use `python .github/scripts/publish-release.py vX.Y.Z RUN_ID` with an authenticated maintainer GitHub CLI. It can wait for the run, retrieves the tested archive by its workflow receipt, checks the tag and repository immutability, fills a draft, compares GitHub's asset digests, publishes it and verifies each asset. The workflow token only needs read access to repository contents. An interrupted attempt can be resumed with the same tag and run. Existing conflicting assets stop publication.
 
    Publication checks actual Node, MCP and PowerShell job steps on Windows,
-   macOS ARM64, and Linux at the minimum and LTS Node versions. The latest
+   macOS ARM64 and Linux at the minimum Node version, plus Linux on Node LTS.
+   The latest
    result counts for each required job. A partial rerun can reuse successful
    results from attempts that used the same prepared archive.
 4. Confirm the latest release, download its named ZIP from GitHub and qualify the local installation from those verified bytes. Record the active CLI and the identity of a newly connected MCP. An already running client may still hold the previous version. Use a new patch release for corrections to a published payload.

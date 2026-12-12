@@ -155,13 +155,13 @@ test('Responses pilot rejects fields outside its catalog before any transport st
 });
 
 test('Batch wait compares exact IDs on request, preserves bytes and distinguishes GET from local preflight', async () => {
-    const input = ['a', 'b'].map(custom_id => JSON.stringify({ custom_id, method: 'POST', url: '/v1/responses', body: {} })).join('\n');
+    const input = ['a', 'b'].map(custom_id => JSON.stringify({ custom_id, method: 'POST', url: '/v1/responses', body: { model: 'fixture', input: custom_id } })).join('\n');
     const batch = { object: 'batch', id: 'batch_test', status: 'completed', endpoint: '/v1/responses',
         input_file_id: 'file-source', output_file_id: 'file-output', request_counts: { total: 2, completed: 2, failed: 0 } };
     for (const [second, exit, state] of [['b', 0, 'input-ids-verified'], ['c', 1, 'input-id-mismatch']]) {
         await scratch(async outputDirectory => {
             const output = ['a', second].map(custom_id => JSON.stringify({ custom_id,
-                response: { status_code: 200, body: { object: 'response', status: 'completed', output: [
+                response: { status_code: 200, body: { object: 'response', id: 'resp_' + custom_id, model: 'fixture', status: 'completed', output: [
                     { id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
                 ] } }, error: null })).join('\n');
             const calls = [];
@@ -290,7 +290,7 @@ test('WAV validates declared lengths and linear frame metadata before publicatio
             ['float', float, 0], ['compressed', compressed, 0], ['extensible-pcm', extended, 0],
             ['invalid-precision', badExtension, 1]]) {
             const outputFile = path.join(directory, variant + '.wav');
-            const result = await invoke({ action: 'audio.speech.create', outputFile, request: { response_format: 'wav' } },
+            const result = await invoke({ action: 'audio.speech.create', outputFile, request: { model: 'fixture', input: 'Check', voice: 'alloy', response_format: 'wav' } },
                 async () => new Response(body, { headers: { 'content-type': 'audio/wav' } }));
             assert.equal(result.exit, exit, variant);
             if (exit) await assert.rejects(readFile(outputFile), { code: 'ENOENT' });

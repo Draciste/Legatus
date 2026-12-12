@@ -34,13 +34,20 @@ async function directory(dir) {
 }
 async function tracked(dir, version, receipt) {
   await directory(dir);
-  const bytes = await readFile(path.join(dir, 'RELEASE-BUILD.json'));
+  const manifest = path.join(dir, 'RELEASE-BUILD.json');
+  const stat = await lstat(manifest);
+  if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw Error('Invalid release inventory file');
+  const bytes = await readFile(manifest);
   if (!receipt || receipt.version !== version || digest(bytes) !== receipt.manifestSha256)
     throw Error('Stored release inventory changed: ' + version);
   const record = JSON.parse(bytes);
   if (record.repository !== product.repo || record.version !== version || record.commit !== receipt.commit)
     throw Error('Unexpected installed release identity');
+  if (!record.files || typeof record.files !== 'object' || Array.isArray(record.files) || !Object.keys(record.files).length)
+    throw Error('Missing release file inventory');
   for (const [name, sha] of Object.entries(record.files)) {
+    if (!/^[a-f0-9]{64}$/.test(sha) || name.split('/').some(part => !part || part === '.' || part === '..' ||
+        /[\\:\0]/.test(part) || part.toLowerCase() === '.git')) throw Error('Invalid release inventory entry');
     const file = path.join(dir, ...name.split('/'));
     const st = await lstat(file);
     if (
@@ -116,6 +123,44 @@ async function selected(home) {
     return { known: false, diagnostic: diagnostic(e) };
   }
 }
+// The CLI checks the selected installation before exercising its entry
+// points. Activation has its own inventory checks and rollback protocol.
+export async function verifyManaged(home, expected) {
+  const before = await marker(home);
+  if (!before.active) return { ok: false, state: 'no-active-release', selected: null, expected: expected ?? null };
+  let files;
+  try {
+    const record = await installed(home, before.active);
+    files = { state: 'match', checked: Object.keys(record.files).length, basis: 'managed-receipt' };
+  } catch (error) {
+    return { ok: false, selected: before.active, state: 'inventory-unverified',
+      files: { state: 'unverified', reason: error.message }, entries: 'not-started' };
+  }
+  if (!sameSelection(before, await marker(home))) return { ok: false, state: 'selection-changed', files };
+  const health = await verifySelection(home, expected);
+  if (health.ok && !sameSelection(before, await marker(home))) return { ...health, ok: false, state: 'selection-changed', files };
+  return { ...health, files };
+}
+
+export async function verifyArchive(root, version) {
+  const file = path.join(root, 'RELEASE-BUILD.json');
+  try {
+    const st = await lstat(file);
+    if (!st.isFile() || st.size > 4 * 1024 * 1024) throw Error('Invalid release inventory file');
+  } catch (e) {
+    if (e.code === 'ENOENT') return { state: 'not-present', basis: 'source-copy' };
+    return { state: 'unverified', reason: e.message };
+  }
+  try {
+    const bytes = await readFile(file);
+    const rec = JSON.parse(bytes);
+    if (rec.schema !== 1 || rec.tag !== 'v' + version || !/^[a-f0-9]{40}$/.test(rec.commit))
+      throw Error('Invalid release identity');
+    await tracked(root, version, { version, commit: rec.commit, manifestSha256: digest(bytes) });
+    return { state: 'match', checked: Object.keys(rec.files).length, basis: 'local-manifest-only' };
+  } catch (e) { return { state: 'unverified', reason: e.message }; }
+}
+
 export async function verifySelection(home, expected, probe = probeEntries) {
   const before = await at('read-selection', () => marker(home));
   if (!before.active)

@@ -177,6 +177,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
         }
     }
 
+    const observedIds = new Set();
     async function runArm(name) {
         const arm = data.arms[name];
         const websocket = name === 'websocket';
@@ -265,13 +266,22 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         const id = response?.id;
                         if (response?.object !== 'response' || !/^resp_[A-Za-z0-9_-]{1,235}$/.test(id ?? '') ||
                             (row.responseId && row.responseId !== id) ||
-                            (websocket && previousId === id)) throw pilotError('response_identity_mismatch');
+                            (!row.responseId && observedIds.has(id))) throw pilotError('response_identity_mismatch');
                         const firstId = !row.responseId;
                         row.responseId = id;
+                        observedIds.add(id);
+                        // Only the WebSocket arm asks for continuation by ID. An absent
+                        // echo is permissible. An explicit, different parent is not.
+                        if (response.previous_response_id != null &&
+                            (!websocket || !previousId || response.previous_response_id !== previousId))
+                            throw pilotError('response_parent_mismatch');
                         if (terminal) {
                             if (response.status !== terminal) throw pilotError('response_status_mismatch');
                             row.elapsedMs = Math.round(performance.now() - startedAt);
                             row.resourceStatus = terminal;
+                            row.reportedModel = safeToken(response.model);
+                            row.modelState = !row.reportedModel ? 'not-reported' :
+                                row.reportedModel === model ? 'exact' : 'different-identifier';
                             const issue = responseUsageIssue(response.usage);
                             row.usage = tokenUsage(issue ? undefined : response.usage);
                             if (issue) row.usageVerification = { state: 'unverified', reason: issue };
@@ -345,7 +355,11 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
     for (const arm of arms) arm.totals = totals(arm, turns);
     data.transportCompleted = arms.every(arm => arm.status === 'completed');
     data.expectedOutputsMatched = data.transportCompleted ? arms.every(arm => arm.turns.every(row => row.expectedOutput)) : null;
-    data.comparisonAvailable = data.expectedOutputsMatched === true;
+    const rows = arms.flatMap(arm => arm.turns);
+    data.transportComparable = data.expectedOutputsMatched === true;
+    data.modelState = rows.some(row => row.modelState === 'different-identifier') ? 'different-identifier' :
+        !data.transportCompleted || rows.some(row => row.modelState !== 'exact') ? 'unconfirmed' : 'exact';
+    data.comparisonAvailable = data.transportComparable && data.modelState === 'exact';
     data.usageState = arms.some(arm => arm.turns.some(row => row.usageVerification?.state === 'unverified')) ? 'unverified'
         : arms.every(arm => arm.totals.usage.total !== null) ? 'verified' : 'incomplete';
     if (!data.transportCompleted || data.checkpointWriteFailed) data.status = 'partial';

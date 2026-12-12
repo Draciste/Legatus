@@ -18,7 +18,11 @@ export function describeFileInputs(input) {
             if (part?.type !== 'input_file') continue;
             let filename = typeof part.filename === 'string' ? part.filename : '';
             if (!filename && typeof part.file_url === 'string') {
-                try { filename = new URL(part.file_url).pathname; } catch {}
+                try {
+                    const url = new URL(part.file_url);
+                    const last = decodeURIComponent(url.pathname.split('/').at(-1));
+                    if (['http:', 'https:'].includes(url.protocol) && !/[/\\\x00-\x1f]/.test(last)) filename = last;
+                } catch { /* malformed URL or escape: no format evidence */ }
             }
             const suffix = /\.([a-z0-9]{1,12})$/i.exec(filename)?.[1].toLowerCase();
             const mode = Object.hasOwn(extensions, suffix) ? extensions[suffix] : 'unknown';

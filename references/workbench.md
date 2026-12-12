@@ -17,6 +17,11 @@ $delegate = Join-Path $scripts 'openai-delegate.ps1'
 
 ## Discover and resume
 
+Try `job status` or `obnov výsledek` for local recovery, `text to speech` for
+speech synthesis and `image generation` for images. Discovery suggests actions
+without running them. Check the action, object and side effects before use.
+If no suggestion fits, try an exact name, the full catalog or `openai explore`.
+
 The search returns up to five matches by default, including the launcher,
 credential route, network use, possible remote state changes and job
 creation. `startsJob` identifies job, session, or turn starts.
@@ -91,6 +96,15 @@ counts and status codes. The count check tolerates receipts that include
 expired rows in `failed` and receipts that count them separately, provided
 the joined rows otherwise reconcile. [Batch expiration](https://developers.openai.com/api/docs/guides/batch#batch-expiration)
 
+For Responses results, inspect `artifactVerification.binding.parameters` for
+requested versus reported model and effort. Samples are bounded. Read the
+counts as well. Two keys pointing at one response ID leave both associations
+in doubt. Check `binding.usage` for inconsistent or missing counts even
+with a complete key set. A different model identifier can also reflect an
+alias resolving to a specific snapshot. Review it before drawing conclusions.
+`invalidRetryIds` marks rows missing the minimum endpoint fields. Resolve these
+before writing a retry file. This check covers a subset of the API schema.
+
 ## Structured audit findings and benchmark
 
 ```powershell
@@ -117,7 +131,7 @@ reports counts by profile and case as `repetitionsByCase`. Its `accepted`
 count requires a matching ID, an evidence reference and an observed or inferred
 status. Assess whether each reference supports the finding separately. It also
 measures misses, false positives, runtime, measured usage when supplied,
-and billed USD per accepted finding when a comparable actual cost is known.
+and billed USD per mechanically matched candidate when a comparable actual cost is known. The historical field name is retained for compatibility. To claim cost per substantiated finding, review that the evidence supports this claim on this revision and use the number that pass that review as the denominator.
 `profile` can encode the model, effort and mode. Billing and elapsed time
 are supplied by the caller. The benchmark reads local results and sends no jobs.
 
@@ -129,6 +143,15 @@ These cases check this workflow. Use more representative cases before making
 general model or pricing decisions.
 
 ## Advisory forecast and observed usage
+
+Use a JSON boolean for `forecast.multiStep` and `forecast.minuteWindowsCoverPeak`.
+The planner recognizes `standard`, `default`, `fast`, `priority`, `flex`, `ultrafast`
+and `batch`. Confirm actual endpoint support separately. A bad flag or unknown
+mode produces `invalid-forecast` or `unknown-mode` under `planValidation` and
+leaves `fitsEstimate` unknown. Add only **additional** same-minute input
+outside the estimated peak as `forecast.sameMinuteAdditionalInputTokens`.
+Keep `forecast.tpmHeadroomTokens` for independent uncertainty. Context allowance
+does not by itself reserve rate capacity.
 
 ```powershell
 & $node $workbench estimate $estimateJsonPath
@@ -185,9 +208,11 @@ Supply `capacity.model` matching `model` when no shared group is selected.
 Include a `source`, the actual observation time `checkedAt`, and a
 `validUntil` based on the corresponding reset or validity window. Use
 timestamps with a time zone. Optional `sourceAction` and `sourceMethod`
-identify the request that produced the evidence. For a GET or a known read action,
-set `scopeConfirmed:true` only after confirming that the read's quota covers
-the next model request. Missing, stale, future-dated, or differently scoped evidence leaves
+identify the request that produced the evidence. Manual observations can omit
+both. For a direct non-Batch `responses.create` or `Responses` observation use
+POST. Other requests, including reads, cancellations and file operations, need
+`capacity.scopeConfirmed: true` and independent evidence of the same quota.
+Unknown actions, unsupported methods and Admin metrics cannot establish it. Missing, stale, future-dated, or differently scoped evidence leaves
 `fitsEstimate` unknown. This comparison is advisory and uses the supplied
 counters, including other active work. Queued input capacity is independent of
 TPM and RPM. Account for the documented shared queue where it applies to Batch
@@ -205,9 +230,40 @@ foreground, Background and Batch execution independent of this calculator.
 [Rate limits](https://developers.openai.com/api/docs/guides/rate-limits) ·
 [Background](https://developers.openai.com/api/docs/guides/background)
 
+### Context headroom
+
+Pass optional `context: {windowTokens, usesTools, additionalInputTokens,
+outputAllowanceTokens, headroomTokens, partitioning}` with a forecast. Use the current model
+and route's documented or independently verified context window. Set
+`forecast.inputTokens` to the opening request count including tools and any
+already retained history. Count only expected future input, such as added tool
+results and working turns, in `additionalInputTokens`.
+`outputAllowanceTokens` can reserve more than the forecasted output. Include
+reasoning in the planned output once. For an unrestricted deep audit, the
+model's documented output ceiling is a useful allowance when completion length
+is unknown.
+
+The estimator reserves an additional 8% of the window for a single call, or
+15% with `usesTools:true` or `forecast.multiStep:true`. Supply `headroomTokens`
+when actual request structure or observations warrant a different margin. The
+result gives the initial input target and remaining context. Set `partitioning`
+to `independent-parts` when pieces can be assessed separately, or to
+`single-context` when the decision requires the material together. The
+default `undecided` leaves that assessment open. If the estimate exceeds the
+window, the respective state is `split-or-replan`, `replan-single-context` or
+`replan-required`. A fit is an estimate, since later input may differ.
+The context allowance is separate from cost, TPM and queued-input counters.
+It never changes the request, enables truncation or sets a generation cap.
+When a terminal receipt reports `context_length_exceeded`, collect its available
+output and replan the remaining work. Recount each submission and verify the
+synthesis if splitting is appropriate. [Decide whether the work can be split](delegation.md#decide-whether-the-work-can-be-split) ·
+[OpenAI context windows](https://developers.openai.com/api/docs/guides/conversation-state#managing-the-context-window)
+
 <a id="optional-read-only-mcp"></a>
 
 ## Read-only MCP
+
+MCP workbench operations read local inputs. A server using the default update policy can independently check for updates. For offline diagnostics set `LEGATUS_UPDATE_MODE=manual` before starting the process. A quiet console alone does not establish offline operation.
 
 The stdio MCP server ships with Legatus. Register it as `legatus-mcp` during standard Codex setup
 using the Node executable and an absolute path to `openai-workbench-mcp.mjs` in
@@ -254,7 +310,7 @@ using the versioned PowerShell runtime, run
 skill directory. The MCP handshake reports the Legatus release in
 `serverInfo.version`, matching the GitHub tag without the `v` prefix.
 `find_action` reports the same version and a separate `catalogueRevision`
-fingerprint for the SDK action catalogue. These checks stay offline.
+fingerprint for the SDK action catalogue. The catalogue comparison is local. For offline qualification, disable passive update checks for the CLI and the server processes as described above.
 An older server may omit the discovery fields. Save checkpoints and results you want
 the MCP tools to read in the corresponding directory.
 
@@ -284,7 +340,10 @@ UTF-8 character boundary and reports `hasMore`. When a file changes, start again
 Use `list_results` to look up basenames, modification times and byte counts first.
 Supply `name` for metadata on a specific basename. Optional `contains` filters
 by a case-sensitive substring. `modifiedAfter` accepts a date-time with a zone
-and up to nanosecond precision. For a complete scan, keep the same filters and
+and up to nanosecond precision. Reuse the full returned `modifiedAt`.
+The comparison is strict. Optionally pair it with `modifiedAfterName` to
+include later filenames at the same instant. This tie-breaker does not turn a
+filename scan into a chronological feed. Keep the same filters and
 pass `nextAfter` as `after` to continue in filename order. For a large scan, pass
 the returned `nextCursor` as `cursor` without repeating the original filters.
 Continue even if that segment has no matches. Each segment is sorted separately.
@@ -339,7 +398,10 @@ result stops that run. Examine the checkpoint before considering a fresh
 trial. Reversing order with `order = 'websocket-first'` helps check warmup.
 
 Both catalog and discovery mark the pilot as starting metered remote work.
-Its trials are synchronous and use unstored Responses. Compare application JSON
+Its trials are synchronous and use unstored Responses. Check `transportComparable`
+separately from `comparisonAvailable`. Inspect `reportedModel` and `modelState`
+on each turn before treating the paths as equivalent. Reused response IDs and
+a contradictory parent ID stop the pilot. Compare application JSON
 bytes, local latency including connection setup, matched outputs and
 API-reported token counts. A turn with contradictory counts reports
 `usageVerification` and contributes no token measurements.

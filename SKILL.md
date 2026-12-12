@@ -5,7 +5,7 @@ description: Use an OpenAI project key for Responses, Decisions, files, managed 
 
 # LEGATVS NATVS
 
-For update notices and the connected MCP process's version, use the read-only `update_status` tool. After a managed switch, `node launch.mjs update verify --expect X.Y.Z` tests fresh CLI and MCP clients. See [maintenance and recovery](references/updates.md) for partial installs, dependencies and update policies.
+For update notices and the connected MCP process's version, use the read-only `update_status` tool. For a silent updater, compare `lastSuccess` and `passiveCheckBlock` using `node scripts/openai-agents.mjs update status` in a checkout or `node launch.mjs update status` in a managed home. A cached `current` alone says nothing about refresh eligibility. After a managed switch, `node launch.mjs update verify --expect X.Y.Z` tests fresh CLI and MCP clients. See [maintenance and recovery](references/updates.md) for partial installs, dependencies and update policies.
 
 > He who delegates and returns to the AI bearing the results.
 
@@ -50,7 +50,7 @@ routing rules.
 Unless the user directs otherwise, prefer a suitable API route that can
 apply available free or promotional credits. If credits are unavailable
 or no eligible route can meet the task, choose the best suitable authorized
-route under the usual cost, quality and timing criteria.
+route under the usual cost, quality and timing criteria. An uncertain forecast calls for better evidence or replanning. Only a real provider limit or a user-selected cap establishes a hard ceiling.
 
 For incidental live API checks the AI initiates to validate its own tooling
 or workflow, prefer an eligible daily complimentary-token model only if it
@@ -90,14 +90,27 @@ preparation alone likely costs more than completing it locally. Account for the
 model each route needs, pricing and eligible credits. The API can still be a
 better choice for expensive reasoning such as Astra or a material quality gain.
 
-Split substantial work into coherent chunks that can be reviewed, merged or
-resumed independently. Keep related evidence together. Avoid tiny requests that
-repeat context and increase request overhead. Plan for the peak minute of
+Decide whether each part can be assessed independently and combined without
+losing evidence, dependencies or global constraints. Split when that holds.
+Keep coupled decisions and their evidence in one context. Avoid tiny requests
+that repeat context and increase request overhead. Plan for the peak minute of
 all model rounds, including repeated context, tool output, reasoning and
 other work sharing the same TPM/RPM pool. If peak load or current headroom
 is uncertain, normally finish one heavy part before submitting another.
 Use the optional [delegation queue](references/delegation.md) for local
 coordination and recovery. Parallel work is useful with sufficient capacity.
+When a launch matters, consider checking the same job once the provider has
+had time to start it. Verify the reported execution parameters. Time later
+checks around the expected result or a point where an intervention could help.
+See [check startup and choose follow-up](references/delegation.md#check-startup-and-choose-follow-up).
+For a batch split across submissions, track startup and outcome for each
+submitted part. Use the provider's [available batch evidence](references/api-workflows.md#check-batch-startup).
+Check context fit separately from TPM and the counted opening prompt. Leave room
+for reasoning, output, tool results and later rounds. A near-full request can be
+accepted and fail later. If one context is essential and the estimate is too
+large, preserve the material and replan the route or agree a viable scope.
+For independent parts preserve the requested depth and verify their synthesis.
+[Partitioning and context planning](references/delegation.md#decide-whether-the-work-can-be-split).
 Treat cost and token forecasts as advisory. Allow enough headroom to finish.
 Never turn an estimate into an automatic spend, output, reasoning or time cap.
 If an actual user or provider limit threatens completion, surface it before
@@ -160,8 +173,8 @@ Use the [PowerShell helper](scripts/openai-api.ps1) with PowerShell 7.4+
 on Linux/macOS or 7.2+ on Windows. In the examples, set `$helper` to its absolute path. Use `&` to
 invoke it, and start a fresh `pwsh` after upgrading the helper if your current
 process has loaded a previous version of its compiled types.
-The standalone local shell verified for this installation is
-`%LOCALAPPDATA%\Programs\OpenAI-Local-API\PowerShell\7.7.0\pwsh.exe`.
+Check `(Get-Command pwsh -CommandType Application).Source` for the next launch.
+Inside the active shell check `$PSHOME` and `$PSVersionTable.PSVersion`.
 
 Use an authorized project key. For optional guided creation and local setup
 with OpenAI Developers, see [key setup](references/platform-billing.md#optional-key-setup).
@@ -188,9 +201,11 @@ input counts. The native fallback requires explicit retry consent and verified
 `--request-file -` support. The helper makes a single application-level HTTP
 send per invocation and leaves
 retries and transport changes to the caller. Batch Submit selects a file for upload.
-CLI 1.56.1 keeps automatic updates opt-in. The helper explicitly disables CLI
-updates and notices during its calls so its selected version stays predictable.
-[OpenAI CLI 1.56.1 input contract](https://github.com/openai/openai-cli/blob/v1.56.1/docs/shell-file-input.md)
+The helper disables CLI updates and notices during calls. Check the installed
+binary for `--request-file` with `openai help --all responses create` and
+`openai help --all responses input-tokens count`. Short help can omit it.
+The [CLI 1.56.1 input contract](https://github.com/openai/openai-cli/blob/v1.56.1/docs/shell-file-input.md)
+is a historical example. Reconcile uncertain writes before any authorized retry.
 
 Set `$model`, `$inputText`, and `$effort` for the request. Use `$null` for
 `$effort` to omit it.
@@ -241,6 +256,14 @@ with authentication for the same project. [Responses API](https://developers.ope
 
 ## Results and recovery
 
+Use the [decision table](references/api-workflows.md#decide-what-to-use).
+For instance, `nextStep: inspect-output` calls for checking the actual content,
+including refusals and tool requests. It does not authorize another submission.
+The action catalog describes local checks. Treat `schemaCoverage: partial`
+as a reminder to check endpoint-specific fields before sending.
+
+For a recoverable remote job, keep the provider ID, scope, requested settings and retention mode. An accepted request, observed startup, fresh progress and a recovered usable result answer different questions. On reconnect, follow pagination and distinguish temporary provider visibility from durable local output; check the current job before replay. A capacity estimate remains advisory unless a real service limit or explicit budget applies.
+
 | Operation | Default result | Options |
 | --- | --- | --- |
 | Models, Responses, RetrieveResponse, InputTokens | JSON text | `-IncludeReceipt` returns a PowerShell object with the text in `body` and metadata in `receipt`. |
@@ -265,7 +288,7 @@ When `outcomeUnconfirmed` is true, reconcile with the same API project before
 repeating paid or state-changing work. `responseId`, `responseStatus`, and
 Batch `recovery` on an exception provide lookup hints. `recoveryEvidence`
 identifies their sources and `recoveryConflictFields` flags disagreement. For
-Responses try retrieving the observed ID when stored. For Batch retrieve the
+Responses retrieve the observed ID if stored or still available for background polling. Distinguish a reachable job from a job that shows progress. For Batch retrieve the
 observed batch ID and compare its input file ID, or page through Batch List to
 find a batch with the observed input file ID. If only the upload may have
 succeeded, check the project's file records. Inspect returned status and files
@@ -355,7 +378,9 @@ and credit application.
 For optional local counts, use a Python venv with `tiktoken` and a prepared
 encoding cache. The example uses the Windows-installed venv under
 `%LOCALAPPDATA%\Programs\OpenAI-Tiktoken`. On Linux/macOS, point it to the
-chosen venv's `bin/python` and the actual encoding cache.
+chosen venv's `bin/python` and the actual encoding cache. Set
+`LEGATUS_UPDATE_PYTHON` to that interpreter's absolute path so dependency
+checks examine the environment used for counting.
 Set `$encoding` to the matching cached encoding (`o200k_base`, `cl100k_base`,
 or `o200k_harmony`) and `$textPath` to an absolute path to a UTF-8 file. This
 offline recipe isolates Python imports, bounds the whole-file input and counts

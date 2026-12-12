@@ -33,16 +33,21 @@ async function directoryIdentity(root) {
     return [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':');
 }
 
-async function resultMetadata(root, name, time) {
+async function resultMetadata(root, name, time, tieName) {
     const info = await lstat(path.join(root, name), { bigint: true });
-    if (info.isFile() && (time === null || info.mtimeNs > time)) {
-        return { name, modifiedAt: info.mtime.toISOString(), bytes: Number(info.size) };
+    if (info.isFile() && (time === null || info.mtimeNs > time ||
+        tieName !== undefined && info.mtimeNs === time && name > tieName)) {
+        const ns = (info.mtimeNs % 1000000000n + 1000000000n) % 1000000000n;
+        const second = new Date(Number((info.mtimeNs - ns) / 1000000n)).toISOString();
+        const modifiedAt = second.slice(0, -4) + String(ns).padStart(9, '0') + 'Z';
+        return { name, modifiedAt, bytes: Number(info.size) };
     }
 }
 
-async function listResults(root, cursors, { name, contains, modifiedAfter, after, cursor, limit = 10, ...unknown }) {
+async function listResults(root, cursors, { name, contains, modifiedAfter, modifiedAfterName, after, cursor, limit = 10, ...unknown }) {
     const time = modifiedAfter === undefined ? null : exactZonedTime(modifiedAfter);
     if (Object.keys(unknown).length || !Number.isInteger(limit) || limit < 1 || limit > 30 ||
+        modifiedAfterName !== undefined && (time === null || !validResultName(modifiedAfterName)) ||
         after !== undefined && !validResultName(after) || modifiedAfter !== undefined && time === null ||
         contains !== undefined && (typeof contains !== 'string' || !contains.trim() || contains.length > 128) ||
         name !== undefined && (!validResultName(name) || contains !== undefined || after !== undefined || cursor !== undefined) ||
@@ -54,7 +59,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, after
     const base = { scope: 'configured_result_directory', trust: 'untrusted_local_filenames' };
     if (name !== undefined) {
         let item;
-        try { item = await resultMetadata(root, name, time); }
+        try { item = await resultMetadata(root, name, time, modifiedAfterName); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (await directoryIdentity(root) !== identity) {
             throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
@@ -67,7 +72,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, after
         cursors.delete(cursor);
         clearTimeout(scan.timer);
     } else {
-        scan = { identity, contains, after, time, directory: await opendir(root), items: [], unreadable: 0, done: false };
+        scan = { identity, contains, after, time, modifiedAfterName, directory: await opendir(root), items: [], unreadable: 0, done: false };
     }
     let retained = false;
     try {
@@ -82,7 +87,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, after
                 if (!entry.isFile() || !validResultName(entry.name) || scan.after !== undefined && entry.name <= scan.after ||
                     scan.contains !== undefined && !entry.name.includes(scan.contains)) continue;
                 try {
-                    const metadata = await resultMetadata(root, entry.name, scan.time);
+                    const metadata = await resultMetadata(root, entry.name, scan.time, scan.modifiedAfterName);
                     if (metadata) scan.items.push(metadata);
                 } catch { scan.unreadable++; }
             }
@@ -229,6 +234,8 @@ async function serve(checkpoints, results, powerShell) {
             cursor: { type: 'string', pattern: '^[0-9a-f-]{36}$' },
             contains: { type: 'string', minLength: 1, maxLength: 128 },
             modifiedAfter: { type: 'string' },
+            modifiedAfterName: { type: 'string', pattern: resultNamePattern.source,
+                description: 'Optional name tie-breaker at exactly modifiedAfter. Complete the scan using its cursor.' },
             after: { type: 'string', pattern: resultNamePattern.source },
             limit: { type: 'integer', minimum: 1, maximum: 30 },
         } },

@@ -14,13 +14,14 @@ import {
   request,
   settings,
   source,
+  updateLockOwner,
   validVersion
 } from './core.mjs';
 import { product } from './product.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFile, realpath } from 'node:fs/promises';
 import { at, diagnostic, fault } from './diagnostics.mjs';
-import { dependencies } from './inventory.mjs';
+import { dependencies, hostFreshness, inventoryNames, inventorySource } from './inventory.mjs';
 const productTTL = day,
   dependencyTTL = 7 * day;
 const cacheFile = (c) => path.join(c.stateDir, 'cache.json');
@@ -180,7 +181,7 @@ export async function refresh(
   await atomic(cacheFile(ctx), cache);
   return cache;
 }
-export async function status(ctx, cache, loadedVersion = ctx.local) {
+export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter = false) {
   const { config: cfg, settingsDiagnostic } = await policy(ctx);
   cache ??= await cacheOf(ctx);
   const release = cache.release?.value,
@@ -200,10 +201,15 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
         ? 'matching-receipt'
         : 'identity-conflict';
   }
-  const held = await json(path.join(ctx.stateDir, 'update.lock'), null).catch(() => ({
-    owner: 'unknown',
-    detail: 'Lock metadata is incomplete or unreadable.'
-  }));
+  const missing = Symbol('missing lock');
+  const held = await json(path.join(ctx.stateDir, 'update.lock'), missing).catch(() => null);
+  // A file containing null, false or invalid JSON still blocks exclusive open.
+  // A matching PID alone does not mean this call holds the writer lock.
+  const maintenanceLock = held === missing || (insideWriter && held?.pid === process.pid)
+    ? null : isRecord(held) ? held : { owner: 'unknown', detail: 'Unreadable lock metadata.' };
+  const enabled = !pendingSelection && cfg.mode !== 'manual' && !passiveDisabled();
+  const now = Date.now();
+  const last = cache.release?.at;
   return {
     product: product.name,
     installed: ctx.local,
@@ -218,7 +224,9 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
     configuredMode: settingsDiagnostic ? null : cfg.mode,
     settingsDiagnostic: settingsDiagnostic ?? null,
     effectiveMode: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'manual' : cfg.mode,
-    passiveChecksEnabled: !pendingSelection && cfg.mode !== 'manual' && !passiveDisabled(),
+    passiveChecksEnabled: enabled,
+    passiveRefreshEligible: enabled && !maintenanceLock && needsRefresh(cache, now),
+    releaseAgeMs: Number.isSafeInteger(last) && last > 0 && last <= now ? now - last : null,
     passiveCheckReason: pendingSelection ? 'no-active-release'
       : settingsDiagnostic ? 'invalid-settings' : process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
       : cfg.mode === 'manual' ? 'configured-manual' : process.env.CI ? 'ci' : process.env.NODE_TEST_CONTEXT ? 'node-test' : 'enabled',
@@ -227,7 +235,8 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
     previous: current?.previous ?? null,
     rollbackHold: !!current?.rollbackHold,
     identity,
-    maintenanceLock: held?.pid === process.pid ? null : held,
+    maintenanceLock,
+    ...(maintenanceLock ? { maintenanceOwner: updateLockOwner(maintenanceLock), passiveCheckBlock: 'maintenance-lock' } : {}),
     lastInstallation: current
       ? await json(path.join(ctx.stateDir, 'last-installation.json'), null).catch((e) => ({
           state: 'unreadable',
@@ -250,7 +259,10 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
     lastSuccess: cache.release?.at ?? null,
     releaseError: cache.release?.error ?? null,
     retryAt: cache.release?.retryAt ?? null,
-    dependencies: cache.dependencies?.value?.map(row => ({ ...row,
+    inventoryNames,
+    dependencies: cache.dependencies?.value?.map(({host, ...row}) => ({ ...row,
+      ...(cfg.inventory && !cache.dependencies.error && host?.sourceId === inventorySource(cfg.inventory) ?
+        {host: {...host, freshness: hostFreshness(host.observedAt)}} : {}),
       localObservation: 'recorded', localObservedAt: row.localObservedAt ?? cache.dependencies.at ?? null })) ?? null,
     dependenciesCheckedAt: cache.dependencies?.checked ?? null,
     dependenciesError: cache.dependencies?.error ?? null,
@@ -270,11 +282,14 @@ export async function status(ctx, cache, loadedVersion = ctx.local) {
 export function announcement(s) {
   const changed = (s.dependencies ?? [])
     .flatMap(row => (newerCached(row.latest, row.installed) || mediaUpdate(row)) ? [row.name + ' ' + row.latest]
-      : newerCached(row.host?.latest, row.host?.installed) ? [row.name + ' ' + row.host.latest] : [])
+      : row.host?.present === true && !s.dependenciesError && hostFreshness(row.host.observedAt) === 'fresh' &&
+        newerCached(row.host.latest, row.host.installed) ? [row.name + ' ' + row.host.latest] : [])
     .sort();
   const notes = [];
   if (s.cacheDiagnostic) notes.push(s.cacheDiagnostic);
   if (s.settingsDiagnostic) notes.push(s.settingsDiagnostic);
+  if (s.maintenanceOwner?.state === 'pid-absent')
+    notes.push('Update refresh is blocked by a maintenance lock whose local PID is absent. Inspect update status and interrupted maintenance before recovering the lock.');
   if (s.lastInstallation?.state === 'switch-pending' || s.lastInstallation?.state === 'preparing') {
     if (!s.maintenanceLock)
       notes.push('Installation has no final receipt. Use update verify for fresh evidence.');
@@ -347,13 +362,13 @@ export async function execute(argv, root = source, managed = null) {
       default: 'notify',
       commands,
       notes:
-        'status is cached. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
+        'status is cached. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
     };
   if (cmd === 'install') return (await import('./managed.mjs')).bootstrap(opts.to, opts.version);
   if (cmd === 'verify' && (opts.to || managed)) {
     const home = opts.to ?? managed;
     if (!path.isAbsolute(home)) throw Error('Use an absolute managed installation directory');
-    return (await import('./managed.mjs')).verifySelection(
+    return (await import('./managed.mjs')).verifyManaged(
       await at('locate-managed-installation', () => realpath(home)),
       opts.expect
     );
@@ -367,10 +382,12 @@ export async function execute(argv, root = source, managed = null) {
   }
   const ctx = await context(root, managed);
   if (cmd === 'verify') {
-    if (ctx.managed) return (await import('./managed.mjs')).verifySelection(ctx.managed, opts.expect);
+    if (ctx.managed) return (await import('./managed.mjs')).verifyManaged(ctx.managed, opts.expect);
+    const files = await (await import('./managed.mjs')).verifyArchive(ctx.root, ctx.local);
+    if (files.state === 'unverified') return { ok: false, state: 'inventory-unverified', files, entries: 'not-started' };
     const health = await (await import('./process.mjs')).probeEntries(ctx.root, opts.expect ?? ctx.local);
     return {
-      ...health,
+      ...health, files,
       state: health.ok ? 'verified' : 'entry-verification-failed',
       root: ctx.root,
       scope: 'Fresh processes in this source copy. Use --to to verify a managed installation.'
@@ -395,6 +412,14 @@ export async function execute(argv, root = source, managed = null) {
       if (backup) await at('preserve-invalid-policy', () => copyFile(file, backup));
       const changed = Boolean(backup) || Object.keys(next).some((key) => next[key] !== cfg[key]);
       if (changed) await at('write-update-policy', () => atomic(file, next));
+      if (opts.inventory && next.inventory !== cfg.inventory) {
+        const cache = await cacheOf(ctx);
+        if (cache.dependencies?.value) {
+          for (const row of cache.dependencies.value) delete row.host;
+          delete cache.dependencies.at;
+          await at('invalidate-host-inventory', () => atomic(cacheFile(ctx), cache));
+        }
+      }
       if (opts.unpin && state?.rollbackHold) {
         try {
           await at('release-rollback-hold', () =>
@@ -428,7 +453,7 @@ export async function execute(argv, root = source, managed = null) {
       scope: cmd === 'apply' ? 'product' : (opts.only ?? 'all'),
       force: !!opts.fresh || cmd === 'apply'
     });
-    const s = await status(ctx, cache);
+    const s = await status(ctx, cache, ctx.local, true);
     if (cmd === 'check') return s;
     if (cmd === 'plan') {
       const { autoEligible } = await import('./managed.mjs');

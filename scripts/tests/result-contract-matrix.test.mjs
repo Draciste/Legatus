@@ -607,7 +607,7 @@ test('vector search and embeddings verify the content before releasing it to con
     const embed = (vectors, request) => run('embeddings.create', { object: 'list', model: 'text-embedding-3-small',
         usage: { prompt_tokens: 3, total_tokens: 3 },
         data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })) },
-        { request: { input: vectors.map(() => 'check'), ...request } });
+        { request: { model: 'text-embedding-3-small', input: vectors.map(() => 'check'), ...request } });
     const base64 = 'AACAPwAAAEA=';
     assert.equal((await embed([base64], { dimensions: 2, encoding_format: 'base64' })).exit, 0);
     assert.equal((await embed([base64], {})).exit, 0);

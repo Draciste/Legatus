@@ -247,13 +247,29 @@ export function hasInvalidCompactionInput(input) {
     return Array.isArray(input) && input.some(item => item?.type === 'compaction' && !validCompactionItem(item));
 }
 
+// ResponseOutputItem in the locked SDK. Recognising a structured item is
+// not verification that a tool ran successfully.
+const knownOutputs = new Set([
+    'multi_agent_call', // responses_multi_agent beta, in addition to the SDK union
+    'message', 'file_search_call', 'function_call', 'function_call_output',
+    'web_search_call', 'computer_call', 'computer_call_output', 'reasoning',
+    'program', 'program_output', 'tool_search_call', 'tool_search_output',
+    'additional_tools', 'compaction', 'image_generation_call', 'code_interpreter_call',
+    'local_shell_call', 'local_shell_call_output', 'shell_call', 'shell_call_output',
+    'apply_patch_call', 'apply_patch_call_output', 'mcp_call', 'mcp_list_tools',
+    'mcp_approval_request', 'mcp_approval_response', 'custom_tool_call', 'custom_tool_call_output'
+]);
+
 export function responseOutputIssue(response, { allowReplayMessages = false } = {}) {
     if (!response || (response.status !== 'completed' && response.output === undefined)) return;
+    if (response.status === 'completed' && response.error != null) return 'output-error-conflict';
+    if (response.status === 'completed' && response.incomplete_details != null) return 'output-incomplete-conflict';
     if (!Array.isArray(response.output)) return 'output-array';
     const callIds = new Set();
     const itemIds = new Set();
     for (const item of response.output) {
         if (!typed(item)) return 'output-item';
+        if (!allowReplayMessages && response.status === 'completed' && !knownOutputs.has(item.type)) return 'output-item-unassessed';
         if (item.type === 'compaction') {
             if (!validCompactionItem(item)) return 'output-compaction-content';
             if (!identified(item.id)) return 'output-compaction-id';
@@ -270,6 +286,7 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
             if (response.status === 'completed' && item.status !== undefined && item.status !== 'completed') return 'output-item-status';
         }
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
+            (!allowReplayMessages && response.status === 'completed' && !['output_text', 'refusal'].includes(part.type)) ||
             (part.type === 'output_text' && typeof part.text !== 'string') ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {

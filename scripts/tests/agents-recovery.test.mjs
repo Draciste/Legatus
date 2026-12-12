@@ -33,9 +33,9 @@ test('Batch retains verified outputs when staging cleanup fails and preserves in
     try {
         const batch = { object: 'batch', id: 'batch_fixture', status: 'completed', endpoint: '/v1/responses',
             input_file_id: 'file-input', output_file_id: 'file-output', request_counts: { total: 1, completed: 1, failed: 0 } };
-        const input = JSON.stringify({ custom_id: 'row', method: 'POST', url: '/v1/responses', body: {} });
+        const input = JSON.stringify({ custom_id: 'row', method: 'POST', url: '/v1/responses', body: { model: 'fixture', input: 'Check' } });
         const output = JSON.stringify({ custom_id: 'row', response: { status_code: 200, body: {
-            object: 'response', status: 'completed', output: [{ id: 'msg_fixture', type: 'message', role: 'assistant',
+            object: 'response', id: 'resp_row', model: 'fixture', status: 'completed', output: [{ id: 'msg_fixture', type: 'message', role: 'assistant',
                 content: [{ type: 'output_text', text: 'fixture' }] }],
         } }, error: null });
         for (const status of [200, 404, 429]) {
@@ -145,8 +145,8 @@ test('inference output matches the unambiguous input cardinality', async () => {
     const client = { embeddings:{create:()=>response({object:'list',model:'fixture',usage:{prompt_tokens:2,total_tokens:2},
         data:[{object:'embedding',index:0,embedding:[0.01]}]})},
         moderations:{create:()=>response(body)} };
-    assert.equal((await invoke(client,'embeddings.create',{request:{input:[2,5]}})).exit,0);
-    assert.equal((await invoke(client,'embeddings.create',{request:{input:[[2],[5]]}})).exit,1);
+    assert.equal((await invoke(client,'embeddings.create',{request:{model:'fixture',input:[2,5]}})).exit,0);
+    assert.equal((await invoke(client,'embeddings.create',{request:{model:'fixture',input:[[2],[5]]}})).exit,1);
     assert.equal((await invoke(client,'moderations.create',{request:{input:['first','second']}})).exit,1);
     assert.equal((await invoke(client,'moderations.create',{request:{input:[{type:'text',text:'first'},{type:'text',text:'second'}]}})).exit,0);
     for (const [changes, reason] of [

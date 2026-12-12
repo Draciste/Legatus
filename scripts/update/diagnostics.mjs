@@ -44,6 +44,7 @@ export function diagnostic(e) {
     ...(e.dest && { destination: e.dest }),
     ...(e.replacementAccess && { replacementAccess: e.replacementAccess }),
     ...(e.file && { lock: e.file }),
+    ...(e.ownerObservation && { ownerObservation: e.ownerObservation }),
     ...(e.exitCode != null && { exitCode: e.exitCode }),
     ...(hints[code] && { guidance: hints[code] }),
     ...(e.component && { component: e.component }),

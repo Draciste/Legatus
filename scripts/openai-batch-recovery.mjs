@@ -6,7 +6,9 @@ import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinP
 import { maxArtifactBytes } from './openai-local-limits.mjs';
 import { responseOutputIssue, responseOutputKinds } from './openai-stream-integrity.mjs';
 import { embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
-import { verifyImageStructure } from './openai-image-structure.mjs';
+import { verifyImageStructure, rasterFormat, imageSizeEvidence } from './openai-image-structure.mjs';
+
+import { responseUsageIssue } from './openai-response-usage.mjs';
 
 const maxRows = 50000;
 const maxLineBytes = 16 * 1024 * 1024;
@@ -163,12 +165,12 @@ function imageOutput(body, expected) {
     for (const image of body.data) {
         if (!image.b64_json) continue;
         const bytes = Buffer.from(image.b64_json, 'base64');
-        const format = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'png' :
-            bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' :
-                bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' :
-                    bytes.toString('ascii', 0, 3) === 'GIF' ? 'gif' : null;
+        const format = rasterFormat(bytes);
         if (!format || expected?.format && format !== expected.format) return 'invalidResponseOutputs';
-        try { verifyImageStructure(bytes, format); } catch { return 'invalidResponseOutputs'; }
+        try {
+            const dimensions = verifyImageStructure(bytes, format);
+            if (imageSizeEvidence(dimensions, expected?.size, body.size).state === 'mismatch') return 'invalidResponseOutputs';
+        } catch { return 'invalidResponseOutputs'; }
     }
     if (body.data.some(image => image.url)) return 'referenceResponseOutputs';
     return expected?.count === undefined ? 'unboundResponseOutputs' : 'verifiedResponseOutputs';
@@ -196,8 +198,77 @@ function batchOutput(endpoint, response, expected) {
     return 'verifiedResponseOutputs';
 }
 
-function addOutputEvidence(observed, issues, endpoint, row, expected) {
-    const state = batchOutput(endpoint, row.response, expected);
+// Track all bindings even after the bounded example list fills. Reclassify
+// the first occurrence as well as later ones without retaining response bodies.
+function bindings() {
+    return { keys: new Map(), conflicts: new Set(), verified: new Set(), warnings: [], parameters: {}, usage: {} };
+}
+
+function checkBinding(index, row, endpoint, expected) {
+    const body = row.response.body;
+    const id = row.custom_id;
+    for (const [kind, value] of [['line', row.id], ['request', row.response.request_id],
+        ['response', endpoint === '/v1/responses' ? body?.id : null]]) {
+        if (!nonblank(value)) continue;
+        const key = kind + ':' + value;
+        const first = index.keys.get(key);
+        if (!index.keys.has(key)) index.keys.set(key, id);
+        else if (kind === 'response') {
+            index.conflicts.add(first);
+            index.conflicts.add(id);
+        } else if (index.warnings.length < 12) index.warnings.push({ kind, first, customId: id });
+    }
+    if (endpoint !== '/v1/responses') return;
+    const usage = body?.usage == null ? 'not-reported' : responseUsageIssue(body.usage) ? 'invalid' : 'consistent';
+    index.usage[usage] = (index.usage[usage] ?? 0) + 1;
+    let review = !nonblank(body?.id) || !/^resp_[A-Za-z0-9_-]+$/.test(body.id) ? 'response-identity-unverified'
+        : usage === 'invalid' ? 'invalid-response-usage' : undefined;
+    if (!expected || !body) return review;
+    for (const [key, requested, reported] of [['model', expected.model, body.model],
+        ['effort', expected.effort, body.reasoning?.effort]]) {
+        const state = !nonblank(requested) ? 'not-requested' : !nonblank(reported) ? 'not-reported'
+            : reported === requested ? 'exact' : 'different-identifier';
+        const label = key + '-' + state;
+        index.parameters[label] = (index.parameters[label] ?? 0) + 1;
+        if (state === 'different-identifier' || state === 'not-reported' || key === 'model' && state === 'not-requested') review ??= label;
+    }
+    return review;
+}
+
+function finishBindings(index, checks, issues, rows) {
+    for (const customId of index.conflicts) {
+        if (index.verified.has(customId)) checks.verifiedResponseOutputs--;
+        if (rows?.get(customId) === 'returned') rows.set(customId, 'reviewOutput');
+        if (issues.length < 12) issues.push({ customId, issue: 'duplicate-response-id' });
+    }
+    return { conflictingResponseRows: index.conflicts.size, warnings: index.warnings, parameters: index.parameters, usage: index.usage };
+}
+
+// Minimum input check only. Never infer retry permission from a bad output.
+function retryShape(endpoint, body) {
+    const supplied = v => nonblank(v) || Array.isArray(v) && v.length > 0;
+    if (body.stream === true) return false;
+    if (endpoint === '/v1/responses') return (nonblank(body.model) || nonblank(body.prompt?.id)) &&
+        (supplied(body.input) || nonblank(body.prompt?.id) || nonblank(body.previous_response_id));
+    if (endpoint === '/v1/moderations') return supplied(body.input);
+    if (imageEndpoints.has(endpoint)) return nonblank(body.prompt) &&
+        (endpoint.endsWith('/generations') || supplied(body.images) || supplied(body.image));
+    if (!nonblank(body.model)) return false;
+    if (endpoint === '/v1/chat/completions') return Array.isArray(body.messages) && body.messages.length > 0;
+    if (endpoint === '/v1/completions') return supplied(body.prompt);
+    return endpoint === '/v1/embeddings' && supplied(body.input);
+}
+
+function addOutputEvidence(observed, issues, endpoint, row, expected, index) {
+    const mismatch = checkBinding(index, row, endpoint, expected);
+    let state = batchOutput(endpoint, row.response, expected);
+    if (mismatch && state === 'verifiedResponseOutputs') {
+        state = 'unverifiedResponseBindings';
+        if (issues.length < 12) issues.push({ customId: row.custom_id, issue: mismatch });
+        observed[state] = (observed[state] ?? 0) + 1;
+        return true;
+    }
+    if (state === 'verifiedResponseOutputs') index.verified.add(row.custom_id);
     observed[state] = (observed[state] ?? 0) + 1;
     if (state !== 'verifiedResponseOutputs' && state !== 'unassessedResponseOutputs' && state !== 'referenceResponseOutputs' &&
         (state !== 'unboundResponseOutputs' || expected !== undefined)) {
@@ -216,10 +287,11 @@ async function batchInputs(artifact, endpoint, signal) {
         let expected;
         if (endpoint === '/v1/embeddings') expected = embeddingProfileFor(body);
         else if (endpoint === '/v1/moderations') expected = moderationProfileFor(body);
-        else if (imageEndpoints.has(endpoint)) expected = { count,
+        else if (imageEndpoints.has(endpoint)) expected = { count, size: body.size,
             representation: ['url', 'b64_json'].includes(body.response_format) ? body.response_format : undefined,
             format: ['png', 'gif', 'webp', 'jpeg'].includes(body.output_format) ? body.output_format : undefined };
         else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = { count };
+        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort };
         original.set(row.custom_id, expected);
     }, signal);
     return original;
@@ -228,7 +300,7 @@ async function batchInputs(artifact, endpoint, signal) {
 export async function verifyBatchArtifacts(batch, files, signal, input) {
     const expected = { returned: batch.request_counts?.completed, errors: batch.request_counts?.failed };
     const observed = { returned: 0, errors: 0, expiredUnexecuted: 0 };
-    const outputIssues = [];
+    const outputIssues = [], index = bindings();
     const ids = new Set();
     let original;
     if (input) {
@@ -243,7 +315,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                 ids.add(row.custom_id);
                 const result = classifyArtifactRow(row, batch.status, file.type);
                 observed[result === 'reviewError' ? 'errors' : result]++;
-                if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row, original?.get(row.custom_id));
+                if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row, original?.get(row.custom_id), index);
             }, signal);
         }
     } catch {
@@ -263,7 +335,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
         [observed.errors, observed.errors + observed.expiredUnexecuted].includes(expected.errors) &&
         (!original || ids.size === original.size);
     return { state: matches ? (inputIdsCompared ? 'input-ids-verified' : 'counts-verified') : 'count-mismatch',
-        expected, observed, inputIdsCompared, outputIssues };
+        expected, observed, inputIdsCompared, outputIssues, binding: finishBindings(index, observed, outputIssues) };
 }
 
 function downloadFromResult(result) {
@@ -304,7 +376,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
     const constraints = await batchInputs(original, batch.endpoint);
     const observed = new Map();
-    const outputChecks = {}, outputIssues = [];
+    const outputChecks = {}, outputIssues = [], index = bindings();
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
         const fileId = batch[kind + '_file_id'];
         if (!fileId) continue;
@@ -317,11 +389,13 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         await scanArtifact(artifact, row => {
             if (observed.has(row.custom_id)) throw Error('Duplicate or conflicting result custom_id.');
             const state = classifyArtifactRow(row, batch.status, kind);
-            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id));
+            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id), index);
             observed.set(row.custom_id, review ? 'reviewOutput' : state);
         });
     }
 
+    const binding = finishBindings(index, outputChecks, outputIssues, observed);
+    const invalidRetryIds = [];
     const tally = { returned: 0, expiredUnexecuted: 0, reviewError: 0, reviewOutput: 0, unresolved: 0 };
     const examples = { expiredUnexecuted: [], reviewError: [], reviewOutput: [], unresolved: [] };
     const seen = new Set();
@@ -340,6 +414,10 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             const state = observed.get(row.custom_id) ?? 'unresolved';
             tally[state]++;
             if (examples[state]?.length < 12) examples[state].push(row.custom_id);
+            if (state === 'expiredUnexecuted' && !retryShape(batch.endpoint, row.body)) {
+                if (invalidRetryIds.length < 12) invalidRetryIds.push(row.custom_id);
+                return;
+            }
             if (state === 'expiredUnexecuted' && writer) {
                 const bytes = Buffer.from(text + '\n');
                 await writer.writeFile(bytes);
@@ -352,12 +430,13 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         const countsMatch = Boolean(!batchCountIssue(batch, true) &&
             counts.total === total && counts.completed === tally.returned + tally.reviewOutput &&
             Number.isSafeInteger(counts.failed) && [tally.reviewError, tally.reviewError + tally.expiredUnexecuted].includes(counts.failed));
-        const canPublish = batch.status === 'expired' && countsMatch && !tally.unresolved && tally.expiredUnexecuted > 0;
+        const canPublish = !invalidRetryIds.length && batch.status === 'expired' && countsMatch && !tally.unresolved && tally.expiredUnexecuted > 0;
         if (writer) await writer.sync();
         await writer?.close();
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
+            binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds,
             tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };
     } finally {

@@ -33,7 +33,6 @@ are left intact. Use this option on a fresh or full-input request. On a
 stored continuation, rely on the already-established prefix or supply the
 full context deliberately. Verify support for the model in use rather than extrapolating
 GPT-6.2 placement to older models.
-[GPT-6.2 migration](https://developers.openai.com/api/docs/guides/latest-model#gpt-6.2-astra-migration-quickstart) ·
 [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ## Request-level input token counts
@@ -55,7 +54,10 @@ fields reach the API unchanged. If a provider rejects one, check the operation's
 schema and decide whether a count with narrower scope is useful. Treat wrapped
 tools, templates and new provider features according to the actual count
 endpoint result. Budget output separately and use completed usage for the
-observed token totals.
+observed token totals. The opening count does not measure future reasoning,
+search or other tool results, or the effective context after multiple rounds.
+Use the [context forecast](workbench.md#context-headroom) before sending a
+near-limit request.
 
 When you already have count-compatible JSON, the buffered route uses HTTP by
 default. For a diagnostic fallback, explicitly allow CLI-managed retries:
@@ -143,11 +145,13 @@ as a recovery lead. A single observed ID enables a follow-up metadata read.
 Conflicting IDs leave no specific read recommendation. `fileId` is set after
 the consistency checks pass.
 
-**Known API bug.** Complete returns HTTP 500 `complete_upload_failed` with
-a matching MD5 in live tests. Keep `verify_md5` off for `uploads.transfer`
-and omit `md5` from direct `uploads.complete` requests until a live retest
-confirms the fix. We reported this as
-[OpenAI OpenAPI #597](https://github.com/openai/openai-openapi/issues/597).
+**Upload compatibility.** Our earlier test of a matching MD5 returned HTTP 500
+`complete_upload_failed`. [OpenAI OpenAPI #597](https://github.com/openai/openai-openapi/issues/597)
+was still open on 11 December 2026. That status check did not repeat the upload.
+Keep `verify_md5` off for `uploads.transfer` and omit `md5` for `uploads.complete`
+until a controlled live test succeeds with an independently computed digest
+and the returned file matches the original bytes. Compare a separate upload
+without MD5 and reconcile uncertain completion before retrying.
 
 ```powershell
 & $api uploads.transfer -InputFile $file -Request @{purpose='assistants';mime_type=$mime} -CheckpointPath $newReceipt

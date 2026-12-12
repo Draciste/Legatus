@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { context, digest, settings } from './core.mjs';
 import { product } from './product.mjs';
-import { announcement, cacheOf, needsRefresh, passiveDisabled, status } from './cli.mjs';
+import { announcement, cacheOf, passiveDisabled, status } from './cli.mjs';
 
 export async function cachedStatus(root, managed, loadedVersion) {
   return status(await context(root, managed, { allowUnselected: true }), undefined, loadedVersion);
@@ -48,7 +48,7 @@ export async function startup({ root, managed, protocol = false } = {}) {
     const state = await status(ctx, cache),
       note = announcement(state);
     if (state.effectiveMode === 'manual' && !state.settingsDiagnostic) return null;
-    if (state.passiveChecksEnabled && needsRefresh(cache) && !state.maintenanceLock) {
+    if (state.passiveRefreshEligible) {
       // The worker serializes check/apply and rechecks freshness after acquiring the lock.
       const env = Object.fromEntries(
         Object.entries(process.env).filter(([k]) =>

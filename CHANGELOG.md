@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.20](https://github.com/Draciste/Legatus/releases/tag/v0.1.20) | 2026-12-12 | Validate model names, response content and Batch identity across transports. Separate resource acceptance, usage and readiness. Plan context headroom, check job startup, preserve precise MCP timestamps and verify installed files before launch. Expand catalog examples, bilingual discovery and media checks. |
 | [0.1.19](https://github.com/Draciste/Legatus/releases/tag/v0.1.19) | 2026-12-05 | Qualify MCP before the first managed selection, reuse a pinned offline validator for legacy releases, and recover older installations with a current updater. |
 | [0.1.18](https://github.com/Draciste/Legatus/releases/tag/v0.1.18) | 2026-12-05 | Bind streamed tool identities and citations to the terminal result, distinguish usable output from provider completion, and verify Batch results against their original requests. Validate qualification calls against MCP schemas. Add exact result metadata and bounded scan continuation. Improve action discovery, capacity evidence and submillisecond time comparisons. |
 | [0.1.17](https://github.com/Draciste/Legatus/releases/tag/v0.1.17) | 2026-12-04 | Reconcile SSE envelopes, completed parts and terminal output. Check Batch output separately from collection and ID matching. Preserve corrupted legacy checkpoints and bound paged scans. Add metadata-only result inventory, improve action discovery, compile MCP schemas and call the candidate catalogue before activation. Distinguish sampled TPM from whole-plan estimates and preserve Health Alert measurement scope. |
@@ -31,6 +32,29 @@ before that tag.
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.20
+
+- Estimate context headroom for later tool results, reasoning and output
+  separately from opening input, cost and rate planning. Distinguish work
+  that can be split from decisions that need one context.
+- Check the same Background Response after submission using its recorded
+  identity, provider state and reported model and reasoning effort. Plan later
+  checks around delivery or a useful intervention, including separately
+  submitted parts of a batch.
+
+- Use dotted model IDs from the model list in detail requests. Reject ambiguous
+  identities, contradictions in completed output and unsupported message parts.
+  Keep refusals, empty output, tools, usage and acceptance distinct.
+- Compare Batch parameters, detect reused response IDs and check expired input
+  before publishing retry files. Check session spend and pilot continuity.
+- Preserve precise result timestamps across MCP queries. Validate image size,
+  distinguish WAV codecs and flag possible transcript disagreement.
+- Check forecast types and quota sources. Surface conflicting funding evidence
+  and distinguish context allowance from additional same-minute traffic.
+- List supported inventory names offline, retire stale observations and verify
+  installation files before startup probes. Add catalog examples and English
+  and Czech discovery phrases. See the [result guide](references/api-workflows.md#decide-what-to-use).
 
 ## Development before 0.1.0
 

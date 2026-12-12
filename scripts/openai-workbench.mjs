@@ -74,10 +74,12 @@ const recipes = {
     'admin.usage.completions': ['Read metered completion usage grouped by project, model or API source.', 'usage tokens organization project admin využití'],
     'sessions.update': ['Update an existing Agents session, including an explicitly requested spend limit.', 'agent budget spending limit USD cents rozpočet relace'],
     'images.edit': ['Edit an image, optionally guided by a local PNG overlay.', 'image edit markup gif svg obrázek'],
+    'audio.speech.create': ['Synthesize speech from text to a new local file.', 'voice speech tts řeč hlas'],
+    'audio.transcriptions.create': ['Transcribe a local recording.', 'stt transcribe speech přepis nahrávky'],
     'images.generate': ['Generate images, including supported SVG and GIF outputs.', 'image generation GIF SVG obrázek'],
     'live.create': ['Negotiate a Live WebRTC session, with optional standby.', 'voice Live WebRTC speech standby audio'],
     'live.audio': ['Run a bounded local PCM exchange with GPT-Live.', 'voice audio speech Live PCM'],
-    'responses.delegate': ['Coordinate heavy background submissions and recover results from a shared local pool.', 'delegation quota tpm queue peak audit fronta limity delegace'],
+    'responses.delegate': ['Coordinate heavy background submissions, check startup and recover results from a shared local pool.', 'delegation quota tpm queue startup peak audit fronta rozběh limity delegace'],
     'sessions.retrieve': ['Check the recorded managed Agents session.', 'agent session status verify resume recover obnov ověř stav relace relaci'],
     'sessions.create': ['Start a managed Agents session, optionally streaming events.', 'start managed agent session stream založit relaci'],
     'sessions.events.stream': ['Watch an existing managed Agents session and optionally save events.', 'agent stream turn follow session čekat relace'],
@@ -88,7 +90,7 @@ const recipes = {
     'uploads.transfer': ['Upload a large file in ordered parts. Leave optional MD5 disabled until #597 is fixed and retested.', 'uploads large multipart file nahrát velký soubor'],
     'audit.schema': ['Return the structured audit finding schema.', 'audit schema structured findings schéma nálezy'],
     'audit.validate': ['Validate a saved audit report and its findings.', 'audit validate report findings zkontrolovat nálezy'],
-    estimate: ['Estimate token cost and compare current capacity.', 'estimate cost costs token tokens capacity quota odhad cena náklady kapacita'],
+    estimate: ['Estimate token cost, context headroom and current capacity.', 'estimate cost costs token tokens context window headroom capacity quota odhad cena náklady kontext rezerva kapacita'],
     funding: ['Review balances, allowances and availability in supplied provider observations.', 'funding credits balance promo allowance grant kredit zůstatek'],
     'admin.health.alerts.retrieve': ['Read a recorded organization Health alert notification.', 'health alert diagnostics billing'],
     'admin.projects.health.alerts.retrieve': ['Read a recorded project Health alert notification.', 'health alert diagnostics billing'],
@@ -295,14 +297,17 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             credential: 'connected-host', usesNetwork: true },
         'responses.delegate': { kind: 'write', interface: 'openai-delegate.ps1', usesNetwork: true,
             mutatesRemoteState: true, startsJob: true, cost: 'provider-dependent',
-            input: 'Submit/Status; shared local pool; background=true and store=true for Submit' },
+            input: 'Submit with background=true and store=true; Status with the same WorkId for provider state and execution settings' },
     };
     const aliases = { 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
-        read_result: 'result.read', list_results: 'result.list', update_status: 'update.status' };
+        read_result: 'result.read', list_results: 'result.list', update_status: 'update.status',
+        context_length_exceeded: 'estimate' };
     const literal = query.trim().toLowerCase();
     const exact = Object.hasOwn(aliases, literal) ? aliases[literal] : literal;
-    const estimation = words.some(word => ['cost','price','cena','cenu','naklady','stat'].includes(word)) &&
-        words.some(word => ['advisory','estimate','odhad','orientacni','calculate','spocitej','kolik'].includes(word));
+    const contextPlanning = words.some(word => ['context', 'kontext', 'kontextu', 'kontextove'].includes(word)) &&
+        words.some(word => ['window', 'headroom', 'reserve', 'rezerva', 'rezervu', 'okno', 'okna'].includes(word));
+    const estimation = contextPlanning || (words.some(word => ['cost','price','cena','cenu','naklady','stat'].includes(word)) &&
+        words.some(word => ['advisory','estimate','odhad','orientacni','calculate','spocitej','kolik'].includes(word)));
     const continuation = words.some(word => ['resume','continue','pokracuj','navaz'].includes(word)) &&
         words.some(word => ['stream','toku','tok'].includes(word)) &&
         words.some(word => ['response','odpoved','odpovedi'].includes(word));
@@ -366,14 +371,26 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             ? !intents.some(intent => ['start','stop','delete','edit','steer'].includes(intent)) &&
                 (apiPricing ? 'estimate' : recognized) || exact : exact)
         : exact;
-    const candidates = Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
+    // Whole-phrase matches only. Do not route a qualified or negative
+    // request to a remote action merely because one noun matches.
+    const phrase = literal.normalize('NFD').replace(/\p{M}/gu, '').replace(/[\s-]+/g, ' ');
+    const choices = [
+        [/^(?:images?|image generation|obrazek|obrazky|generovani obrazku)$/, ['images.generate', 'images.edit']],
+        [/^(?:text to speech|tts|prevod textu na rec|syntetizuj rec)$/, ['audio.speech.create']],
+        [/^(?:stt|transcribe audio|speech to text|prepis zvuku|prepis nahravky)$/, ['audio.transcriptions.create']],
+        [/^(?:audio|zvuk)$/, ['audio.transcriptions.create', 'audio.speech.create', 'live.audio']],
+        [/^(?:resume job|job status|job recovery|recover job|obnov(?:it)? (?:ulohu|vysledek)|stav ulohy)$/,
+            ['jobs', 'responses.retrieve', 'batches.retrieve', 'batch.plan']],
+        [/^(?:delayed processing|deferred processing|odlozene zpracovani)$/, ['estimate', 'batches.create', 'responses.create']],
+    ].find(([pattern]) => pattern.test(phrase))?.[1];
+    const candidates = choices ? choices.map(action => [action, catalogue[action]]) : Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
         combined ? [combined, subjects[0] + '.retrieve'].map(action => [action, catalogue[action]]) :
             Object.entries(catalogue);
     const matches = candidates.flatMap(([action, meta]) => {
         const [summary, tags] = recipes[action] ?? [];
         const actionWords = tokensOf(action);
         const recipeWords = tags ? tokensOf(tags) : [];
-        const exactMatch = action === lookup;
+        const exactMatch = action === lookup || Boolean(choices);
         if (excludesContent && (meta.kind === 'download' || Object.values(contentActions).includes(action) || action === 'result.read')) return [];
         const { resource, intent: routeIntent } = routeFor(action);
         const intent = intents[0];
@@ -393,7 +410,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         const itemRead = ['get', 'inspect', 'retrieve', 'read', 'over', 'overit'].some(word => words.includes(word));
         const specificRead = sameResource && (metadataRequested || itemRead) && !listRequested && action.endsWith('.retrieve') &&
             action !== contentActions[subject];
-        const score = (exactMatch ? 100 : 0) + (sameResource ? 24 : 0) + (sameIntent && subject ? 12 : 0) +
+        const score = choices ? 100 - choices.indexOf(action) : (exactMatch ? 100 : 0) + (sameResource ? 24 : 0) + (sameIntent && subject ? 12 : 0) +
             (specificRead || listRequested && sameResource && action.endsWith('.list') ? 8 : 0) + words.reduce(
             (sum, word) => sum + (actionWords.includes(word) ? 4 : 0) + (recipeWords.includes(word) ? 3 : 0), 0);
         return { action, score, summary, example: examples[action], interface: 'openai-agents.ps1',
@@ -403,11 +420,15 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             startsJob: meta.startsJob ?? false,
             startsRemoteWork };
     }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || a.action.localeCompare(b.action));
-    const targetedGuidance = !negated && !constrainedMutation && (
+    const targetedGuidance = choices?.[0] === 'jobs' ?
+        'Start with local checkpoints. Use the original Response or Batch ID for remote status. A retry plan is not a resubmission.' :
+        choices?.[0] === 'estimate' ? 'Compare current Batch and Flex eligibility, terms and capacity before submitting.' : !negated && !constrainedMutation && (
         wantsBatchErrors && naturalLookup ? 'Retrieve the Batch by Batch ID, then use error_file_id with files.content or collect with batches.wait.' :
         wantsBatchOutput && naturalLookup ? 'Use batches.wait with the Batch ID and an output directory, or files.content with the exact output_file_id.' :
         attachments && naturalLookup ? 'Use a supported input_file part in responses.create. Upload or identify the file separately as needed.' :
         uploadRoute ? 'No upload metadata read is exposed. Inspect the local upload receipt; after completion, use files.retrieve with the resulting File ID.' :
+        (contextPlanning || literal === 'context_length_exceeded') && matches[0]?.action === 'estimate' ?
+            'Count the full opening request, allow for later inputs, reasoning and output, and decide whether separate parts can preserve the required evidence.' :
         apiPricing ? 'Use current official OpenAI pricing for the selected model and tier as estimate input.' :
         matches[0]?.action === 'funding' ? words.includes('defense') && words.includes('factory')
             ? 'Use the connected Daybreak Defense Factory workspace for the current scan credit observation. Funding compares supplied observations.'
@@ -421,7 +442,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         ...(targetedGuidance ? { guidance: targetedGuidance } : !matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
             : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
-            : 'No action matched this intent and subject. Try an exact action name or the full catalog.' } : {}) };
+            : 'No action matched this intent and subject. Try an exact action name, the full catalog or openai explore.' } : {}) };
 }
 
 const idPattern = '^[A-Za-z0-9_.-]{1,128}$';
@@ -487,7 +508,45 @@ function cacheWriteCharges(total, split, requireSplit = false) {
     return [[total, 'cacheWrite']];
 }
 
-export function estimateWork({ model, mode, pricing, scope, capacity = {}, forecast, usage }) {
+function estimateContext(context, forecast) {
+    if (!context || !Number.isSafeInteger(context.windowTokens) || context.windowTokens <= 0) {
+        return { state: 'unverified', reason: 'context-window-unavailable-or-invalid' };
+    }
+    const { windowTokens } = context;
+    const multiRound = forecast.multiStep === true || context.usesTools === true;
+    const defaultFraction = multiRound ? 0.15 : 0.08;
+    const additionalInputTokens = context.additionalInputTokens ?? 0;
+    const outputAllowance = context.outputAllowanceTokens ?? forecast.outputTokens;
+    const headroomTokens = context.headroomTokens ?? Math.ceil(windowTokens * defaultFraction);
+    const partitioning = context.partitioning ?? 'undecided';
+    const overBudgetState = {
+        'independent-parts': 'split-or-replan',
+        'single-context': 'replan-single-context',
+        undecided: 'replan-required',
+    };
+    if (![additionalInputTokens, outputAllowance, headroomTokens].every(validCount) ||
+        typeof partitioning !== 'string' || !Object.hasOwn(overBudgetState, partitioning) ||
+        (context.usesTools != null && typeof context.usesTools !== 'boolean') ||
+        (forecast.multiStep !== undefined && typeof forecast.multiStep !== 'boolean')) {
+        return { state: 'unverified', reason: 'invalid-context-forecast', windowTokens };
+    }
+    const plannedOutputTokens = Math.max(forecast.outputTokens, outputAllowance);
+    const reservedTokens = plannedOutputTokens + additionalInputTokens + headroomTokens;
+    const plannedTokens = forecast.inputTokens + reservedTokens;
+    if (![reservedTokens, plannedTokens].every(validCount)) {
+        return { state: 'unverified', reason: 'context-forecast-out-of-range', windowTokens };
+    }
+    const fitsEstimate = plannedTokens <= windowTokens;
+    return { state: fitsEstimate ? 'within-estimate' : overBudgetState[partitioning], windowTokens, partitioning,
+        inputTokens: forecast.inputTokens, additionalInputTokens, plannedOutputTokens, headroomTokens,
+        headroomBasis: context.headroomTokens == null ?
+            (multiRound ? 'tool-or-multi-round-default' : 'single-round-default') : 'caller-supplied',
+        reservedTokens, plannedTokens, remainingTokens: windowTokens - plannedTokens,
+        suggestedInitialInputTokens: Math.max(0, windowTokens - reservedTokens), fitsEstimate,
+        advisoryOnly: true };
+}
+
+export function estimateWork({ model, mode, pricing, scope, capacity = {}, forecast, usage, context }) {
     const usageIssue = responseUsageIssue(usage, { partial: true });
     if (usageIssue) usage = undefined;
     if (typeof model !== 'string' || !model || typeof mode !== 'string' || !mode || !forecast ||
@@ -538,7 +597,11 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const windowPeak = validWindows ? windows.reduce(
         (peak, window) => Math.max(peak, window.modelInputTokens + window.modelOutputTokens), 0) : null;
     const explicit = validCount(forecast.tpm) ? forecast.tpm : null;
-    const singleRequest = ['standard', 'default', 'fast', 'priority', 'flex', 'ultrafast'].includes(mode) && !forecast.multiStep
+    const modeKnown = ['standard', 'default', 'fast', 'priority', 'flex', 'ultrafast', 'batch'].includes(mode);
+    const validPlan = modeKnown && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
+        (forecast.minuteWindowsCoverPeak === undefined || typeof forecast.minuteWindowsCoverPeak === 'boolean') &&
+        (forecast.sameMinuteAdditionalInputTokens === undefined || validCount(forecast.sameMinuteAdditionalInputTokens));
+    const singleRequest = mode !== 'batch' && forecast.multiStep !== true
         ? forecast.inputTokens + forecast.outputTokens : 0;
     let baseTpm = null;
     if ((forecast.tpm == null || explicit !== null) && (windows === undefined || validWindows)) {
@@ -550,7 +613,10 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         explicit !== null && (windowPeak ?? 0) <= explicit ? 'explicit-estimate' :
             validWindows && forecast.minuteWindowsCoverPeak === true ? 'asserted-window-coverage' : 'window-sample';
     const tpmHeadroom = forecast.tpmHeadroomTokens ?? 0;
-    const tpmNeeded = validCount(baseTpm) && validCount(tpmHeadroom) ? baseTpm + tpmHeadroom : null;
+    // Context growth may span minutes. Count only additions outside the supplied peak estimate.
+    const extra = forecast.sameMinuteAdditionalInputTokens ?? 0;
+    const tpmNeeded = validCount(baseTpm) && validCount(tpmHeadroom) && validCount(extra)
+        ? baseTpm + tpmHeadroom + extra : null;
     const label = value => typeof value === 'string' && Boolean(value.trim());
     const projectMatches = (scope?.project === null || label(scope?.project)) && capacity.project === scope.project;
     const modelMatches = scope?.limitGroup == null ? capacity.limitGroup == null && capacity.model === model :
@@ -568,11 +634,12 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const unknownSource = capacity.sourceAction != null && !sourceMetadata &&
         !['retrieveresponse', 'inputtokens', 'models', 'responses', 'batch', 'security'].includes(sourceAction);
     const billingRead = sourceMetadata?.credential === 'openai-admin-api-key';
-    const knownRead = ['read', 'download', 'watch', 'wait'].includes(sourceMetadata?.kind) ||
-        /(?:\.(?:retrieve|list|search|inputtokens|content|downloadrecording|wait|status|stream)$|^(?:retrieveresponse|inputtokens|models)$)/.test(sourceAction);
+    const direct = (capacity.sourceAction == null && capacity.sourceMethod == null) ||
+        (['responses', 'responses.create'].includes(sourceAction) && mode !== 'batch' &&
+            (capacity.sourceMethod == null || method === 'POST'));
     const sourceApplies = !billingRead && !unknownSource &&
         (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
-        (!(knownRead || ['GET', 'HEAD'].includes(method)) || capacity.scopeConfirmed === true);
+        (direct || capacity.scopeConfirmed === true);
     const fresh = Boolean(sourceApplies && label(capacity.source) && checkedAt !== null && validUntil !== null &&
         checkedAt <= now && validUntil >= now && validUntil >= checkedAt);
     const priceCheckedAt = zonedTime(pricing?.checkedAt);
@@ -583,11 +650,13 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), forecast.queuedInputTokens],
     ].map(([kind, free, need]) => {
         const numericalFit = free !== null && validCount(need) ? need <= free : null;
-        const canConfirmFit = kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false;
+        const canConfirmFit = validPlan && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
         return { kind, free, need: validCount(need) ? need : null, numericalFit,
             fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
     });
-    return { model, mode, currency: matchingPrice ? pricing.currency : null,
+    return { model, mode, planValidation: validPlan ? 'valid' : modeKnown ? 'invalid-forecast' : 'unknown-mode',
+        sameMinuteAdditionalInputTokens: validCount(extra) ? extra : null,
+        currency: matchingPrice ? pricing.currency : null,
         estimatedTokenCost: estimate, observedTokenCostAtGivenRates: observed,
         estimateDelta: estimate !== null && observed !== null ? observed - estimate : null,
         ...(outOfRange.length ? { outOfRange } : {}),
@@ -608,7 +677,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
             scopeMatches, fresh, expired: capacityExpired,
             ...(billingRead ? { sourceApplicability: 'billing-only' } :
                 unknownSource ? { sourceApplicability: 'unknown-action' } : {}) } : null,
-        checks, advisoryOnly: true,
+        checks, ...(context !== undefined ? { context: estimateContext(context, forecast) } : {}), advisoryOnly: true,
         note: 'Plan for later model rounds and shared capacity. Scoped fit uses the supplied source and its validity window. Both comparisons are advisory. Token cost excludes separate tool charges.' };
 }
 

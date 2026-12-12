@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -328,34 +329,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     rows.push(row);
   }
   const supplied = (await settings(ctx)).inventory;
-  if (supplied) {
-    const snapshot = await json(supplied);
-    if (
-      !Array.isArray(snapshot.components) ||
-      snapshot.components.length > 128 ||
-      !Number.isFinite(Date.parse(snapshot.observedAt))
-    )
-      throw Error('Invalid host inventory; expected observedAt and components.');
-    const seen = new Set();
-    for (const entry of snapshot.components) {
-      if (!entry || typeof entry.name !== 'string' || seen.has(entry.name))
-        throw Error('Invalid or duplicate host inventory component');
-      seen.add(entry.name);
-      const row = rows.find((r) => r.name === entry.name);
-      if (!row || row.owner === 'project lockfile' || row.name === 'Node.js') continue;
-      if (entry.present !== true && entry.present !== false)
-        throw Error('Host inventory needs an explicit present boolean');
-      // Keep direct observations; the host can use a different profile or installation.
-      row.host = {
-        observedAt: snapshot.observedAt,
-        present: entry.present,
-        installed: entry.present ? versionText(entry.installed) : null,
-        latest: entry.present ? versionText(entry.latest) : null
-      };
-      if (row.host.installed && row.host.latest)
-        row.host.newer = hostNewer(row.host.latest, row.host.installed);
-    }
-  }
+  if (supplied) applyHostInventory(rows, await json(supplied), supplied, now);
   for (const row of rows) {
     row.localObservedAt = now;
     if (validVersion(row.latest) && validVersion(row.installed))
@@ -363,4 +337,52 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     if (row.wanted) row.matchesPin = row.wanted === row.installed;
   }
   return rows;
+}
+
+// This module also runs in the standalone updater, outside the installed SDK.
+export const inventoryNames = product.name === 'Legatus'
+  ? ['OpenAI Developers / OpenAI Platform', 'Daybreak Defense Factory', 'OpenAI Plugin Eval',
+    'OpenAI CLI', 'codex-security', 'PowerShell', 'tiktoken', 'npm']
+  : ['Microsoft Playwright Extension', 'uBlock', 'chrome-devtools-mcp', 'npm'];
+export const inventorySource = file => file ? createHash('sha256').update(file).digest('hex') : null;
+
+export function hostFreshness(value, now = Date.now()) {
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(value))
+    return 'invalid';
+  const date = value.slice(0, 10);
+  const stamp = Date.parse(value);
+  if (!Number.isFinite(stamp) || new Date(date).toISOString().slice(0, 10) !== date || stamp > now + 300000)
+    return 'invalid';
+  return now - stamp >= 7 * 86400000 ? 'stale' : 'fresh';
+}
+
+export function applyHostInventory(rows, snapshot, supplied, now = Date.now()) {
+  if (
+    !Array.isArray(snapshot?.components) ||
+    snapshot.components.length > 128 ||
+    hostFreshness(snapshot.observedAt, now) === 'invalid'
+  )
+    throw Error('Invalid host inventory. Supply a zoned observedAt in the past and a components array.');
+  const seen = new Set();
+  for (const entry of snapshot.components) {
+    if (!entry || typeof entry.name !== 'string' || seen.has(entry.name))
+      throw Error('Invalid or duplicate host inventory component');
+    seen.add(entry.name);
+    const row = rows.find((r) => r.name === entry.name);
+    if (!row || row.owner === 'project lockfile' || row.name === 'Node.js')
+      throw Error('Unsupported inventory name. Use: ' + inventoryNames.join(', '));
+    if (entry.present !== true && entry.present !== false)
+      throw Error('Host inventory needs an explicit present boolean');
+    // Keep direct observations; the host can use a different profile or installation.
+    row.host = {
+      observedAt: snapshot.observedAt,
+      sourceId: inventorySource(supplied),
+      present: entry.present,
+      installed: entry.present ? versionText(entry.installed) : null,
+      latest: entry.present ? versionText(entry.latest) : null
+    };
+    if (row.host.installed && row.host.latest)
+      row.host.newer = hostNewer(row.host.latest, row.host.installed);
+  }
 }

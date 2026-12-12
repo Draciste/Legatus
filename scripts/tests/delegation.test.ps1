@@ -75,6 +75,12 @@ $envelope = @{
         headerScope = 'response-observation' }
     data = @{ object = 'response'; id = $Id; status = $status; output = @(@{ text = 'partial finding' }) }
 }
+if ($mode -like 'execution-*') {
+    $envelope.data.model = 'fixture'
+    $envelope.data.reasoning = @{ effort = 'max' }
+    if ($mode -eq 'execution-different') { $envelope.data.model = 'fixture-2026-12-01' }
+    if ($mode -eq 'execution-malformed') { $envelope.data.reasoning.effort = @( 'max' ) }
+}
 if ($status -eq 'failed') { $envelope.data.error = @{ code = 'rate_limit_exceeded' } }
 if ($mode -eq 'billing-terminal') { $envelope.data.error.code = 'credit_balance_exhausted' }
 if ($mode -eq 'unverified-output') {
@@ -121,6 +127,8 @@ $payload
     Set-Content -LiteralPath $fixtureState -Value 'fail'
     $failed = & $delegate Status -Directory $directory
     Assert-Equals $failed.responseStatus 'failed' 'The provider failure is retained'
+    Assert-Equals $failed.execution.phase 'terminal' 'A failed job never counts as running'
+    Assert-Equals $failed.execution.parameterComparison.model 'unverified' 'Missing provider model is not inferred'
     $result = Get-Content -LiteralPath $failed.resultPath -Raw | ConvertFrom-Json
     Assert-Equals $result.data.output[0].text 'partial finding' 'Failed response kept partial content'
     $review = & $delegate Submit -Directory $directory -Request $request
@@ -501,6 +509,45 @@ $payload
             Assert-Equals $_.Exception.Data['OpenAiLocalAgents'].dispatch 'not-attempted' 'Encoded input size is checked before dispatch'
         }
     }
+    $startupDirectory = Join-Path $root 'startup-queue'
+    $startupRequest = $request.Clone()
+    $startupRequest.reasoning = @{ effort = 'max' }
+    Set-Content -LiteralPath $fixtureState -Value 'execution-matching'
+    $startupReads = @(Get-Content -LiteralPath (Join-Path $root 'reads.txt')).Count
+    $queued = & $delegate Submit -Directory $startupDirectory -Request $startupRequest -WorkId 'startup'
+    Assert-Equals $queued.execution.phase 'accepted-queued' 'Acceptance and execution are distinct'
+    Assert-Equals $queued.execution.parameterComparison.reasoningEffort 'exact-match' 'Submit checked returned reasoning'
+    Assert-Equals @(Get-Content -LiteralPath (Join-Path $root 'reads.txt')).Count $startupReads 'Submit made no follow-up poll'
+
+    $running = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
+    Assert-Equals $running.responseId $queued.responseId 'Status observed the same Response'
+    Assert-Equals $running.execution.phase 'running' 'Retrieval observed actual execution'
+    Assert-Equals $running.execution.parameterComparison.model 'exact-match' 'The requested model matches the wire data'
+    Assert-Equals $running.execution.observed.reasoningEffort 'max' 'Reasoning came from the provider observation'
+    Assert-Equals ($null -ne $running.execution.observedAt) $true 'A fresh observation records its time'
+    Set-Content -LiteralPath $fixtureState -Value 'execution-different'
+    $different = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
+    Assert-Equals $different.execution.requested.model 'fixture' 'The submitted model survives checkpoint reload'
+    Assert-Equals $different.execution.observed.model 'fixture-2026-12-01' 'Model aliases remain visible'
+    Assert-Equals $different.execution.parameterComparison.model 'different' 'Only exact comparison is claimed'
+    Set-Content -LiteralPath $fixtureState -Value 'unavailable'
+    $unavailable = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
+    Assert-Equals $unavailable.execution.phase 'unconfirmed' 'A failed GET does not confirm current execution'
+    Assert-Equals $unavailable.execution.observedAt $different.execution.observedAt 'Prior evidence keeps its observation time'
+    Set-Content -LiteralPath $fixtureState -Value 'execution-malformed'
+    $malformed = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
+    Assert-Equals $malformed.execution.phase 'running' 'Bad optional evidence does not discard observed execution'
+    Assert-Equals $malformed.execution.parameterComparison.reasoningEffort 'unverified' 'A wrong-type effort does not match'
+    $oldPath = Join-Path $startupDirectory 'openai-shared/current.json'
+    $old = Get-Content -LiteralPath $oldPath -Raw | ConvertFrom-Json -AsHashtable
+    $old.Remove('requestedExecution')
+    $old.Remove('observedExecution')
+    $old.Remove('executionObservedAt')
+    $old | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $oldPath
+    Set-Content -LiteralPath $fixtureState -Value 'execution-matching'
+    $legacy = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
+    Assert-Equals $legacy.execution.phase 'running' 'A legacy checkpoint still supports startup checks'
+    Assert-Equals $legacy.execution.parameterComparison.model 'unverified' 'An old receipt does not imply what was requested'
     'Delegation queue, recovery, TPM review, child-environment and native receipt fixtures passed.'
 } finally {
     if ([IO.Path]::GetDirectoryName($root) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and

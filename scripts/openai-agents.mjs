@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkCompletedFile, checkFileMetadata, checkUpload, checkUploadedFile, checkUploadMetadata, transferUpload, uploadPartBytes } from './openai-multipart.mjs';
-import { checkSvgParser, verifyImageStructure } from './openai-image-structure.mjs';
+import { checkSvgParser, verifyImageStructure, imageSizeEvidence, rasterFormat } from './openai-image-structure.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
 import { verifyWave } from './openai-wave.mjs';
 import { verifySpeech } from './openai-speech-structure.mjs';
@@ -333,15 +333,38 @@ function resolveOperation(client, { sdkPath, method }) {
     return resource[method].bind(resource);
 }
 
+// Minimum fields shared by dispatch and discovery, not a second API schema.
+// Examples use placeholder resource IDs. File bytes come from the launcher.
+const bodyExamples = new Map(Object.entries({
+    'files.create': { purpose: 'user_data' },
+    'embeddings.create': { input: 'Example', model: 'text-embedding-3-small' },
+    'batches.create': { completion_window: '24h', endpoint: '/v1/responses', input_file_id: 'file_example' },
+    'audio.speech.create': { input: 'Example', model: 'gpt-4o-mini-tts', voice: 'alloy' },
+    'audio.transcriptions.create': { model: 'whisper-1' },
+    'moderations.create': { input: 'Example' },
+    'uploads.create': { bytes: 42, filename: 'example.txt', mime_type: 'text/plain', purpose: 'user_data' },
+}));
+function checkMinimumBody(action, request) {
+    for (const key of Object.keys(bodyExamples.get(action) ?? {})) {
+        const value = request[key];
+        if (key === 'bytes' ? Number.isSafeInteger(value) && value > 0 :
+            typeof value === 'string' && value.trim() ||
+            key === 'voice' && plainObject(value) && typeof value.id === 'string' && value.id.trim() ||
+            key === 'input' && action !== 'audio.speech.create' && Array.isArray(value) && value.length) continue;
+        throw Error('A valid request.' + key + ' is required for ' + action + '.');
+    }
+}
+
 function parseInvocation(invocation) {
     const { action, id, request, inputFile, markupFile, outputFile, outputDirectory, eventFile, inputMediaType, stableInstructions,
         pollSeconds, idempotencyKey, stopOnTurn, turnId, countFromResponse } = invocation;
     const operation = operations.get(action);
     if (!operation) throw Error('Unknown action. Use catalog for the local operation list.');
-    if (operation.id ? !identifier(id) : id != null && id !== '') throw Error('Invalid or missing -Id for ' + action);
+    if (operation.id ? !(action === 'models.retrieve' ? modelIdentifier(id) : identifier(id)) : id != null && id !== '') throw Error('Invalid or missing -Id for ' + action);
     if (!plainObject(request) || (!operation.params && Object.keys(request).length)) {
         throw Error('This action needs a JSON object of the documented parameters, or no parameters.');
     }
+    checkMinimumBody(action, request);
     for (const name of operation.required) {
         if (typeof request[name] !== 'string' || !idPattern.test(request[name])) throw Error('A valid ' + name + ' is required.');
     }
@@ -410,7 +433,10 @@ function parseInvocation(invocation) {
             throw Error('Use the stable prefix on the original or full-input request. Continue a stored context without prepending it again.');
         }
         const items = typeof params.input === 'string' ? [{ role: 'user', content: params.input }] : params.input;
-        params.input = items[0]?.role === 'developer' && items[0].content === stableInstructions
+        const prefix = items[0]?.content;
+        const samePrefix = prefix === stableInstructions || Array.isArray(prefix) && prefix.length === 1 &&
+            prefix[0]?.type === 'input_text' && prefix[0].text === stableInstructions && Object.keys(prefix[0]).length === 2;
+        params.input = items[0]?.role === 'developer' && samePrefix
             ? items : [{ role: 'developer', content: stableInstructions }, ...items];
     }
     let inputCountRequest;
@@ -511,7 +537,7 @@ function parseInvocation(invocation) {
             (params.encoding_format != null && !['float', 'base64'].includes(params.encoding_format)))) {
         throw Error('Use positive integer embedding dimensions and a supported encoding.');
     }
-    if (action === 'decisions.create' && (!identifier(params.model) ||
+    if (action === 'decisions.create' && (!modelIdentifier(params.model) ||
         !(typeof params.input === 'string' || Array.isArray(params.input)) ||
         !Array.isArray(params.questions) || params.questions.length < 1 || params.questions.length > 400 ||
         !params.questions.every(validDecisionQuestion))) {
@@ -563,6 +589,11 @@ function headersOf(headers) {
                 && Number.isFinite(Date.parse(value))))) result[key] = value;
     }
     return result;
+}
+
+// Model names are not resource IDs. Only allow one literal SDK path segment.
+function modelIdentifier(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/.test(value);
 }
 
 function identifier(value) {
@@ -743,7 +774,7 @@ async function saveDownload(response, destination, signal, { speech, recording, 
     }
 }
 
-async function saveImage(result, format, destination, signal, SaxesParser, target) {
+async function saveImage(result, format, destination, signal, SaxesParser, target, evidence) {
     const encoded = result.data.length === 1 && result.data[0].b64_json;
     if (!base64Length(encoded) ||
         (result.output_format != null && result.output_format !== format)) {
@@ -751,6 +782,9 @@ async function saveImage(result, format, destination, signal, SaxesParser, targe
     }
     const bytes = Buffer.from(encoded, 'base64');
     const details = verifyImageStructure(bytes, format, SaxesParser);
+    const size = imageSizeEvidence(details, evidence.requestedSize, result.size);
+    evidence.sizes = [size];
+    if (size.state === 'mismatch') throw Error('Image canvas does not match the requested or reported size.');
     return { ...await saveDownload(new Response(bytes), destination, signal, { target }),
         format, validation: format === 'svg' ? 'well-formed-svg-xml' : 'raster-container-structure', ...details };
 }
@@ -852,7 +886,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         });
         assertRepresentation(response);
         batch = await readJsonResponse(response);
-        if (batch?.id !== id || batch.object !== 'batch' || !safeToken(batch.status)) {
+        if (batch?.id !== id || batch.object !== 'batch' || batch.error != null || !safeToken(batch.status)) {
             throw Error('Expected the requested Batch object and its status.');
         }
         for (const key of ['resourceStatus', 'observedResourceStatus', 'resourceStatusClassification']) delete receipt[key];
@@ -1372,6 +1406,13 @@ function recordActionEffect(action, result, receipt) {
 
 function verifyResult(action, id, params, result, operation, receipt) {
     if (result === null) return; // The caller permits this only for the declared HTTP acknowledgement.
+    // Failed resources can legitimately report their error. Keep Response IDs
+    // and let the shared completion verifier classify contradictory evidence.
+    if (result?.error != null && !(result.object === 'response' && action.startsWith('responses.')) &&
+        !(operation.method !== 'list' && /^(?:sessions|files|batches|fineTuning\.jobs|videos|evals\.runs)\./.test(action) &&
+          ['failed', 'cancelled', 'expired', 'incomplete'].includes(result.status) && identifier(result.id))) {
+        throw Error('API result contains an error alongside a success envelope.');
+    }
     if (adminAlertActions.has(action)) {
         if (!['health.alert', 'service_health.alert'].includes(result?.object) || result.id !== id ||
             !['triggered', 'resolved'].includes(result.type) || !identifier(result.alert_rule_id) ||
@@ -1413,6 +1454,9 @@ function verifyResult(action, id, params, result, operation, receipt) {
         }
         for (const bucket of result.data) for (const row of bucket.results) {
             const reason = adminMetricIssue(action, row, params);
+            if (action === 'admin.usage.costs' && (row?.amount?.value == null || !row.amount.currency)) {
+                receipt.adminMetricVerification = { state: 'unverified', reason: 'cost-amount-or-currency-missing' };
+            }
             if (reason) {
                 receipt.adminMetricVerification = { state: 'mismatch', reason };
                 throw Error('Admin API page contains a metric inconsistent with its request or reported totals.');
@@ -1492,7 +1536,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
             if (limitConflict) return limitConflict;
         }
         if (action === 'models.list' && (result.object !== 'list' ||
-            result.data.some(model => model?.object !== 'model' || typeof model.id !== 'string' || !model.id))) {
+            result.data.some(model => model?.object !== 'model' || !modelIdentifier(model.id)) ||
+            new Set(result.data.map(model => model.id)).size !== result.data.length)) {
             throw Error('Expected a list of Model objects.');
         }
         if (action === 'conversations.items.list' || createsConversationItems) {
@@ -1621,6 +1666,11 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 receipt.transcriptTimingVerification = { state: 'partial', missing, ...(emptyText.length ? { emptyText } : {}) };
                 process.exitCode = 1;
             }
+        }
+        if (result.segments?.length && result.segments.every(part => typeof part.text === 'string')) {
+            const normalized = text => text.normalize('NFC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
+            const same = normalized(result.text) === normalized(result.segments.map(part => part.text).join(''));
+            receipt.transcriptTextComparison = { state: same ? 'normalized-match' : 'review', advisoryOnly: true };
         }
         const source = receipt.transcriptSourceAudio;
         if (source?.state === 'measured') {
@@ -1855,7 +1905,26 @@ function recordSessionBudget(receipt, session, requested) {
             verification: reported ? (limit === expected ? 'matched' : 'mismatch') : 'not-reported' } : {}),
         ...(reported ? { limit } : {}),
         ...(consumed === null || (Number.isSafeInteger(consumed) && consumed >= 0) ? { consumed } : {}),
+        consumptionState: consumed == null ? 'not-reported' :
+            !Number.isSafeInteger(consumed) || consumed < 0 ? 'invalid' :
+            reported && limit !== null && consumed > limit ? 'over-limit' : 'reported',
         consumption: 'provider-best-effort' };
+}
+
+// A successful create only acknowledges a resource. Do not retry on review.
+function recordNextStep(receipt, status, session) {
+    const budget = receipt.sessionBudget;
+    if (receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
+        ['mismatch', 'not-reported'].includes(budget?.verification) ||
+        ['invalid', 'over-limit'].includes(budget?.consumptionState) ||
+        receipt.requestedModel && receipt.requestedModel !== receipt.reportedModel ||
+        receipt.requestedEffort && receipt.requestedEffort !== receipt.reportedEffort ||
+        receipt.storeVerification === 'conflicting' || receipt.responseOutputVerification?.state === 'unverified' ||
+        receipt.responseUsageVerification?.state === 'unverified') receipt.nextStep = 'review';
+    else if (['failed', 'budget_reached', 'incomplete', 'cancelled'].includes(status)) receipt.nextStep = 'blocked';
+    else if (['in_progress', 'queued'].includes(status)) receipt.nextStep = 'monitor';
+    else if (session) receipt.nextStep = status === 'idle' ? 'ready' : status === 'requires_action' ? 'requires-action' : 'review';
+    else receipt.nextStep = status === 'completed' ? 'inspect-output' : 'review';
 }
 
 async function measureTranscriptAudio(file, bytes, signal) {
@@ -2179,6 +2248,15 @@ export function operationCatalog() {
             ...(action === 'sessions.update' ? { appliesTo: 'subsequent-turns', nullRestoresDefault: true } : {}) };
     }
     for (const [name, entry] of Object.entries(catalog)) {
+        entry.schemaCoverage = 'partial';
+        const example = bodyExamples.get(name);
+        if (example) {
+            entry.bodyRequired = Object.keys(example);
+            entry.required.push(...entry.bodyRequired);
+            entry.exampleRequest = { ...example };
+            entry.schemaSource = 'openai@7.69.0';
+            if (entry.inputFile === true) entry.launcherSupplies = { file: 'inputFile' };
+        }
         entry.usesNetwork ??= true;
         entry.mutatesRemoteState ??= name === 'workspace.trigger';
         entry.startsJob ??= startsJob.has(name);
@@ -2518,6 +2596,9 @@ async function runApiInvocation(client, invocation, emit) {
                     : responseStatuses.has(result.status) ? result.status : 'unconfirmed';
             } else if (safeToken(result?.model)) receipt.reportedModel = result.model;
             if (safeToken(result?.reasoning?.effort)) receipt.reportedEffort = result.reasoning.effort;
+            if (result?.object === 'response' || ['sessions.create', 'sessions.update', 'sessions.retrieve'].includes(action)) {
+                recordNextStep(receipt, result.status, result.object !== 'response');
+            }
             if (action === 'sessions.create') {
                 receipt.sessionId = identifier(result?.id);
                 if (!receipt.sessionId) throw Error('Session identity missing from create response.');
@@ -2527,25 +2608,30 @@ async function runApiInvocation(client, invocation, emit) {
                 const completion = result.data.length === requestedCount ? 'complete' :
                     result.data.length < requestedCount ? 'partial' : 'count-mismatch';
                 receipt.imageOutput = { requestedModel: safeToken(params.model), requestedFormat: safeToken(params.output_format),
+                    requestedSize: safeToken(params.size), reportedSize: safeToken(result.size), sizes: [],
                     reportedFormat: safeToken(result.output_format), requestedCount, count: result.data.length, completion };
                 const expectedFormat = params.output_format ?? result.output_format;
                 const knownFormat = typeof expectedFormat === 'string' && Object.hasOwn(imageOutputFormats, expectedFormat);
                 let formatVerification = 'unverified';
                 if (params.output_format != null && result.output_format != null && params.output_format !== result.output_format) {
                     formatVerification = 'mismatch';
-                } else if (knownFormat && !outputFile) {
+                } else if (!outputFile) {
                     try {
                         for (const image of result.data) {
-                            if (image.b64_json) verifyImageStructure(Buffer.from(image.b64_json, 'base64'), expectedFormat, client.SaxesParser);
+                            const bytes = image.b64_json && Buffer.from(image.b64_json, 'base64');
+                            const format = knownFormat ? expectedFormat : bytes && rasterFormat(bytes);
+                            const details = bytes && format && verifyImageStructure(bytes, format, client.SaxesParser);
+                            receipt.imageOutput.sizes.push(imageSizeEvidence(details, params.size, result.size));
                         }
-                        if (result.data.every(image => image.b64_json)) formatVerification = 'verified';
+                        if (knownFormat && result.data.every(image => image.b64_json)) formatVerification = 'verified';
                     } catch (error) {
                         formatVerification = 'mismatch';
                         receipt.imageOutput.formatDiagnostic = error.message;
                     }
                 }
                 receipt.imageOutput.formatVerification = formatVerification;
-                if (completion !== 'complete' || formatVerification === 'mismatch') process.exitCode = 1;
+                if (completion !== 'complete' || formatVerification === 'mismatch' ||
+                    receipt.imageOutput.sizes.some(size => size.state === 'mismatch')) process.exitCode = 1;
             }
             if (action === 'live.create') {
                 receipt.requestedModel = safeToken(params.session?.model);
@@ -2581,7 +2667,8 @@ async function runApiInvocation(client, invocation, emit) {
             if (action === 'containers.files.create') receipt.containerFileId = identifier(result?.id);
             stage = 'output';
             if (imageActions.has(action) && outputFile) {
-                const image = await saveImage(result, params.output_format, outputFile, signal, client.SaxesParser, targets.get(outputFile));
+                const image = await saveImage(result, params.output_format, outputFile, signal, client.SaxesParser,
+                    targets.get(outputFile), receipt.imageOutput);
                 receipt.imageOutput.formatVerification = 'verified';
                 await recordResult('image_saved', { bytes: image.bytes, format: image.format, sha256: image.sha256 });
                 finalResult = { receipt, data: { image, usage: result.usage, svg_usage: result.svg_usage } };
@@ -2773,6 +2860,8 @@ async function runApiInvocation(client, invocation, emit) {
                 : usageUnverified ? 'response-usage-unverified' : outcome ?? 'unconfirmed',
             lastTerminalTurn, eventFile: eventFile || undefined,
             ...(eventOutput ? { observedEventsSaved: !eventOutputFailed } : {}) };
+        if (responseStream) recordNextStep(receipt, finalResult.outcome === 'response.completed' &&
+            receipt.streamIntegrity?.state !== 'incomplete-history' ? 'completed' : undefined, false);
         await recordResult('stream_ended', { end, outcome: finalResult.outcome });
         if (eventOutputFailed || receipt.responseOutputVerification?.state === 'unverified' ||
             ['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification) || (responseStream && (outcome !== 'response.completed' ||

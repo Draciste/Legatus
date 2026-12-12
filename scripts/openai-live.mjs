@@ -147,6 +147,10 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                 const body = parseApiJson(event.data, { preserveNumbers: true });
                 if (body.type === 'error') throw Object.assign(Error('Live API returned a session error.'),
                     { code: body.error?.code, type: body.error?.type, param: body.error?.param });
+                if (Object.hasOwn(body, 'session_id') && (!body.session_id ||
+                    body.session_id !== (body.type === 'session.started' ? body.session?.id : receipt.liveSessionId))) {
+                    throw Error('Live event reports an inconsistent session identity.');
+                }
                 if (body.type === 'session.started') {
                     if (modelId(body.session?.model)) receipt.reportedModel = modelId(body.session.model);
                     const id = body.session?.id;

@@ -124,6 +124,11 @@ test('result inventory is read-only, scoped, searchable and truthfully paginated
     assert.equal(first.hasMore, true);
     assert.equal(first.complete, true);
     assert.equal(first.items[0].text, undefined);
+    const cutoff = first.items[0].modifiedAt;
+    assert.match(cutoff, /\.\d{9}Z$/);
+    assert.deepEqual(list({ name: data[0], modifiedAfter: cutoff }).items, []);
+    assert.deepEqual(list({ name: data[0], modifiedAfter: cutoff, modifiedAfterName: data[0] }).items, []);
+    assert.equal(list({ name: data[0], modifiedAfter: cutoff, modifiedAfterName: 'a.txt' }).items.length, 1);
     const second = list({ contains: '日本', limit: 1, after: first.nextAfter });
     assert.deepEqual(second.items.map(item => item.name), [data[1]]);
     assert.equal(second.hasMore, false);
@@ -184,6 +189,7 @@ test('discovery identifies available MCP routes and honors content constraints',
         ['seznam uložených výsledků a jejich metadata bez čtení obsahu', 'result.list'],
         ['výpis souborů z místního adresáře výsledků', 'result.list'],
         ['list installed dependency versions', 'update.status'], ['download batch output', 'batches.wait'],
+        ['context_length_exceeded', 'estimate'], ['rezerva kontextu pro dlouhý audit', 'estimate'],
         ['přečti konkrétní lokální výsledek', 'result.read']]) {
         assert.equal(discover(query, 5, { mcpTools }).matches[0]?.action, action, query);
     }
@@ -196,6 +202,7 @@ test('discovery identifies available MCP routes and honors content constraints',
     const list = discover('list files with metadata without downloading');
     assert.deepEqual(list.matches.map(row => row.action), ['files.list', 'files.retrieve']);
     assert.equal(discover('download file content').matches[0].action, 'files.content');
+    assert.match(discover('context_length_exceeded').guidance, /later inputs/);
     assert.deepEqual(discover('do not create a response with an uploaded file').matches, []);
 });
 
@@ -417,6 +424,74 @@ test('forecast flags a crowded queue without generating limits or double-countin
     assert.equal(estimateWork({ ...input, mode: 'flex' }).estimatedTokenCost, null);
 });
 
+test('a counted audit can fit on paper and still need to split before tool rounds', () => {
+    const request = { model: 'gpt-6.2-astra', mode: 'standard',
+        forecast: { inputTokens: 892_862, outputTokens: 85_000, multiStep: true },
+        context: { windowTokens: 1_050_000, outputAllowanceTokens: 128_000, usesTools: true,
+            partitioning: 'independent-parts' } };
+    assert.ok(request.forecast.inputTokens + request.context.outputAllowanceTokens < request.context.windowTokens);
+    const wide = estimateWork(request);
+    assert.equal(wide.context.state, 'split-or-replan');
+    assert.equal(wide.context.headroomTokens, 157_500);
+    assert.equal(wide.context.suggestedInitialInputTokens, 764_500);
+    assert.equal(wide.context.plannedOutputTokens, 128_000);
+
+    const smaller = estimateWork({ ...request, forecast: { ...request.forecast, inputTokens: 250_000 },
+        context: { ...request.context, additionalInputTokens: 32_000 } });
+    assert.equal(smaller.context.state, 'within-estimate');
+    assert.equal(smaller.context.plannedTokens, 567_500);
+    assert.equal(smaller.context.suggestedInitialInputTokens, 732_500);
+    const without = { ...request };
+    delete without.context;
+    const legacy = estimateWork(without);
+    assert.equal('context' in legacy, false);
+    assert.deepEqual(wide.checks, legacy.checks);
+    assert.equal(wide.estimatedTokenCost, legacy.estimatedTokenCost);
+});
+
+test('partitioning is an evidence decision separate from context fit', () => {
+    const request = { model: 'fixture', mode: 'standard',
+        forecast: { inputTokens: 940, outputTokens: 20 }, context: { windowTokens: 1000 } };
+    const estimate = partitioning => estimateWork({ ...request, context: { ...request.context, partitioning } });
+    const undecided = estimate(undefined);
+    const independent = estimate('independent-parts');
+    const coupled = estimate('single-context');
+    assert.equal(undecided.context.partitioning, 'undecided');
+    assert.equal(undecided.context.state, 'replan-required');
+    assert.equal(independent.context.state, 'split-or-replan');
+    assert.equal(coupled.context.state, 'replan-single-context');
+    assert.equal(coupled.context.fitsEstimate, false);
+    assert.equal(coupled.context.remainingTokens, independent.context.remainingTokens);
+    assert.deepEqual(coupled.checks, independent.checks);
+    assert.equal(estimate('guess').context.state, 'unverified');
+    assert.equal(estimate(['single-context']).context.state, 'unverified');
+    const fits = estimateWork({ ...request,
+        context: { windowTokens: 1100, partitioning: 'single-context' } });
+    assert.equal(fits.context.state, 'within-estimate');
+    assert.equal(fits.context.partitioning, 'single-context');
+});
+
+test('context forecast keeps exact boundaries, explicit reserves and unknown limits separate', () => {
+    const estimate = (context, inputTokens = 780) => estimateWork({ model: 'fixture', mode: 'standard',
+        forecast: { inputTokens, outputTokens: 20 }, context }).context;
+    const exact = estimate({ windowTokens: 1000, headroomTokens: 150, additionalInputTokens: 25,
+        outputAllowanceTokens: 45 });
+    assert.equal(exact.remainingTokens, 0);
+    assert.equal(exact.fitsEstimate, true);
+    assert.equal(exact.headroomBasis, 'caller-supplied');
+    assert.equal(estimate({ windowTokens: 1000, headroomTokens: 150, additionalInputTokens: 25,
+        outputAllowanceTokens: 45 }, 781).remainingTokens, -1);
+    const defaultPlan = estimate({ windowTokens: 1000, outputAllowanceTokens: 0 });
+    assert.equal(defaultPlan.headroomTokens, 80);
+    assert.equal(defaultPlan.plannedOutputTokens, 20);
+    assert.equal(estimate({ windowTokens: 1000, additionalInputTokens: -1 }).state, 'unverified');
+    assert.equal(estimate({ windowTokens: 1000, usesTools: 'true' }).state, 'unverified');
+    assert.equal(estimate({ windowTokens: 1000, headroomTokens: 1100 }).suggestedInitialInputTokens, 0);
+    assert.equal(estimate({ windowTokens: 0 }).state, 'unverified');
+    assert.equal(estimate({ windowTokens: Number.MAX_SAFE_INTEGER }, Number.MAX_SAFE_INTEGER).reason,
+        'context-forecast-out-of-range');
+});
+
 test('peak TPM uses the maximum supplied estimate and reports only fresh scoped fit', () => {
     const before = new Date(Date.now() - 60_000).toISOString();
     const after = new Date(Date.now() + 60_000).toISOString();
@@ -534,11 +609,11 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     }
     const endpoint = '/v1/responses';
     const requests = ['Done', 'done'].map(custom_id => ({ custom_id, method: 'POST', url: endpoint,
-        body: { model: 'fixture', temperature: 0.125 } }));
+        body: { model: 'fixture', input: 'fixture', temperature: 0.125 } }));
     const originalLine = JSON.stringify(requests[1]).replace('0.125', '0.125000000000000000000001');
     const original = await artifact('input.jsonl', 'file-in', [requests[0], originalLine]);
     const output = await artifact('output.jsonl', 'file-out',
-        [{ custom_id: 'Done', response: { status_code: 200, body: { object: 'response', status: 'completed',
+        [{ custom_id: 'Done', response: { status_code: 200, body: { object: 'response', status: 'completed', id: 'resp_done', model: 'fixture',
             output: [{ id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] }] } } }]);
     const errors = await artifact('error.jsonl', 'file-error',
         [{ custom_id: 'done', response: null, error: { code: 'batch_expired' } }]);
@@ -555,6 +630,11 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     await assert.rejects(planBatchRecovery({
         wait: { ...batchWait, data: { batch, files: conflictingFiles } }, input, retryPath,
     }));
+    await assert.rejects(readFile(retryPath), { code: 'ENOENT' });
+    const badBody = await artifact('missing.jsonl', 'file-in', [requests[0], { ...requests[1], body: {} }]);
+    const invalid = await planBatchRecovery({ wait: batchWait, input: { ...input, data: badBody }, retryPath });
+    assert.equal(invalid.canPublish, false);
+    assert.deepEqual(invalid.invalidRetryIds, ['done']);
     await assert.rejects(readFile(retryPath), { code: 'ENOENT' });
     const plan = await planBatchRecovery({ wait: batchWait, input, retryPath });
     assert.equal(plan.submitted, false);
@@ -597,7 +677,7 @@ test('Batch evidence rejects duplicate members in receipts and all joined rows',
     const endpoint = '/v1/responses';
     const request = '{"custom_id":"one","method":"POST","url":"/v1/responses","body":{"model":"fixture"}}';
     const response = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body: {
-        object: 'response', status: 'completed', output: [
+        object: 'response', id: 'resp_one', model: 'fixture', status: 'completed', output: [
             { id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
         ],
     } } });
@@ -812,6 +892,10 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
         { output: noMatch, status: 'comparison_failed', transportCompleted: true, expectedOutputsMatched: false, exitCode: 1 },
         { output: null, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
         { output: pass, itemText: pass, status: 'completed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 0 },
+        { output: pass, parent: 'resp_ws1', status: 'completed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 0 },
+        { output: pass, parent: 'resp_foreign', status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
+        { output: pass, reused: true, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
+        { output: pass, model: 'different', status: 'comparison_failed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 1 },
         { output: pass, itemText: noMatch, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
     ];
     const originalExitCode = process.exitCode;
@@ -820,7 +904,8 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             process.exitCode = 0;
             function terminal(id) {
                 if (expected.output === null) return { type: 'response.incomplete', response: { id, object: 'response', status: 'incomplete' } };
-                return { type: 'response.completed', response: { id, object: 'response', status: 'completed', usage: expected.usage, output: [
+                return { type: 'response.completed', response: { id, object: 'response', status: 'completed', model: expected.model ?? 'fixture', usage: expected.usage,
+                    ...(id === 'resp_ws2' && expected.parent ? { previous_response_id: expected.parent } : {}), output: [
                     { id: 'msg_qualified', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expected.output }] },
                 ] } };
             }
@@ -838,7 +923,7 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
                     queueMicrotask(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); });
                 }
                 send() {
-                    for (const row of observed('resp_ws' + ++this.turns)) {
+                    for (const row of observed(expected.reused ? 'resp_http1' : 'resp_ws' + ++this.turns)) {
                         const data = JSON.stringify(row);
                         queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
                     }
@@ -858,7 +943,11 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             assert.equal(data.status, expected.status);
             assert.equal(data.transportCompleted, expected.transportCompleted);
             assert.equal(data.expectedOutputsMatched, expected.expectedOutputsMatched);
-            assert.equal(data.comparisonAvailable, expected.expectedOutputsMatched === true);
+            assert.equal(data.transportComparable, expected.expectedOutputsMatched === true);
+            assert.equal(data.comparisonAvailable, expected.expectedOutputsMatched === true && !expected.model);
+            if (expected.model) assert.equal(data.modelState, 'different-identifier');
+            if (expected.parent === 'resp_foreign') assert.equal(data.arms.websocket.localCode, 'response_parent_mismatch');
+            if (expected.reused) assert.equal(data.arms.websocket.localCode, 'response_identity_mismatch');
             assert.equal(data.usageState, expected.usageState ?? 'incomplete');
             if (expected.usageState === 'unverified') {
                 for (const arm of Object.values(data.arms)) {

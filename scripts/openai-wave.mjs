@@ -38,7 +38,7 @@ export async function verifyWave(file, size, signal) {
         throw invalid();
     }
     let alignment, channels, sampleBytes, factFrames, sampleRate;
-    let linear = false;
+    let linear = false, codec = 'unassessed';
     for (let chunks = 0; offset < size; chunks++) {
         if (chunks >= 65536) throw invalid();
         const chunk = await read(offset, 8);
@@ -69,6 +69,7 @@ export async function verifyWave(file, size, signal) {
                 }
             }
             if (encoding === pcm || encoding === ieeeFloat) {
+                codec = encoding === pcm ? 'pcm' : 'ieee-float';
                 linear = true;
                 if (!bits || bits % 8 || !validBits || validBits > bits ||
                     alignment !== channels * bits / 8 || format.readUInt32LE(8) !== sampleRate * alignment) throw invalid();
@@ -90,5 +91,5 @@ export async function verifyWave(file, size, signal) {
             (factFrames === 0xffffffff && extendedFrames !== frames) ||
             (factFrames > 0 && factFrames !== 0xffffffff && BigInt(factFrames) !== frames)) throw invalid();
     }
-    return { channels, ...(linear ? { durationSeconds: sampleBytes / alignment / sampleRate } : {}) };
+    return { channels, codec, decoded: false, ...(linear ? { durationSeconds: sampleBytes / alignment / sampleRate } : {}) };
 }

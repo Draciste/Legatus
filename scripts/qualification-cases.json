@@ -22,6 +22,7 @@
     "steering observes the continuation and records no second create on queued, pending or lost acknowledgement"
   ],
   "scripts/tests/release-maintenance.test.mjs": [
+    "managed verification rejects changed bytes before startup and accepts restored files",
     "MCP status identifies a first-install candidate while the selection is empty",
     "bootstrap verifies legacy releases without an SDK validator and without network access",
     "external apply requires an absolute managed home with an active release",
@@ -35,5 +36,19 @@
     "discovery identifies available MCP routes and honors content constraints",
     "MCP paged result reading preserves UTF-8 boundaries and expires changed file versions",
     "WebSocket pilot distinguishes transport completion, content mismatch and incomplete transport"
+  ],
+  "scripts/tests/evidence-contracts.test.mjs": [
+    "model list and detail share a single safe segment without widening resource IDs",
+    "completed contradictions retain identity and cannot feed the next consumer over JSON or SSE",
+    "Batch binds response identities across rows in both wait and recovery",
+    "session acknowledgements do not certify budget or authorise the next turn",
+    "forecast floors survive malformed modes and switches and unrelated rate evidence",
+    "negative funding observations cannot certify a positive balance or veto another source",
+    "host inventory distinguishes calendar validity, recency and exact installed component names",
+    "catalogued minimum fields reject omissions locally and canonical discovery survives aliases",
+    "stable instructions are not duplicated by either request builder and encoded file cues stay local",
+    "image size conflicts retain canvas evidence without publishing the wrong bytes",
+    "WAV structure and transcript agreement remain independent of successful decoding",
+    "missing cost evidence and unconfirmed requested access do not imply readiness"
   ]
 }

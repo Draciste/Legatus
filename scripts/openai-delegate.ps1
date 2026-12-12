@@ -23,7 +23,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OpenAiPlatform.ps1')
 if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select a filesystem working directory.' }
 if ($Action -eq 'Submit') {
-    $requestJson = ConvertTo-OpenAiDelegationRequest $Request
+    $requestedExecution = $null
+    $requestJson = ConvertTo-OpenAiDelegationRequest $Request ([ref]$requestedExecution)
     $stableText = if ($StableInstructionsPath) {
         Read-OpenAiStableInstructions $StableInstructionsPath
     } else { '' }
@@ -197,6 +198,8 @@ function Save-Observation([string]$Wire, $Observed, [switch]$FromDisk) {
     }
     $current.responseId = $Observed.id
     $current.responseStatus = $Observed.status
+    $current['observedExecution'] = $Observed.executionSettings
+    if (!$FromDisk) { $current['executionObservedAt'] = [DateTimeOffset]::UtcNow.ToString('o') }
     [void]$current.Remove('retrievalFailure')
     $safetyOutcome = $Observed.receipt['safetyOutcome']
     if ($safetyOutcome -cin 'provider-cyber-policy','content-refusal','content-filter') {
@@ -299,6 +302,28 @@ function Show-Current([string]$State, $Submitted = $false) {
     }
     $outputVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Output' }
     $usageVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Usage' }
+    $execution = if ($current.responseId) {
+        $requested = $current['requestedExecution']
+        $observed = if ($verifiedPath) { $fileResult.executionSettings }
+            elseif ($current['storageVerification'] -ne 'conflicting') { $current['observedExecution'] }
+        $phase = if ($current['retrievalFailure'] -or $current['storageVerification'] -eq 'conflicting' -or
+            $State -in 'terminal_observation_conflict','local_result_invalid') { 'unconfirmed' }
+            elseif ($current.state -eq 'terminal') { 'terminal' }
+            elseif ($current.responseStatus -ceq 'in_progress') { 'running' }
+            elseif ($current.responseStatus -ceq 'queued') { 'accepted-queued' }
+            else { 'unconfirmed' }
+        $comparison = @{}
+        foreach ($field in 'model','reasoningEffort') {
+            $comparison[$field] = if (!$requested -or !$observed -or !$requested[$field] -or !$observed[$field]) { 'unverified' }
+                elseif ($requested[$field] -ceq $observed[$field]) { 'exact-match' }
+                else { 'different' }
+        }
+        @{
+            phase = $phase; requested = $requested; observed = $observed
+            parameterComparison = $comparison
+            observedAt = if ($observed) { $current['executionObservedAt'] }
+        }
+    }
     [pscustomobject]@{
         pool = $Pool; state = $State; submitted = $Submitted
         attempt = $current.attempt; responseId = $current.responseId
@@ -307,6 +332,7 @@ function Show-Current([string]$State, $Submitted = $false) {
         dispatchOutcome = if ($current.responseId) { 'accepted_with_id' } else { $current['dispatchOutcome'] }
         remoteTerminal = $current.state -eq 'terminal'
         responseStatus = $current.responseStatus; providerError = $current.providerError
+        execution = $execution
         providerHttpStatus = $current['providerHttpStatus']; providerErrorType = $current['providerErrorType']
         quotaCategory = $current['quotaCategory']; quotaReview = $current['quotaReview']
         billing = Get-OpenAiBillingFailure $current.providerError $current['providerErrorType']
@@ -319,6 +345,17 @@ function Show-Current([string]$State, $Submitted = $false) {
         resultPublicationError = $current['resultPublicationError']; observationPersistence = $current['observationPersistence']
         resultSha256 = if ($resultState -eq 'verified') { $current['resultSha256'] }
         resultIntegrity = if ($resultState -eq 'verified') { 'sha256' } elseif ($resultState -eq 'unverified') { 'identity-only' }
+        responseOutputKinds = if ($verifiedPath -and $outputVerification -and $outputVerification.state -ceq 'verified') {
+            ,@($fileResult.receipt['responseOutputKinds'])
+        }
+        nextStep = if ($State -eq 'terminal' -and $current.responseStatus -ceq 'completed' -and $resultState -eq 'verified' -and
+            !$current.providerError -and $outputVerification -and $outputVerification.state -ceq 'verified' -and
+            (!$usageVerification -or $usageVerification.state -cne 'unverified') -and $execution -and
+            $execution.parameterComparison.model -ceq 'exact-match' -and
+            (!$execution.requested['reasoningEffort'] -or $execution.parameterComparison.reasoningEffort -ceq 'exact-match')) { 'inspect-output' }
+            elseif ($execution -and $execution.phase -in 'running','accepted-queued' -and
+                $execution.parameterComparison.model -cne 'different' -and $execution.parameterComparison.reasoningEffort -cne 'different') { 'monitor' }
+            else { 'review' }
         responseOutputVerification = $outputVerification
         responseUsageVerification = $usageVerification
         retrievalFailure = $current['retrievalFailure']
@@ -589,6 +626,7 @@ try {
     $current = [ordered]@{ version = 1; attempt = [Guid]::NewGuid().ToString('N'); state = 'dispatching'
         responseId = $null; responseStatus = $null; providerError = $null; rateHeaders = $null
         observedAt = $null; capacityReview = $false; workId = $WorkId; projectHint = $ProjectHint
+        requestedExecution = $requestedExecution
         dispatchOutcome = 'effect_unknown'; requestKey=$requestKey; requestKeyVersion=1; clientRequestId=[Guid]::NewGuid().ToString('N') }
     $attemptDirectory = [IO.Directory]::CreateDirectory((Join-Path $root $current.attempt)).FullName
     $checkpoint = Join-Path $attemptDirectory 'submit.jsonl'

@@ -63,12 +63,17 @@ Batch pricing before treating a queued request as cheaper.
   `custom_id` values. Submit once, save the batch and input file IDs, and retrieve
   both output and error files when present. Match results by `custom_id` and
   account for failed, expired, and missing rows before retrying specific work.
+  When submitting more than one Batch, check the startup of each submitted part.
+  See [Batch startup and available evidence](api-workflows.md#check-batch-startup).
 
-Before dispatch, use the helper's optional `-CheckpointPath` in the task's
-existing checkpoint directory. Record the accepted IDs, project, selected mode/window, submission time and
-work mapping in the task's existing checkpoint so Codex can resume after an
+If you want a helper receipt, set `-CheckpointPath` before dispatch to a
+new JSONL file in an existing directory. Never point it at the task record.
+With or without that option, record accepted IDs, project, selected mode/window,
+submission time and work mapping in the task record for recovery after an
 interruption. Report queued work as pending, and use the parent skill's recovery
 procedure if submission is uncertain. If a limit blocks admission, wait for
-capacity or resize coherent chunks. Surface a fallback that would materially
+capacity or replan the route. Resize individual work items when the evidence
+allows [independent parts](delegation.md#decide-whether-the-work-can-be-split).
+Surface a fallback that would materially
 change the expected price or delivery time before using it. Check completed
 results against the task and use project usage and billing for actual charges.

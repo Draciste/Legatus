@@ -32,7 +32,12 @@ $sid = $started.data.id
 
 Choose one input. Use `-Request` for a PowerShell dictionary, `-Json` for a
 JSON object, or `-RequestPath` for a local UTF-8 JSON file. Review the catalogue
-for required path parameters. The request and stable instructions have separate
+for local requirements. `required` can include path and body fields. For actions
+with examples, `bodyRequired` lists fields to put in the request, `schemaSource`
+names the SDK version checked and `launcherSupplies` identifies separate inputs
+such as `file` from `inputFile`. `exampleRequest` illustrates the shape. Replace
+sample values before use. `schemaCoverage` is partial, especially for alternative
+and conditional fields. The request and stable instructions have separate
 16 MiB and 1 MiB input limits. The launcher also checks the complete 36 MiB
 UTF-8 invocation envelope before starting the SDK. JSON escaping can make
 an individual input within its limit exceed the envelope budget. The default response includes API data and a
@@ -222,6 +227,15 @@ the application side of the Agents API.
 - [Files and artifacts](https://developers.openai.com/api/docs/guides/agents-api/environments/files)
 - [Self-hosted executor](https://developers.openai.com/api/docs/guides/agents-api/environments/self-hosted)
 - [TypeScript API reference](https://developers.openai.com/api/reference/typescript/resources/beta/subresources/agents)
+
+## Session acceptance and use
+
+Read [the result decision table](api-workflows.md#decide-what-to-use) before
+starting a turn. A created session can still report an unconfirmed program or
+budget. Compare `sessionBudget.verification` and `consumptionState` separately.
+`not-reported` is unknown spend. `invalid` or `over-limit` requires review.
+An incomplete Admin cost row can set `adminMetricVerification` to `unverified`.
+Do not count missing cost or currency as zero.
 
 ## Runtime maintenance
 

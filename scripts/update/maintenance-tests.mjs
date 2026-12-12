@@ -14,7 +14,7 @@ import {
   symlink,
   chmod
 } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { schedule } from './schedule.mjs';
 import { product } from './product.mjs';
 import { activate, autoEligible, contract, rollback, verifySelection } from './managed.mjs';
@@ -44,6 +44,54 @@ async function temp(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+test('passive update status identifies an absent local lock owner without removing its lock',async t=>{
+  const home=await temp(t);
+  const probe=spawnSync(process.execPath,['-p','process.pid'],{encoding:'utf8',windowsHide:true});
+  assert.equal(probe.status,0,probe.stderr);
+  const owner={pid:Number(probe.stdout.trim()),host:os.hostname(),since:new Date(0).toISOString()};
+  const file=path.join(home,'update.lock');
+  await writeFile(file,JSON.stringify(owner));
+  const ctx=await context(source);
+  const observed=await status({...ctx,stateDir:home});
+  assert.equal(observed.maintenanceOwner?.state,'pid-absent');
+  assert.equal(observed.passiveCheckBlock,'maintenance-lock');
+  assert.match(announcement(observed),/local PID is absent/);
+  await assert.rejects(lock(home,()=>assert.fail('stale lock admitted a writer')),{code:'UPDATE_LOCKED'});
+  const foreign={...owner,host:'remote-host.fixture'};
+  await writeFile(file,JSON.stringify(foreign));
+  assert.equal((await status({...ctx,stateDir:home})).maintenanceOwner?.state,'unverified');
+  assert.deepEqual(JSON.parse(await readFile(file,'utf8')),foreign);
+});
+test('an unresolved lock cannot be hidden by a cached success, null or PID reuse', async t => {
+  const dir = await temp(t);
+  const ctx = { stateDir: dir, root: dir, local: '0.3.9', managed: null, ownership: 'git' };
+  const file = path.join(dir, 'update.lock');
+  const observed = Date.now() - 3 * day;
+  const cache = { release: { value: { version: ctx.local }, at: observed } };
+  for (const [body, state] of [
+    ['null', 'unverified'], ['false', 'unverified'], ['{', 'unverified'],
+    [JSON.stringify({ host: 'elsewhere.invalid', pid: process.pid, since: new Date().toISOString() }), 'unverified'],
+    [JSON.stringify({ host: os.hostname(), pid: process.pid, since: new Date().toISOString() }), 'pid-present']
+  ]) {
+    await writeFile(file, body);
+    const result = await status(ctx, cache);
+    assert.equal(result.maintenanceOwner.state, state);
+    assert.equal(result.available, 'current');
+    assert.equal(result.passiveCheckBlock, 'maintenance-lock');
+    assert.equal(result.passiveRefreshEligible, false);
+    assert(result.releaseAgeMs >= 3 * day);
+    assert.equal(await readFile(file, 'utf8'), body);
+  }
+  await rm(file);
+  assert.equal((await status(ctx, cache)).maintenanceLock, null);
+  if (process.platform === 'win32' && /^[A-Za-z0-9._-]+$/.test(os.hostname())) {
+    const owner = { host: os.hostname().toUpperCase(), pid: process.pid, since: new Date().toISOString() };
+    await writeFile(file, JSON.stringify(owner));
+    assert.equal((await status(ctx, cache)).maintenanceOwner.state, 'pid-present');
+    await assert.rejects(lock(dir, () => assert.fail('same PID bypassed the writer')),
+      e => e.code === 'UPDATE_LOCKED' && e.ownerObservation.state === 'pid-present');
+  }
+});
 const reported = (version) => ({
   tag_name: 'v' + version,
   id: 42,
@@ -342,6 +390,21 @@ test('MCP status identifies a first-install candidate while the selection is emp
   const unselected = await cachedStatus(dir, undefined, version);
   assert.equal(unselected.clientObservation.selection, 'using-other-version');
   assert.equal(unselected.active, '0.3.1');
+});
+
+test('managed verification rejects changed bytes before startup and accepts restored files', async (t) => {
+  const home = await fixtureHome(t);
+  await seed(home, fixtureStage());
+  const verify = () => execute(['verify', '--to', home]);
+  assert.equal((await verify()).files.state, 'match');
+  const cfg = path.join(home, 'releases', '0.3.1', product.meta);
+  const saved = await readFile(cfg);
+  await writeFile(cfg, Buffer.concat([saved, Buffer.from(' ')]));
+  const fail = await verify();
+  assert.equal(fail.state, 'inventory-unverified');
+  assert.equal(fail.entries, 'not-started');
+  await writeFile(cfg, saved);
+  assert.equal((await verify()).ok, true);
 });
 
 test('bootstrap verifies legacy releases without an SDK validator and without network access', async (t) => {

@@ -45,9 +45,12 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
             Math.floor(parseZonedTime(row.checkedAt) / 86400000) !== Math.floor(now / 86400000);
         const fresh = checkedAt <= nowNs && nowNs <= validUntil && !dailyWindowChanged;
         const expired = expiresAt !== null && expiresAt <= nowNs;
-        const unavailable = row.available === false || row.outcome === 'credits_exhausted' || signedBalance;
+        const negative = ['credits_exhausted', 'insufficient_quota', 'billing_hard_limit_reached',
+            'billing_not_active', 'permission_denied', 'insufficient_permissions', 'access_denied']
+            .includes(row.outcome?.trim().toLowerCase());
+        const unavailable = row.available === false || negative || signedBalance;
         const contradictory = (unavailable && row.remaining > 0) ||
-            (row.available === true && (row.outcome === 'credits_exhausted' || signedBalance));
+            (row.available === true && (negative || signedBalance));
         const eligible = row.kind !== 'daily-sharing' || (sharingEligible === true && row.modelGroup === modelGroup);
         const estimateFits = !applicable || !fresh || expired || unavailable || !eligible || unit !== row.unit ||
             estimatedAmount == null || row.remaining == null ? null : estimatedAmount <= row.remaining;

@@ -172,6 +172,7 @@ function gifStructure(bytes) {
 
 function jpegStructure(bytes) {
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+    let width, height;
     let at = 2, components, needsLines = false, hasDnl = false, scans = 0, scanData = false, inEntropy = false;
     while (at < bytes.length) {
         if (inEntropy) {
@@ -184,7 +185,7 @@ function jpegStructure(bytes) {
         const marker = bytes[at++];
         if (inEntropy && marker === 0) { scanData = true; continue; }
         if (inEntropy && marker >= 0xd0 && marker <= 0xd7) continue;
-        if (marker === 0xd9) return Boolean(components) && !needsLines && scanData && at === bytes.length;
+        if (marker === 0xd9) return Boolean(components) && !needsLines && scanData && at === bytes.length && { width, height };
         if (!marker || marker === 0xd8 || at + 2 > bytes.length) return false;
         const size = bytes.readUInt16BE(at);
         if (size < 2 || at + size > bytes.length) return false;
@@ -196,11 +197,14 @@ function jpegStructure(bytes) {
                 if (components.has(bytes[i])) return false;
                 components.add(bytes[i]);
             }
-            needsLines = bytes.readUInt16BE(at + 3) === 0;
+            width = bytes.readUInt16BE(at + 5);
+            height = bytes.readUInt16BE(at + 3);
+            needsLines = height === 0;
             hasDnl = false;
             scans = 0;
         } else if (marker === 0xdc) {
             if (!inEntropy || !scanData || scans !== 1 || hasDnl || size !== 4 || !bytes.readUInt16BE(at + 2)) return false;
+            height = bytes.readUInt16BE(at + 2);
             needsLines = false;
             hasDnl = true;
         } else if (inEntropy && needsLines) {
@@ -225,7 +229,7 @@ function jpegStructure(bytes) {
 
 function webpChunks(bytes, start, end, frame) {
     let pixels = false, animated = false, animationHeader = false, animationFrames = 0, alpha = false;
-    let canvas = frame;
+    let canvas = frame, dimensions;
     for (let at = start; at < end;) {
         if (at + 8 > end) return false;
         const type = bytes.toString('latin1', at, at + 4);
@@ -237,12 +241,14 @@ function webpChunks(bytes, start, end, frame) {
                 bytes.subarray(data + 3, data + 6).toString('hex') !== '9d012a') return false;
             const width = bytes.readUInt16LE(data + 6) & 0x3fff, height = bytes.readUInt16LE(data + 8) & 0x3fff;
             if (!width || !height || (canvas && (canvas.width !== width || canvas.height !== height))) return false;
+            dimensions = { width, height };
             pixels = true;
         } else if (type === 'VP8L') {
             if (pixels || animated || alpha || size <= 5 || bytes[data] !== 0x2f) return false;
             const header = bytes.readUInt32LE(data + 1);
             if (header >>> 29 || (canvas &&
                 (canvas.width !== (header & 0x3fff) + 1 || canvas.height !== ((header >>> 14) & 0x3fff) + 1))) return false;
+            dimensions = { width: (header & 0x3fff) + 1, height: ((header >>> 14) & 0x3fff) + 1 };
             pixels = true;
         } else if (type === 'VP8X') {
             if (frame || size !== 10 || at !== start) return false;
@@ -269,7 +275,7 @@ function webpChunks(bytes, start, end, frame) {
         }
         at = next;
     }
-    return animated ? !pixels && animationFrames > 0 : pixels;
+    return (animated ? !pixels && animationFrames > 0 : pixels) && (canvas ?? dimensions);
 }
 
 function webpStructure(bytes) {
@@ -296,11 +302,29 @@ export function checkSvgParser(SaxesParser) {
     throw Error('The SVG XML parser did not reject an incomplete document.');
 }
 
+export function imageSizeEvidence(details, requested, reported) {
+    // Encoded canvas only. EXIF display orientation is not a size conversion.
+    const expected = [requested, reported].filter(v => typeof v === 'string' && /^[1-9]\d*x[1-9]\d*$/.test(v));
+    const observedSize = details?.width && details.height ? details.width + 'x' + details.height : null;
+    const state = new Set(expected).size > 1 || observedSize && expected.some(v => v !== observedSize)
+        ? 'mismatch' : !observedSize ? 'unverified' : expected.length ? 'matched' : 'observed';
+    return { observedSize, state };
+}
+
+export function rasterFormat(bytes) {
+    return bytes.subarray(0, 8).toString('hex') === pngMagic ? 'png' :
+        bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' :
+            bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' :
+                bytes.toString('ascii', 0, 3) === 'GIF' ? 'gif' : null;
+}
+
 export function verifyImageStructure(bytes, format, SaxesParser) {
     const probe = { png: pngStructure, jpeg: jpegStructure, gif: gifStructure, webp: webpStructure, svg: svgStructure }[format];
     try {
         const valid = probe(bytes, SaxesParser);
-        if (valid) return format === 'png' ? valid : {};
+        if (valid && format === 'png') return { ...valid, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+        if (valid && format === 'gif') return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+        if (valid) return format === 'svg' ? {} : valid;
     } catch (error) {
         throw Error('Image bytes failed structural validation for ' + format + '.', { cause: error });
     }

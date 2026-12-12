@@ -143,8 +143,10 @@ availability depends on the selected OpenAI project and credentials.
    [Admin reads](references/platform-billing.md#optional-admin-usage-and-costs)
    cover recorded usage and costs with authorized admin credentials.
 
-Run `node scripts/openai-agents.mjs catalog` for the exact supported actions
-and their arguments. For one targeted lookup, use
+Run `node scripts/openai-agents.mjs catalog` for supported actions
+and their local input requirements. The catalog covers part of each API schema.
+For example, `embeddings.create` lists `model` and `input` under `bodyRequired`.
+An empty `required` list does not guarantee that an empty request is valid. For one targeted lookup, use
 `node scripts/openai-workbench.mjs discover responses.retrieve`. The
 workbench and read-only MCP show which actions use the network, mutate remote
 state, or can start provider work. Confirm the selected project's access when
@@ -229,7 +231,10 @@ printf '%s\n' '{"action":"models.list"}' | node scripts/openai-agents.mjs
 
 In PowerShell use `'{"action":"models.list"}' | node scripts/openai-agents.mjs`.
 
-Use `node scripts/openai-agents.mjs catalog` to check the fields of an action.
+Check the action's `exampleRequest` where available and verify conditional
+fields against the current API reference. After a call, distinguish acceptance
+from usable output. For example, a completed Response can contain only a
+refusal. See [how to decide what to use](references/api-workflows.md#decide-what-to-use).
 The outer invocation has an `action`, optional `id`, and a `request`
 object for API parameters. Omitting `request` means `{}`. Set
 `timeoutSeconds` to an integer from 1 to 86400 to select the local deadline.

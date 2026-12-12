@@ -66,6 +66,10 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     Assert-Equal ((Write-LocalApiResult $emptyMessage @{} 'application/json' $null).receipt.responseOutputKinds -join ',') 'empty' 'Empty output should stay distinct from usable text.'
     foreach ($case in @(
         @{ Field = 'responseOutputIssue'; Reason = 'output-message-role'; Body = $verifiedMessage.Replace('"assistant"', '"user"') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-error-conflict'; Body = $verifiedMessage.Replace('"output":','"error":{"code":"server_error"},"output":') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-incomplete-conflict'; Body = $verifiedMessage.Replace('"output":','"incomplete_details":{},"output":') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-message-content'; Body = $verifiedMessage.Replace('"output_text"','"input_text"') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-item-unassessed'; Body = $verifiedMessage.Replace('"message"','"future_item"') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-message-role'; Body = $verifiedMessage.Replace('"role":"assistant",', '') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-item-id'; Body = $verifiedMessage.Replace('"id":"msg_fixture",', '') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-item-status'; Body = $verifiedMessage.Replace('"role":"assistant"', '"role":"assistant","status":"in_progress"') },
