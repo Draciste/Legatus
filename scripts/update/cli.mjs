@@ -11,6 +11,7 @@ import {
   json,
   lock,
   marker,
+  metadataBytes,
   modes,
   readRelease,
   request,
@@ -21,7 +22,7 @@ import {
 } from './core.mjs';
 import { product } from './product.mjs';
 import { randomUUID } from 'node:crypto';
-import { copyFile, readFile, realpath } from 'node:fs/promises';
+import { copyFile, realpath } from 'node:fs/promises';
 import { at, diagnostic, fault } from './diagnostics.mjs';
 import { dependencies, hostFreshness, inventoryNames, inventorySource } from './inventory.mjs';
 const productTTL = day,
@@ -205,7 +206,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
   }
   if (!current && order === 0 && release.manifestSha256 && ctx.root) {
     try {
-      const inventory = await readFile(path.join(ctx.root, 'RELEASE-BUILD.json'));
+      const inventory = await metadataBytes(path.join(ctx.root, 'RELEASE-BUILD.json'));
       identity = digest(inventory) === release.manifestSha256 ? 'matching-manifest' : 'identity-conflict';
     } catch (error) {
       if (error.code !== 'ENOENT') identity = 'identity-conflict';

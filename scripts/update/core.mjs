@@ -18,12 +18,18 @@ export function compare(a, b) {
     bv = b.split('.').map(Number);
   return av[0] - bv[0] || av[1] - bv[1] || av[2] - bv[2];
 }
+export async function metadataBytes(file) {
+  const stat = await lstat(file);
+  const limit = 4 * 1024 * 1024;
+  if (!stat.isFile() || stat.size > limit)
+    throw Error('Invalid metadata file: ' + path.basename(file));
+  const bytes = await readFile(file);
+  if (bytes.length > limit) throw Error('Invalid metadata file: ' + path.basename(file));
+  return bytes;
+}
 export async function json(file, fallback) {
   try {
-    const stat = await lstat(file);
-    if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
-      throw Error('Invalid metadata file: ' + path.basename(file));
-    return JSON.parse(await readFile(file, 'utf8'));
+    return JSON.parse((await metadataBytes(file)).toString('utf8'));
   } catch (e) {
     if (e.code === 'ENOENT' && arguments.length > 1) return fallback;
     throw e;

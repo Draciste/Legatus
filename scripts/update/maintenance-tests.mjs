@@ -920,12 +920,27 @@ test('transport filtering, delivery failure, competing clients and unrelated dep
 });
 test('reject ambiguous choices, stale targets and corrupt policy without changing settings or auto-installing', async t => {
   const {ctx, run, put} = await offerFixture(t);
+  const policyFile = path.join(ctx.stateDir,'notifications.json');
+  const untouched = async () => {
+    await assert.rejects(readFile(policyFile), {code:'ENOENT'});
+    assert.equal((await run('status')).notifications[0].state,'ready');
+  };
   for (const hours of [undefined,'0','-1','1.5','1e2','8761','NaN','１','1h']) {
-    await assert.rejects(run('snooze','--version','1.2.4','--hours',hours));
+    await assert.rejects(run('snooze','--version','1.2.4','--hours',hours),
+      hours === undefined ? /Missing --hours value/ : /Specify --hours as an integer/);
+    await untouched();
   }
-  for(const args of [['skip'],['skip','--version','01.2.4'],['skip','--version','1.2.4','--version','1.2.5'],
-      ['remind','--version','1.2.9'],['skip','--version','1.2.4','--dependency','unknown'],
-      ['skip','--version','1.2.4','--hours','4']]) await assert.rejects(run(...args));
+  for(const [args, reason] of [
+    [['skip'], /Specify the exact offered --version/],
+    [['skip','--version','01.2.4'], /Invalid or conflicting stable version/],
+    [['skip','--version','1.2.4','--version','1.2.5'], /repeated option: --version/],
+    [['remind','--version','1.2.9'], /No matching offer/],
+    [['skip','--version','1.2.4','--dependency','unknown'], /No matching offer/],
+    [['skip','--version','1.2.4','--hours','4'], /repeated option: --hours/]
+  ]) {
+    await assert.rejects(run(...args), reason);
+    await untouched();
+  }
   assert.equal((await run('status')).notifications[0].state,'ready');
   assert.equal((await run('--help')).default,'notify');
   for(const name of ['skip','snooze','remind']) {
@@ -942,7 +957,7 @@ test('reject ambiguous choices, stale targets and corrupt policy without changin
   await writeFile(file,'{"entries":');
   assert.equal((await run('tick')).automaticHold,'invalid-notifications');
   assert.match(announcement(await run('status')),/notifications\.json/);
-  await assert.rejects(run('skip','--version','1.2.4'));
+  await assert.rejects(run('skip','--version','1.2.4'), SyntaxError);
   assert.equal(await readFile(file,'utf8'),'{"entries":');
   assert.equal((await run('status')).mode,'auto');
 });
@@ -1145,5 +1160,25 @@ test('external copies compare local inventory bytes even when version numbers ag
   await writeFile(archive,'other');
   assert.equal((await status(ctx,cache)).available,'identity-conflict');
   await writeFile(archive,'expected');
+  assert.equal((await status(ctx,cache)).identity,'matching-manifest');
+  // Even identical bytes do not make an oversized metadata file acceptable.
+  const large = Buffer.alloc(4 * 1024 * 1024 + 1, 0x20);
+  await writeFile(archive,large);
+  cache.release.value.manifestSha256 = digest(large);
+  assert.equal((await status(ctx,cache)).identity,'identity-conflict');
+  await rm(archive);
+  await mkdir(archive);
+  assert.equal((await status(ctx,cache)).identity,'identity-conflict');
+  await rm(archive,{recursive:true});
+  if (process.platform !== 'win32') {
+    const other = path.join(root,'alternate');
+    await writeFile(other,'expected');
+    cache.release.value.manifestSha256 = digest('expected');
+    await symlink(other,archive);
+    assert.equal((await status(ctx,cache)).identity,'identity-conflict');
+    await rm(archive);
+  }
+  await writeFile(archive,'expected');
+  cache.release.value.manifestSha256 = digest('expected');
   assert.equal((await status(ctx,cache)).identity,'matching-manifest');
 });
