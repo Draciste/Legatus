@@ -62,7 +62,7 @@ test('model list and detail share a single safe segment without widening resourc
 });
 
 test('completed contradictions retain identity and cannot feed the next consumer over JSON or SSE', async () => {
-    const effects = [];
+    const effects = [], checked = [];
     for (const stream of [false, true]) {
         for (const [label, patch] of Object.entries({
             ok: { error: null, incomplete_details: null }, failure: { error: { code: 'server_error' } },
@@ -81,11 +81,14 @@ test('completed contradictions retain identity and cannot feed the next consumer
             const { receipt } = result.last;
             assert.equal(receipt.resourceId, response.id, label);
             assert.equal(result.exit, label === 'ok' ? 0 : 1, label);
+            checked.push([stream, label]);
             if (receipt.nextStep === 'inspect-output' && receipt.responseOutputKinds?.includes('text')) {
                 effects.push([stream, label, response.output[0].content[0].text]);
             }
         }
     }
+    assert.deepEqual(checked, [false,true].flatMap(stream =>
+        ['ok','failure','stopped','mixed','novel'].map(label => [stream,label])));
     assert.deepEqual(effects, [[false, 'ok', '日本'], [true, 'ok', '日本']]);
 });
 
@@ -301,4 +304,43 @@ test('missing cost evidence and unconfirmed requested access do not imply readin
     assert.equal(create.last.receipt.nextStep, 'review');
     assert.equal(create.last.receipt.resourceId, completed.id);
     assert.equal(create.last.receipt.daybreak.configurationState, 'mismatch');
+});
+
+test('model identity and tool outcomes survive the JSON and streaming paths', async () => {
+    const model = 'ft:gpt-4.1:org::id';
+    for (const stream of [false,true]) {
+        const invoke = async (requested, reported, items = []) => {
+            const response = {...completed,model:reported,output:[message,...items]};
+            const events = [{type:'response.created',sequence_number:0,
+                response:{...response,status:'in_progress',output:[]}},
+                {type:'response.completed',sequence_number:1,response}];
+            const reply = stream ? new Response(events.map(event =>
+                'event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n').join(''),
+                {headers:{'content-type':'text/event-stream'}}) : response;
+            const result = await send('responses.create',{request:{...request,model:requested,stream}},reply);
+            assert.equal(result.exit,0);
+            return result.last.receipt;
+        };
+        for (const requested of [model,'m'.repeat(121),'m'.repeat(256)]) {
+            for (const [reported,state] of [[requested,'exact'],['other','different-identifier'],
+                [null,'not-reported'],['bad value','invalid-report']]) {
+                const r = await invoke(requested,reported);
+                assert.equal(r.modelIdentity.requested, requested);
+                assert.equal(r.modelIdentity.state,state);
+                assert.equal(r.nextStep,state==='exact'?'inspect-output':'review');
+            }
+        }
+        for (const [item,kind] of [
+            [{type:'mcp_approval_request',id:'mcpr_a'},'approval-required'],
+            [{type:'mcp_call',error:'failure'},'tool-failed'],
+            [{type:'image_generation_call',status:'failed'},'tool-failed'],
+            [{type:'code_interpreter_call',status:'in_progress'},'tool-pending'],
+            [{type:'web_search_call'},'tool-unverified'],
+            [{type:'mcp_call',id:'mcp_a',status:'completed',output:'ok'},'structured'],
+        ]) {
+            const r = await invoke(model,model,[item]);
+            assert.deepEqual(r.responseOutputKinds,['text',kind]);
+            assert.equal(r.nextStep,kind==='structured'?'inspect-output':'review');
+        }
+    }
 });

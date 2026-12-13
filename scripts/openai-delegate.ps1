@@ -301,6 +301,8 @@ function Show-Current([string]$State, $Submitted = $false) {
         $State = 'local_result_pending'
     }
     $outputVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Output' }
+    $reviewTools = $verifiedPath -and @($fileResult.receipt['responseOutputKinds'] |
+        Where-Object { $_ -cin 'tool-unverified','tool-pending','tool-failed','approval-required' }).Count -gt 0
     $usageVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Usage' }
     $execution = if ($current.responseId) {
         $requested = $current['requestedExecution']
@@ -349,7 +351,7 @@ function Show-Current([string]$State, $Submitted = $false) {
             ,@($fileResult.receipt['responseOutputKinds'])
         }
         nextStep = if ($State -eq 'terminal' -and $current.responseStatus -ceq 'completed' -and $resultState -eq 'verified' -and
-            !$current.providerError -and $outputVerification -and $outputVerification.state -ceq 'verified' -and
+            !$reviewTools -and !$current.providerError -and $outputVerification -and $outputVerification.state -ceq 'verified' -and
             (!$usageVerification -or $usageVerification.state -cne 'unverified') -and $execution -and
             $execution.parameterComparison.model -ceq 'exact-match' -and
             (!$execution.requested['reasoningEffort'] -or $execution.parameterComparison.reasoningEffort -ceq 'exact-match')) { 'inspect-output' }
@@ -363,6 +365,7 @@ function Show-Current([string]$State, $Submitted = $false) {
             elseif ($State -eq 'review_storage') { 'The provider reported conflicting storage evidence. Check the same Response or reconcile the original attempt before any new submission.' }
             elseif ($State -eq 'local_result_unverified') { 'Retain the identity-only result for review. After moving that copy aside, use Status to retrieve the same Response by its saved ID.' }
             elseif ($State -eq 'review_retrieval') { 'Review the effective project, authorization and Response availability, then use Status on the same attempt.' }
+            elseif ($reviewTools) { 'Review tool outcomes or approvals in the saved result before continuing. Do not replay automatically.' }
             elseif (($outputVerification -and $outputVerification.state -eq 'unverified') -or
                 ($usageVerification -and $usageVerification.state -eq 'unverified')) {
                 'Review the saved output and usage verification before relying on the result. Retain the recorded Response ID.'

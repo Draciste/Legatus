@@ -41,7 +41,8 @@ class PublisherTests(unittest.TestCase):
                         steps=[dict(name=step, status="completed", conclusion="success") for step in steps])
 
         self.job = job(20, "Release archive verified", ("Record the archive accepted by every test job",))
-        steps = ("Test Node and MCP", "Test PowerShell compatibility and recovery",
+        steps = ("Extract the exact release archive", "Test release identity and changed files",
+              "Check release version", "Install and qualify the pinned Node runtime", "Test Node and MCP", "Test PowerShell compatibility and recovery",
                  "Test PowerShell fallback discovery and delegation")
         required = [
             ("test (ubuntu-24.04, x64)", steps),
@@ -150,6 +151,17 @@ class PublisherTests(unittest.TestCase):
                     self.invoke()
                 self.publish.assert_not_called()
 
+    def test_every_platform_phase_is_unique_complete_and_required(self):
+        windows = self.platform_jobs[2]
+        steps = windows["steps"]
+        self.assertEqual(len(steps), 8)
+        for i, step in enumerate(steps):
+            for replacement in ([], [step, step], [dict(step, conclusion="skipped")],
+                                [dict(step, conclusion="failure")], [dict(step, status="in_progress")]):
+                broken = dict(windows, steps=steps[:i] + replacement + steps[i+1:])
+                with self.subTest(step=step["name"], variant=replacement), self.assertRaisesRegex(ValueError, "windows"):
+                    self.mod.require_job([broken], windows["name"], self.mod.FULL_SUITE, self.sha, self.run_id)
+
     def test_publisher_reads_later_platform_job_pages_and_rejects_an_incomplete_inventory(self):
         endpoint = f"actions/runs/{self.run_id}/attempts/1/jobs?per_page=100"
         first = [{"id": number, "name": f"other {number}"} for number in range(1000, 1100)]
@@ -251,6 +263,22 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(identity["manifestDigest"], "sha256:" + hashlib.sha256(manifest).hexdigest())
             self.assertEqual(identity["verification"]["state"], "match")
             self.assert_published_assets_verified(base / "bundle", tag, identity["commit"])
+            # Serve only deterministic GitHub metadata in the child. No online fetch.
+            offline = base / "fake-github.mjs"
+            offline.write_text("""
+const [tag, sha, digest] = process.argv.splice(2, 3);
+globalThis.fetch = async url => Response.json(url.endsWith('/releases/latest') ?
+    {tag_name:tag, immutable:true, assets:[{name:'Legatus-'+tag+'.manifest.json',digest}]} :
+    {object:{type:'commit',sha}});
+""", encoding="utf-8")
+            for sha, digest, expected in [
+                    (identity["commit"], identity["manifestDigest"], "same-release-commit"),
+                    ("b" * 40, identity["manifestDigest"], "same-version-different-commit"),
+                    (identity["commit"], "sha256:" + "0" * 64, "inventory-differs")]:
+                cmd = ["node", "--import", offline.as_uri(), status[1], tag, sha, digest, "--require-match"]
+                result = json.loads(run(*cmd, cwd=output, ok=expected == "same-release-commit"))
+                self.assertEqual(result["comparison"], expected)
+                self.assertEqual(result["source"]["verification"]["state"], "match")
             (output / ".gitattributes").write_bytes(b"modified")
             self.assertEqual(json.loads(run(*status, cwd=output, ok=False))["source"]["verification"]["changed"], [".gitattributes"])
             (output / tracked_sample).unlink()

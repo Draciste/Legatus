@@ -1,3 +1,4 @@
+import { choices, choose, notificationStatus, productOffer, validateChoice } from './decisions.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -6,6 +7,7 @@ import {
   compare,
   context,
   day,
+  digest,
   json,
   lock,
   marker,
@@ -19,7 +21,7 @@ import {
 } from './core.mjs';
 import { product } from './product.mjs';
 import { randomUUID } from 'node:crypto';
-import { copyFile, realpath } from 'node:fs/promises';
+import { copyFile, readFile, realpath } from 'node:fs/promises';
 import { at, diagnostic, fault } from './diagnostics.mjs';
 import { dependencies, hostFreshness, inventoryNames, inventorySource } from './inventory.mjs';
 const productTTL = day,
@@ -201,6 +203,14 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
         ? 'matching-receipt'
         : 'identity-conflict';
   }
+  if (!current && order === 0 && release.manifestSha256 && ctx.root) {
+    try {
+      const inventory = await readFile(path.join(ctx.root, 'RELEASE-BUILD.json'));
+      identity = digest(inventory) === release.manifestSha256 ? 'matching-manifest' : 'identity-conflict';
+    } catch (error) {
+      if (error.code !== 'ENOENT') identity = 'identity-conflict';
+    }
+  }
   const missing = Symbol('missing lock');
   const held = await json(path.join(ctx.stateDir, 'update.lock'), missing).catch(() => null);
   // A file containing null, false or invalid JSON still blocks exclusive open.
@@ -210,7 +220,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
   const enabled = !pendingSelection && cfg.mode !== 'manual' && !passiveDisabled();
   const now = Date.now();
   const last = cache.release?.at;
-  return {
+  const result = {
     product: product.name,
     installed: ctx.local,
     ownership: ctx.ownership,
@@ -278,44 +288,57 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
         ? 'This checkout follows its Git remote, branch and local changes. Use update install --to for a separate managed installation.'
         : 'Update this copy through its original installer, or use update install --to for an independent managed installation.'
   };
+  return Object.assign(result, await notificationStatus(ctx, offers(result), specified ?? latest, now));
 }
-export function announcement(s) {
-  const changed = (s.dependencies ?? [])
-    .flatMap(row => (newerCached(row.latest, row.installed) || mediaUpdate(row)) ? [row.name + ' ' + row.latest]
+
+function offers(s) {
+  const dependencies = (s.dependencies ?? [])
+    .flatMap(row => (newerCached(row.latest, row.installed) || mediaUpdate(row)) ? [{kind:'dependency', name:row.name, version:row.latest}]
       : row.host?.present === true && !s.dependenciesError && hostFreshness(row.host.observedAt) === 'fresh' &&
-        newerCached(row.host.latest, row.host.installed) ? [row.name + ' ' + row.host.latest] : [])
-    .sort();
-  const notes = [];
-  if (s.cacheDiagnostic) notes.push(s.cacheDiagnostic);
-  if (s.settingsDiagnostic) notes.push(s.settingsDiagnostic);
-  if (s.maintenanceOwner?.state === 'pid-absent')
-    notes.push('Update refresh is blocked by a maintenance lock whose local PID is absent. Inspect update status and interrupted maintenance before recovering the lock.');
-  if (s.lastInstallation?.state === 'switch-pending' || s.lastInstallation?.state === 'preparing') {
-    if (!s.maintenanceLock)
-      notes.push('Installation has no final receipt. Use update verify for fresh evidence.');
-  } else if (s.lastInstallation?.state === 'failed') {
-    notes.push('The last installation attempt failed. Use update status for the phase and recovery outcome.');
-  }
-  if (s.active && s.active !== s.installed)
-    notes.push(
-      'This process uses ' + s.installed + '. The launcher selects ' + s.active + ' for new clients.'
-    );
+        newerCached(row.host.latest, row.host.installed) ? [{kind:'dependency', name:row.name, version:row.host.latest}] : [])
+    .sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   const current = s.active ?? s.installed;
-  if (
-    s.available !== 'identity-conflict' &&
-    validVersion(s.latest) &&
-    validVersion(current) &&
-    compare(s.latest, current) > 0
-  )
-    notes.push(product.name + ' ' + s.latest + ' is available (installed ' + current + ').');
-  if (s.available === 'identity-conflict')
-    notes.push('The published release identity differs at the same version. Review the installation.');
+  if (s.available !== 'identity-conflict' && validVersion(s.latest) && validVersion(current) &&
+      compare(s.latest, current) > 0) dependencies.unshift(productOffer(s.latest));
+  return dependencies;
+}
+
+export function announcement(s, rows = s.notifications?.filter(row => row.state === 'ready') ?? offers(s),
+                             diagnostics = true) {
+  const notes = [];
+  if (diagnostics) {
+    if (s.notificationDiagnostic) notes.push(s.notificationDiagnostic);
+    if (s.cacheDiagnostic) notes.push(s.cacheDiagnostic);
+    if (s.settingsDiagnostic) notes.push(s.settingsDiagnostic);
+    if (s.maintenanceOwner?.state === 'pid-absent')
+      notes.push('Update refresh is blocked by a maintenance lock whose local PID is absent. Inspect update status and interrupted maintenance before recovering the lock.');
+    if (s.lastInstallation?.state === 'switch-pending' || s.lastInstallation?.state === 'preparing') {
+      if (!s.maintenanceLock)
+        notes.push('Installation has no final receipt. Use update verify for fresh evidence.');
+    } else if (s.lastInstallation?.state === 'failed') {
+      notes.push('The last installation attempt failed. Use update status for the phase and recovery outcome.');
+    }
+    if (s.active && s.active !== s.installed)
+      notes.push(
+        'This process uses ' + s.installed + '. The launcher selects ' + s.active + ' for new clients.'
+      );
+    if (s.available === 'identity-conflict')
+      notes.push('The published release identity differs at the same version. Review the installation.');
+  }
+  if (rows.some(row => row.kind === 'product'))
+    notes.push(product.name + ' ' + s.latest + ' is available (installed ' + (s.active ?? s.installed) + ').');
+  const changed = rows.filter(row => row.kind === 'dependency').map(row => row.name + ' ' + row.version);
   if (changed.length) notes.push('Newer dependency versions: ' + changed.join(', ') + '.');
   if (!notes.length) return null;
+  if (rows.some(row => row.kind === 'product' || row.kind === 'dependency'))
+    notes.push('Tell the user. To skip or snooze only this version, see update help.');
   return notes.join(' ') + ' Use update plan for the installation route.';
 }
 const commands = {
   status: [],
+  skip: ['version', 'dependency'],
+  snooze: ['version', 'dependency', 'hours'],
+  remind: ['version', 'dependency'],
   verify: ['to', 'expect'],
   check: ['only', 'fresh'],
   plan: ['fresh'],
@@ -328,6 +351,7 @@ const commands = {
   help: []
 };
 export function parse(argv) {
+  if (argv.length === 1 && argv[0] === '--help') argv = ['help'];
   const [cmd = 'help', ...rest] = argv;
   if (!Object.hasOwn(commands, cmd)) throw Error('Unknown update operation. Use update help.');
   const opts = {};
@@ -348,11 +372,12 @@ export function parse(argv) {
   if (opts.mode && !modes.includes(opts.mode)) throw Error('Choose --mode notify, manual or auto');
   if (
     (opts.pin && !validVersion(opts.pin)) ||
-    (opts.version && !validVersion(opts.version)) ||
+    (opts.version && !(choices.includes(cmd) && opts.dependency) && !validVersion(opts.version)) ||
     (opts.expect && !validVersion(opts.expect)) ||
     (opts.unpin && opts.pin)
   )
     throw Error('Invalid or conflicting stable version');
+  if (choices.includes(cmd)) validateChoice(cmd, opts);
   return { cmd, opts };
 }
 export async function execute(argv, root = source, managed = null) {
@@ -362,7 +387,7 @@ export async function execute(argv, root = source, managed = null) {
       default: 'notify',
       commands,
       notes:
-        'status is cached. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
+        'status is cached. skip, snooze --hours 1..8760 and remind require --version and accept --dependency NAME for an exact cached offer. Decisions follow this installation across CLI and MCP. Use update configure --mode manual to stop all passive checks. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
     };
   if (cmd === 'install') return (await import('./managed.mjs')).bootstrap(opts.to, opts.version);
   if (cmd === 'verify' && (opts.to || managed)) {
@@ -398,6 +423,8 @@ export async function execute(argv, root = source, managed = null) {
   return lock(ctx.stateDir, async () => {
     const { config: cfg, settingsDiagnostic } = await policy(ctx),
       state = ctx.managed ? await marker(ctx.managed) : null;
+    if (choices.includes(cmd))
+      return choose(ctx, cmd, opts, await status(ctx, undefined, ctx.local, true));
     if (cmd === 'configure') {
       if (!Object.keys(opts).length) throw Error('Specify a mode or pin to change');
       if (settingsDiagnostic && !opts.mode) throw Error(settingsDiagnostic);
@@ -480,7 +507,7 @@ export async function execute(argv, root = source, managed = null) {
         ...s,
         action,
         target,
-        automaticSeries: forward && autoEligible(ctx.local, target),
+        automaticSeries: !s.automaticHold && forward && autoEligible(ctx.local, target),
         verification:
           'signed release, exact inventory, candidate checks and fresh CLI/MCP verification through the selected launcher'
       };
@@ -489,6 +516,7 @@ export async function execute(argv, root = source, managed = null) {
       cmd === 'tick' &&
       (cfg.mode !== 'auto' ||
         s.available !== 'newer' ||
+        s.automaticHold ||
         !state ||
         state.active !== ctx.local ||
         state.rollbackHold)

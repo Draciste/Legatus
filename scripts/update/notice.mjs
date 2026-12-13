@@ -1,46 +1,88 @@
 import path from 'node:path';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { claim, confirm, release } from './decisions.mjs';
 import { watchFile, unwatchFile } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { context, digest, settings } from './core.mjs';
+import { context, digest } from './core.mjs';
 import { product } from './product.mjs';
 import { announcement, cacheOf, passiveDisabled, status } from './cli.mjs';
 
 export async function cachedStatus(root, managed, loadedVersion) {
   return status(await context(root, managed, { allowUnselected: true }), undefined, loadedVersion);
 }
-// Called after MCP initialization. Observe the worker's atomic cache replacement,
-// including the first check in this process, without blocking ordinary calls.
+// Receipts describe transport handoff, never user consent. Do not mark a suppressed
+// log, failed write or uninitialized MCP connection as a delivered update.
+export async function publish(ctx, state, deliver, previousDiagnostic = null) {
+  // A decision or a new release may have arrived after the caller read its cache.
+  state = await status(ctx);
+  if (state.effectiveMode === 'manual' && !state.settingsDiagnostic) return previousDiagnostic;
+  const diagnostic = announcement(state, []);
+  const rows = state.notifications.filter(row => row.state === 'ready');
+  if (diagnostic && diagnostic !== previousDiagnostic)
+    rows.push({kind:'diagnostic', key:digest('diagnostic:' + diagnostic)});
+  const owned = await claim(ctx, rows);
+  if (!owned.length) return diagnostic;
+  try {
+    const current = await status(ctx);
+    if (current.effectiveMode === 'manual' && !current.settingsDiagnostic) return previousDiagnostic;
+    const keys = new Set(current.notifications.filter(row => row.state === 'ready').map(row => row.key));
+    const active = owned.filter(row => row.kind === 'diagnostic'
+      ? diagnostic === announcement(current, []) : keys.has(row.key));
+    if (!active.length) return previousDiagnostic;
+    const note = announcement(current, active, active.some(row => row.kind === 'diagnostic'));
+    const sent = (await deliver(note)) !== false;
+    if (sent) await confirm(ctx, active);
+    return sent ? diagnostic : previousDiagnostic;
+  } finally {
+    await release(owned);
+  }
+}
+
+// Re-read decisions on changes and at expiry even if upstream metadata is still fresh.
 export async function monitor(deliver, initial = null) {
   if (passiveDisabled()) return () => {};
-  const ctx = await context(),
-    file = path.join(ctx.stateDir, 'cache.json');
-  if ((await settings(ctx)).mode === 'manual') return () => {};
-  let last = initial;
+  const ctx = await context();
+  let stopped = false, timer, last = initial?.diagnostic ?? null;
+
+  let observing = false, again = false;
   const observe = async () => {
+    if (observing) { again = true; return; }
+    observing = true;
     try {
-      if ((await settings(ctx)).mode === 'manual') return;
-      const note = announcement(await status(ctx));
-      if (note && note !== last) {
-        last = note;
-        await deliver(note);
-      }
-      if (!note) last = null;
+      do {
+        again = false;
+        clearTimeout(timer);
+        const state = await status(ctx);
+        if (stopped || !state.passiveChecksEnabled) continue;
+        const until = Math.min(...state.notifications.filter(row => row.state === 'snoozed').map(row => row.until));
+        if (Number.isFinite(until)) {
+          timer = setTimeout(observe, Math.max(1, Math.min(2147483647, until - Date.now())));
+          timer.unref();
+        }
+        last = await publish(ctx, state, deliver, last);
+      } while (again && !stopped);
     } catch {
-      /* The explicitly readable update status preserves diagnostics. */
-    }
+      // Maintenance cannot block the host. Explicit status retains diagnostics.
+    } finally { observing = false; }
   };
-  watchFile(file, { persistent: false, interval: 2500 }, observe);
+  const files = ['cache.json','settings.json','notifications.json'].map(name => path.join(ctx.stateDir, name));
+  for (const file of files) watchFile(file, { persistent: false, interval: 2500 }, observe);
   await observe();
-  const hourly = setInterval(() => startup({ protocol: true }).catch(() => {}), 3600000);
+  const hourly = setInterval(async () => {
+    await startup({ protocol: true }).catch(() => {});
+    await observe();
+  }, 3600000);
   hourly.unref();
-  return () => {
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
     clearInterval(hourly);
-    unwatchFile(file, observe);
+    for (const file of files) unwatchFile(file, observe);
   };
+  stop.refresh = observe;
+  return stop;
 }
-export async function startup({ root, managed, protocol = false } = {}) {
+export async function startup({ root, managed, protocol = false, deliver } = {}) {
   if (passiveDisabled()) return null;
   try {
     const ctx = await context(root, managed);
@@ -65,16 +107,15 @@ export async function startup({ root, managed, protocol = false } = {}) {
       child.on('error', () => {});
       child.unref();
     }
-    if (note && !protocol) {
-      const seen = path.join(ctx.stateDir, 'shown');
-      await mkdir(seen, { recursive: true, mode: 0o700 });
-      try {
-        await writeFile(path.join(seen, digest(note)), note, { flag: 'wx', mode: 0o600 });
-        process.stderr.write(JSON.stringify({ notice: note, product: product.name }) + '\n');
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-      }
+    if (!note) return null;
+    if (protocol) {
+      if (!deliver) return null; // scheduled refresh only
+      return { diagnostic:await publish(ctx, state, deliver) };
     }
+    await publish(ctx, state, message => new Promise((resolve, reject) => {
+      process.stderr.write(JSON.stringify({notice: message, product: product.name}) + '\n',
+        error => error ? reject(error) : resolve());
+    }));
     return note;
   } catch {
     return null;

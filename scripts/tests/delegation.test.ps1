@@ -2,7 +2,9 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$script:completedChecks = [Collections.Generic.HashSet[string]]::new()
 function Assert-Equals($Actual, $Expected, [string]$Description) {
+    [void]$script:completedChecks.Add($Description)
     if ($Actual -cne $Expected) { throw "$Description. Expected <$Expected>, got <$Actual>." }
 }
 
@@ -548,6 +550,8 @@ $payload
     $legacy = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
     Assert-Equals $legacy.execution.phase 'running' 'A legacy checkpoint still supports startup checks'
     Assert-Equals $legacy.execution.parameterComparison.model 'unverified' 'An old receipt does not imply what was requested'
+    foreach ($label in $script:completedChecks) { "legatus-check $label" }
+    "legatus-tests delegation $($script:completedChecks.Count)"
     'Delegation queue, recovery, TPM review, child-environment and native receipt fixtures passed.'
 } finally {
     if ([IO.Path]::GetDirectoryName($root) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and

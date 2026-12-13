@@ -153,7 +153,7 @@ test('SSE envelope and completed parts bind to terminal output and checkpoint re
     }
     const jobsEntry = fileURLToPath(new URL('../openai-jobs.ps1', import.meta.url));
     const jobs = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', jobsEntry, dir, '-WithNext'],
-        { encoding: 'utf8', windowsHide: true });
+        { timeout: 30000, encoding: 'utf8', windowsHide: true });
     assert.equal(jobs.status, 0, jobs.stderr);
     const job = JSON.parse(jobs.stdout).find(row => path.basename(row.checkpoint) === 'part.jsonl');
     assert.equal(job.outcome, 'response-output-unverified');
@@ -288,7 +288,20 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
     t.after(() => rm(root, { recursive: true, force: true }));
     const msg = content => ({ id: 'msg_batch', type: 'message', role: 'assistant', status: 'completed', content: [content] });
     const response = output => ({ object: 'response', id: 'resp_ok', model: 'fixture', status: 'completed', output });
+    const chat = {id:'chatcmpl_test',model:'fixture',object:'chat.completion',choices:[
+        {index:0,finish_reason:'stop',message:{role:'assistant',content:'output'}}]};
     const endpointCases = [
+        ...[204,205,206,207,299].map(code=>['http-'+code, '/v1/responses', response([msg({type:'output_text',text:'ok'})]),
+            'review-required',undefined,'nonfinalResponses',code]),
+        ...Object.entries({approvalRequiredResponses:{type:'mcp_approval_request',id:'req_1'},
+            failedToolResponses:{type:'mcp_call',status:'failed',error:'failure'},
+            pendingToolResponses:{type:'code_interpreter_call',status:'in_progress'},
+            unverifiedToolResponses:{type:'image_generation_call',status:'completed',result:null},
+        }).map(([category,item])=>[category,'/v1/responses',response([msg({type:'output_text',text:'text'}),item]),
+            'review-required',undefined,category]),
+        ...Object.entries({different:{model:'other'},absent:{model:undefined},missingId:{id:undefined},
+            wrongTotal:{usage:{prompt_tokens:2,completion_tokens:3,total_tokens:2}}
+        }).map(([key,patch])=>['chat-'+key,'/v1/chat/completions',{...chat,...patch},'review-required',undefined,'unverifiedResponseBindings']),
         ['valid', '/v1/responses', response([msg({ type: 'output_text', text: '日本' })]), 'verified'],
         ...Object.entries({
             'effort-different': { reasoning: { effort: 'low' } },
@@ -309,7 +322,7 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
         ['pending', '/v1/responses', { ...response([]), status: 'in_progress' }, 'review-required'],
         ['response-nested-pending', '/v1/responses', response([{ ...msg({ type: 'output_text', text: '部分' }), status: 'in_progress' }]), 'review-required'],
         ['response-nested-empty', '/v1/responses', response([{ ...msg({ type: 'output_text', text: '' }), content: [] }]), 'review-required'],
-        ['chat', '/v1/chat/completions', { object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop',
+        ['chat', '/v1/chat/completions', { id:'chatcmpl_fixture', model:'fixture', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop',
             message: { role: 'assistant', content: 'Result' } }] }, 'verified'],
         ...['length','content_filter',null].map(reason => ['chat-'+reason, '/v1/chat/completions', { object: 'chat.completion', choices: [
             { index: 0, finish_reason: reason, message: { role: 'assistant', content: 'Partial' } }] }, 'review-required']),
@@ -336,12 +349,12 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
         ['image-png', '/v1/images/generations', { data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mOsMAoIYGBgYGBigAIAFF4BTnydIREAAAAASUVORK5CYII=' }] }, 'verified', { output_format: 'png' }],
         ['future', '/v1/future/endpoint', { object: 'future', result: 'fixture' }, 'not-assessed'],
     ];
-    for (const [label, endpoint, body, expected, request = { model: 'fixture' }, category] of endpointCases) {
+    for (const [label, endpoint, body, expected, request = { model: 'fixture' }, category, statusCode = 200] of endpointCases) {
         const outputDirectory = await mkdtemp(path.join(root, 'batch-'));
         const batch = { object: 'batch', id: 'batch_fixture', status: 'completed', endpoint, input_file_id: 'file-in',
             output_file_id: 'file-out', request_counts: { total: 1, completed: 1, failed: 0 } };
         const input = JSON.stringify({ custom_id: 'one', method: 'POST', url: endpoint, body: request }) + '\n';
-        const output = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body } }) + '\n';
+        const output = JSON.stringify({ custom_id: 'one', response: { status_code: statusCode, body } }) + '\n';
         const calls = [];
         const client = await buildClient('fixture', sdkRoot, async (url, init) => {
             assert.equal(init.method, 'GET');
@@ -386,7 +399,7 @@ test('TPM samples can rule out fit without establishing a peak and token amounts
     assert.equal(forecast(11).fitsEstimate, false);
     assert.equal(forecast(10, true).fitsEstimate, true);
     const common = { workload: 'platform', scope, observations: [] };
-    assert.throws(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'tokens' }));
+    assert.throws(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'tokens' }), /Token estimates must be whole/);
     assert.doesNotThrow(() => fundingReview({ ...common, estimatedAmount: 0.5, unit: 'USD' }));
     assert.doesNotThrow(() => fundingReview({ ...common, estimatedAmount: 1, unit: 'tokens' }));
 });

@@ -280,7 +280,11 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     }
     const words = tokensOf(query);
     const catalogue = { ...operationCatalog(),
-        'update.status': { kind:'local', credential:'none', interface:'openai-agents.mjs update status', input:'cached versions, installation receipt and reporting process identity', mcp:{tool:'update_status'} },
+        ...Object.fromEntries(['skip','snooze','remind'].map(command => ['update.' + command, {
+            kind:'local', credential:'none', interface:'openai-agents.mjs update ' + command,
+            usesNetwork:false, mutatesRemoteState:false, input:'CLI only. Supply --version, optionally --dependency. See update help before changing local reminders.'
+        }])),
+        'update.status': { kind:'local', credential:'none', interface:'openai-agents.mjs update status', input:'cached versions, per-offer notification decisions, installation receipt and reporting process identity. See CLI update help for skip, snooze and remind.', mcp:{tool:'update_status'} },
         'update.verify': { kind:'local', credential:'none', interface:'openai-agents.mjs update verify', input:'fresh offline CLI and MCP verification; optional --to managed directory and --expect X.Y.Z' },
         ...Object.fromEntries(Object.entries(localActions).map(([name, { input }]) =>
             [name, { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs', input }])),
@@ -337,7 +341,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     const listRequested = words.some(word => ['list', 'seznam', 'vypis', 'vypsat'].includes(word));
     const contentActions = { files: 'files.content', 'sessions.artifacts': 'sessions.artifacts.content',
         'vectorstores.files': null, 'containers.files': 'containers.files.content.retrieve' };
-    const negated = words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav',
+    const negated = words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
@@ -363,7 +367,8 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         start: attachments ? 'responses.create' : null,
     })[intents[0] ?? (lookupModel ? 'read' : '')];
     const uploadRoute = findUploadMetadata && !Object.hasOwn(catalogue, 'uploads.retrieve');
-    const ambiguous = intents.length > 1 || subjects.length > 1 || negated || constrainedMutation;
+    const ambiguous = intents.length > 1 || subjects.length > 1 || negated || constrainedMutation ||
+        /^(?:list|show|vypis|seznam) (?:projects?|projektu|projekty)$/.test(literal.normalize('NFD').replace(/\p{M}/gu, ''));
     const combined = !ambiguous && !listRequested && (!intents.length || intents[0] === 'read') &&
         contentRequested && metadataRequested && contentActions[subjects[0]];
     const lookup = !negated && !constrainedMutation
@@ -375,6 +380,8 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     // request to a remote action merely because one noun matches.
     const phrase = literal.normalize('NFD').replace(/\p{M}/gu, '').replace(/[\s-]+/g, ' ');
     const choices = [
+        [/^(?:list results|show results|vypis vysledky|seznam vysledku)$/, ['result.list']],
+        [/^(?:read result|read results|cist vysledky|precti vysledek)$/, ['result.read']],
         [/^(?:images?|image generation|obrazek|obrazky|generovani obrazku)$/, ['images.generate', 'images.edit']],
         [/^(?:text to speech|tts|prevod textu na rec|syntetizuj rec)$/, ['audio.speech.create']],
         [/^(?:stt|transcribe audio|speech to text|prepis zvuku|prepis nahravky)$/, ['audio.transcriptions.create']],
@@ -446,6 +453,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
 }
 
 const idPattern = '^[A-Za-z0-9_.-]{1,128}$';
+const findingId = new RegExp(idPattern);
 const findingStatuses = ['observed', 'inferred', 'unverified'];
 const nonblank = { type: 'string', pattern: '\\S' };
 const findingProperties = {
@@ -475,7 +483,7 @@ export function validateAudit(report) {
     const ids = new Set();
     for (const finding of report.findings) {
         if (!finding || Object.keys(finding).length !== requiredFindingFields.length ||
-            typeof finding.id !== 'string' || !/^[\w.-]{1,128}$/.test(finding.id) ||
+            typeof finding.id !== 'string' || !findingId.test(finding.id) ||
             typeof finding.title !== 'string' || !finding.title.trim() ||
             !Array.isArray(finding.evidence) || finding.evidence.some(value => typeof value !== 'string' || !value.trim()) ||
             !findingProperties.status.enum.includes(finding.status) || typeof finding.uncertainty !== 'string' ||
@@ -549,12 +557,12 @@ function estimateContext(context, forecast) {
 export function estimateWork({ model, mode, pricing, scope, capacity = {}, forecast, usage, context }) {
     const usageIssue = responseUsageIssue(usage, { partial: true });
     if (usageIssue) usage = undefined;
-    if (typeof model !== 'string' || !model || typeof mode !== 'string' || !mode || !forecast ||
+    if (typeof model !== 'string' || !model.trim() || typeof mode !== 'string' || !mode.trim() || !forecast ||
         !validCount(forecast.inputTokens) || !validCount(forecast.outputTokens)) {
         throw Error('Supply model, mode and estimated input/output token counts. Include reasoning in output.');
     }
     const matchingPrice = pricing?.model === model && pricing?.mode === mode && typeof pricing.currency === 'string' &&
-        /^[A-Z]{3}$/.test(pricing.currency) && typeof pricing.source === 'string' && Boolean(pricing.source) &&
+        /^[A-Z]{3}$/.test(pricing.currency) && typeof pricing.source === 'string' && Boolean(pricing.source.trim()) &&
         pricingDate(pricing.checkedAt) !== null;
     function tokenCost(input, output, cached, writes) {
         if (!writes || ![input, output, cached].every(validCount)) return null;
@@ -598,7 +606,16 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         (peak, window) => Math.max(peak, window.modelInputTokens + window.modelOutputTokens), 0) : null;
     const explicit = validCount(forecast.tpm) ? forecast.tpm : null;
     const modeKnown = ['standard', 'default', 'fast', 'priority', 'flex', 'ultrafast', 'batch'].includes(mode);
-    const validPlan = modeKnown && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
+    const hasWork = forecast.inputTokens > 0 || forecast.outputTokens > 0;
+    const validMeasures = ['rpm','tpm','queuedInputTokens','tpmHeadroomTokens'].every(key =>
+        forecast[key] === undefined || validCount(forecast[key])) &&
+        (windows === undefined || validWindows) && (!forecast.minuteWindowsCoverPeak || validWindows) &&
+        (!hasWork || forecast.rpm !== 0 && forecast.tpm !== 0 &&
+            !(mode === 'batch' && forecast.inputTokens > 0 && forecast.queuedInputTokens === 0) &&
+            !(forecast.minuteWindowsCoverPeak && windowPeak === 0)) &&
+        (forecast.queueScope === undefined || mode === 'batch' && forecast.queueScope === 'partition' &&
+            validCount(forecast.queuedInputTokens) && forecast.queuedInputTokens > 0);
+    const validPlan = modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
         (forecast.minuteWindowsCoverPeak === undefined || typeof forecast.minuteWindowsCoverPeak === 'boolean') &&
         (forecast.sameMinuteAdditionalInputTokens === undefined || validCount(forecast.sameMinuteAdditionalInputTokens));
     const singleRequest = mode !== 'batch' && forecast.multiStep !== true
@@ -609,7 +626,9 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
             baseTpm = Math.max(explicit ?? 0, windowPeak ?? 0, singleRequest);
         }
     }
-    const peakScope = !validCount(baseTpm) ? 'unknown' : singleRequest ? 'single-request' :
+    const peakScope = !validCount(baseTpm) ? 'unknown' :
+        windowPeak !== null && windowPeak > Math.max(explicit ?? 0, singleRequest) &&
+            forecast.minuteWindowsCoverPeak !== true ? 'window-sample' : singleRequest ? 'single-request' :
         explicit !== null && (windowPeak ?? 0) <= explicit ? 'explicit-estimate' :
             validWindows && forecast.minuteWindowsCoverPeak === true ? 'asserted-window-coverage' : 'window-sample';
     const tpmHeadroom = forecast.tpmHeadroomTokens ?? 0;
@@ -644,10 +663,12 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         checkedAt <= now && validUntil >= now && validUntil >= checkedAt);
     const priceCheckedAt = zonedTime(pricing?.checkedAt);
     const priceValidUntil = zonedTime(pricing?.validUntil);
+    const queueNeed = mode === 'batch' && forecast.queueScope !== 'partition'
+        ? Math.max(forecast.inputTokens, forecast.queuedInputTokens ?? 0) : forecast.queuedInputTokens;
     const checks = [
         ['tpm', remaining(capacity.tpm, capacity.tpmUsed), tpmNeeded],
         ['rpm', remaining(capacity.rpm, capacity.rpmUsed), forecast.rpm],
-        ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), forecast.queuedInputTokens],
+        ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), queueNeed],
     ].map(([kind, free, need]) => {
         const numericalFit = free !== null && validCount(need) ? need <= free : null;
         const canConfirmFit = validPlan && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
@@ -684,8 +705,13 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
 export function benchmark({ cases, runs }) {
     if (!Array.isArray(cases) || !cases.length || !Array.isArray(runs) || !runs.length) throw Error('Supply benchmark cases and runs.');
     const expected = new Map();
-    for (const fixture of cases) {
-        if (typeof fixture?.id !== 'string' || !fixture.id || expected.has(fixture.id) ||
+    for (const [i, fixture] of cases.entries()) {
+        if (Array.isArray(fixture?.expected)) {
+            for (const [j, id] of fixture.expected.entries()) {
+                if (typeof id !== 'string' || !findingId.test(id)) throw Error('Invalid benchmark case. cases[' + i + '].expected[' + j + '] must match ' + idPattern);
+            }
+        }
+        if (typeof fixture?.id !== 'string' || !fixture.id.trim() || expected.has(fixture.id) ||
             !Array.isArray(fixture.expected) || fixture.expected.some(id => typeof id !== 'string' || !id) ||
             new Set(fixture.expected).size !== fixture.expected.length) throw Error('Invalid benchmark case.');
         expected.set(fixture.id, new Set(fixture.expected));
@@ -715,7 +741,7 @@ export function benchmark({ cases, runs }) {
         if (!groups.has(run.profile)) groups.set(run.profile, []);
         groups.get(run.profile).push(row);
     }
-    return { samples, profiles: [...groups].map(([profile, rows]) => {
+    const profiles = [...groups].map(([profile, rows]) => {
         const outOfRange = [];
         const sum = key => {
             if (rows.some(row => row[key] === null)) return null;
@@ -735,7 +761,10 @@ export function benchmark({ cases, runs }) {
             cachedInputTokens: sum('cachedInputTokens'), billedUsd: cost,
             ...(outOfRange.length ? { outOfRange } : {}),
             billedUsdPerAccepted: cost !== null && accepted > 0 ? cost / accepted : null };
-    }), scope: 'provided_results_only', note: 'Map equivalent findings to the same known IDs before grading. Compare profiles with the same cases and repetitions.' };
+    });
+    const comparable = profiles.length > 1 && profiles.every(row => row.coveredCases === expected.size &&
+        [...expected.keys()].every(id => row.repetitionsByCase[id] === profiles[0].repetitionsByCase[id]));
+    return { samples, profiles, comparable, scope: 'provided_results_only', note: 'Map equivalent findings to the same known IDs before grading. Compare profiles with the same cases and repetitions.' };
 }
 
 async function readJson(filename) { return parseApiJson(await localText(filename)); }

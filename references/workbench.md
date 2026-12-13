@@ -22,6 +22,14 @@ speech synthesis and `image generation` for images. Discovery suggests actions
 without running them. Check the action, object and side effects before use.
 If no suggestion fits, try an exact name, the full catalog or `openai explore`.
 
+For example, `list results` suggests `result.list` and `číst výsledky`
+suggests `result.read`. A negated request like `nechci smazat soubor`
+can return no suggestion. Try an exact action name for its description.
+`update.skip`, `update.snooze` and `update.remind` point to local
+[CLI help](updates.md#respond-to-one-offer). Discovery leaves decisions intact.
+For checkpoint recovery, conflicting resource IDs or invalid times can
+prevent a proposed command. Reconcile the original job before proceeding.
+
 The search returns up to five matches by default, including the launcher,
 credential route, network use, possible remote state changes and job
 creation. `startsJob` identifies job, session, or turn starts.
@@ -135,6 +143,12 @@ and billed USD per mechanically matched candidate when a comparable actual cost 
 `profile` can encode the model, effort and mode. Billing and elapsed time
 are supplied by the caller. The benchmark reads local results and sends no jobs.
 
+Use 1–128 ASCII letters, digits, underscores, dots or hyphens for finding
+IDs, including expected IDs. Inspect `repetitionsByCase`. The `comparable`
+flag requires at least two profiles covering every case with identical
+repetition counts per case. Check the original inputs and grading criteria
+separately before ranking profiles.
+
 Start with [three synthetic cases](audit-benchmark-cases.json), including a
 clean control. Send only each case's `prompt` to the model, using the same
 output schema and comparable settings. Retain the original response, record
@@ -174,7 +188,15 @@ If both TPM inputs are supplied, `peakTpm` reports their values, any
 disagreement and the larger peak. Optional `tpmHeadroomTokens` adds headroom
 to the chosen peak. If a sampled window exceeds the supplied peak estimate,
 the sample becomes a lower bound unless the windows cover the peak.
-An unknown multi-step peak stays unknown.
+This also applies to a single request. A higher observed sample can disprove
+a proposed fit but cannot by itself prove it. An unknown multi-step peak stays
+unknown. Use zero only for genuine zero measurements. Nonempty work cannot
+claim zero required RPM or TPM. Omit unknown estimates.
+
+For Batch, queue capacity normally covers the larger of the total input and
+`queuedInputTokens`. When only one independent part is submitted, declare
+`queueScope: "partition"` and give its positive `queuedInputTokens`.
+Account for all other in-flight work when calculating remaining capacity.
 For a closer input count, use [request-level counting](extended-workflows.md#request-level-input-token-counts)
 on the prepared Responses request and its stable prefix. Check the count
 receipt before using it as a forecast input. Keep output headroom separate.
@@ -262,6 +284,10 @@ synthesis if splitting is appropriate. [Decide whether the work can be split](de
 <a id="optional-read-only-mcp"></a>
 
 ## Read-only MCP
+
+Result inventory counts Unicode code points. A `contains` filter accepts up
+to 128, and a permitted result name can have up to 176 before its extension
+(`.json`, `.jsonl`, `.txt`, `.md`). The filesystem may impose tighter limits.
 
 MCP workbench operations read local inputs. A server using the default update policy can independently check for updates. For offline diagnostics set `LEGATUS_UPDATE_MODE=manual` before starting the process. A quiet console alone does not establish offline operation.
 

@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.21](https://github.com/Draciste/Legatus/releases/tag/v0.1.21) | 2026-12-13 | Control update reminders per version. Verify SDK routes and release tests. Improve model, tool and Batch checks, job recovery, forecasts, discovery and installation identity. |
 | [0.1.20](https://github.com/Draciste/Legatus/releases/tag/v0.1.20) | 2026-12-12 | Validate model names, response content and Batch identity across transports. Separate resource acceptance, usage and readiness. Plan context headroom, check job startup, preserve precise MCP timestamps and verify installed files before launch. Expand catalog examples, bilingual discovery and media checks. |
 | [0.1.19](https://github.com/Draciste/Legatus/releases/tag/v0.1.19) | 2026-12-05 | Qualify MCP before the first managed selection, reuse a pinned offline validator for legacy releases, and recover older installations with a current updater. |
 | [0.1.18](https://github.com/Draciste/Legatus/releases/tag/v0.1.18) | 2026-12-05 | Bind streamed tool identities and citations to the terminal result, distinguish usable output from provider completion, and verify Batch results against their original requests. Validate qualification calls against MCP schemas. Add exact result metadata and bounded scan continuation. Improve action discovery, capacity evidence and submillisecond time comparisons. |
@@ -32,6 +33,25 @@ before that tag.
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.21
+
+- Update notices now follow each product or dependency version across CLI and
+  MCP sessions. Skip one offer, snooze it for a chosen interval or request a
+  reminder. A newer version gets its own notice. Skipping or snoozing a product
+  release also holds automatic installation of that version.
+
+- Verify actual HTTP dispatch through the pinned SDK. Check the expected
+  Node test inventory, platform exceptions, nested scenarios and assertion
+  milestones in PowerShell, Python release tests and each platform job.
+- Keep fine-tuned model identities across transports. Flag approval requests,
+  incomplete tools, inconsistent usage, reused response IDs and uncertain
+  Batch bindings before relying on output.
+- Check checkpoint roles and timestamps before suggesting recovery commands.
+  Clarify bilingual discovery, Unicode filters, queue partitions and sampled
+  peaks. Compare benchmark profiles only over equally repeated cases.
+- Check installation identity separately from version. Add a strict
+  release comparison and recheck update decisions at MCP initialization.
 
 ## Changes in 0.1.20
 

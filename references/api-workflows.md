@@ -285,6 +285,22 @@ identity checks pass. Use
 `observed` for counts. In `batch.plan`, those rows are counted as
 `reviewOutput`; the retry file still includes only explicitly unexecuted
 expired requests.
+For a saved row check the HTTP result first. Legatus accepts 200 or 201
+for final output. Other 2xx codes, including 202 and 206, need review.
+For Responses, Chat Completions and legacy Completions check the response ID,
+reported usage when present, model and any requested effort against the
+original request. Different model identifiers require review even when an
+alias could explain them. Chat and legacy Completions also require the
+expected choices. Reusing a response ID across rows casts doubt on both.
+An output check cannot establish the factual correctness of the answer.
+
+For example, text alongside `mcp_approval_request` still needs a decision.
+Check `approval-required` and `nextStep` on a direct receipt, or
+`approvalRequiredResponses` and `reviewOutput` in Batch recovery. Pending,
+failed or unverified tool work can also require review even if later output
+looks complete. Inspect the original action and any effects before resuming.
+Missing evidence of success alone never establishes that replay is safe.
+
 Batch create, retrieve, list and cancel also check the counts when present.
 `batchCountVerification` describes those metadata checks separately from
 completion and artifact coverage.

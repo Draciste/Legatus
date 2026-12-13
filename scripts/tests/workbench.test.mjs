@@ -88,7 +88,7 @@ test('checkpoint pages preserve corrupted legacy evidence and can advance past f
         const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
             '& $env:FIXTURE_JOBS -Directory $env:FIXTURE_DIR -Cursor $env:FIXTURE_CURSOR -Limit 1 -ScanCandidates 1 -Page -WithNext';
         const page = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command],
-            { encoding: 'utf8', windowsHide: true, env: { ...mcpTestEnv,
+            { timeout: 30000, encoding: 'utf8', windowsHide: true, env: { ...mcpTestEnv,
                 FIXTURE_DIR: dir, FIXTURE_JOBS: jobsEntry, FIXTURE_CURSOR: cursor } });
         assert.equal(page.status, 0, page.stderr);
         const result = JSON.parse(page.stdout);
@@ -567,8 +567,8 @@ test('cache estimates use the Responses TTL breakdown and keep ambiguous writes 
 });
 
 test('audit IDs are strings and score only matching reference IDs', () => {
-    for (const invalid of [42, ['F1']]) assert.throws(() => validateAudit({ findings: [finding(invalid)] }));
-    assert.throws(() => validateAudit({ findings: [finding('F1'), finding('F1')] }));
+    for (const invalid of [42, ['F1']]) assert.throws(() => validateAudit({ findings: [finding(invalid)] }), /Invalid or duplicate audit finding/);
+    assert.throws(() => validateAudit({ findings: [finding('F1'), finding('F1')] }), /Invalid or duplicate audit finding/);
     const report = { findings: [finding('F1'), finding('extra')] };
     const result = benchmark({ cases: [{ id: 'A', expected: ['F1', 'F2'] }],
         runs: [{ caseId: 'A', profile: 'baseline', report, billedUsd: 0.5 }] });
@@ -629,7 +629,7 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     assert.equal((await verifyBatchArtifacts(batch, conflictingFiles, new AbortController().signal, original)).state, 'invalid-results');
     await assert.rejects(planBatchRecovery({
         wait: { ...batchWait, data: { batch, files: conflictingFiles } }, input, retryPath,
-    }));
+    }), /Duplicate or conflicting result|did not establish a response/);
     await assert.rejects(readFile(retryPath), { code: 'ENOENT' });
     const badBody = await artifact('missing.jsonl', 'file-in', [requests[0], { ...requests[1], body: {} }]);
     const invalid = await planBatchRecovery({ wait: batchWait, input: { ...input, data: badBody }, retryPath });
@@ -1043,7 +1043,7 @@ test('workbench discovery and MCP share policy, Unicode length and remote work m
     }
     for (const [index, input] of notAccepted.entries()) {
         assert.equal(replies[accepted.length + index].isError, true);
-        assert.throws(() => discover(input));
+        assert.throws(() => discover(input), /nonempty query/);
     }
 }));
 
@@ -1102,3 +1102,88 @@ test('discovery scopes update status and a managed turn before ranking remote ac
     assert.equal(discover('inspect an agent turn').matches[0]?.action,'sessions.turns.retrieve');
     assert.equal(discover('show batch status').matches[0]?.action,'batches.retrieve');
 });
+
+test('planning respects positive work, narrower queue partitions and sampled peaks', () => {
+    const scope = {organization:'org',project:'proj'};
+    const capacity = {...scope, model:'fixture',source:'fixture',checkedAt:new Date(Date.now()-10000).toISOString(),
+        validUntil:new Date(Date.now()+60000).toISOString(), tpm:200,tpmUsed:0,rpm:0,rpmUsed:0,
+        sharedQueueInputTokens:25, sharedQueueUsed:0};
+    const run = (forecast,mode='standard') => estimateWork({model:'fixture',mode,scope,capacity:{...capacity,mode},
+        forecast:{inputTokens:100,outputTokens:20,...forecast}});
+    for (const forecast of [{rpm:0},{rpm:-2},{tpm:0,multiStep:true},{tpm:'1'},{minuteWindows:[]},
+        {multiStep:true,minuteWindows:[{modelInputTokens:0,modelOutputTokens:0}],minuteWindowsCoverPeak:true}]) {
+        const plan = run(forecast);
+        assert.equal(plan.planValidation,'invalid-forecast');
+        assert.equal(plan.checks.some(c=>c.fitsEstimate===true),false);
+    }
+    const peak = {tpm:1,minuteWindows:[{modelInputTokens:183,modelOutputTokens:0}]};
+    assert.equal(run(peak).checks[0].fitsEstimate,null);
+    assert.equal(run({...peak,minuteWindowsCoverPeak:true}).checks[0].fitsEstimate,true);
+    assert.equal(run({tpm:1}).checks[0].need,120);
+    assert.equal(run({queuedInputTokens:0},'batch').planValidation,'invalid-forecast');
+    assert.equal(run({queuedInputTokens:1},'batch').checks[2].fitsEstimate,false);
+    assert.equal(run({queuedInputTokens:1,queueScope:'partition'},'batch').checks[2].fitsEstimate,true);
+    assert.throws(()=>estimateWork({model:' ',mode:'standard',forecast:{inputTokens:1,outputTokens:1}}),/Supply model/);
+});
+
+test('benchmark rejects impossible IDs and impossible partial token observations', () => {
+    const row = {caseId:'a',profile:'first',report:{findings:[]}};
+    const grade = (usage,expected=[])=>benchmark({cases:[{id:'a',expected}],runs:[{...row,usage}]});
+    for (const id of ['  ','x'.repeat(129),'日本']) assert.throws(()=>grade(null,[id]),/cases\[0\].expected\[0\]/);
+    for (const usage of [{input_tokens:4},{output_tokens:4},{input_tokens_details:{cached_tokens:4}},
+        {input_tokens:2,output_tokens_details:{reasoning_tokens:2}}]) {
+        assert.equal(grade({...usage,total_tokens:3}).samples[0].usageVerification.reason,'token-total');
+        assert.equal(grade({...usage,total_tokens:4}).samples[0].usageVerification,undefined);
+    }
+    assert.equal(grade({cachedInputTokens:1,input_tokens_details:{cached_tokens:2}}).samples[0].usageVerification.reason,
+        'token-detail-conflict');
+    const run = extra => benchmark({cases:[{id:'a',expected:[]}],runs:[row,{...row,profile:'second'},...extra]});
+    assert.equal(run([]).comparable,true);
+    assert.equal(run([row]).comparable,false);
+});
+
+test('discovery with negation or unsupported subjects cannot authorize an unrelated operation', () => {
+    for (const query of ['nechci smazat soubor','nechci zrušit dávku','list projects']) assert.deepEqual(discover(query).matches,[],query);
+    for (const [q,action] of [['list results','result.list'],['číst výsledky','result.read'],['smazat soubor','files.delete'],
+        ...['skip','snooze','remind'].map(c=>['update.'+c,'update.'+c])]) assert.equal(discover(q).matches[0]?.action,action,q);
+});
+
+test('MCP filters count Unicode code points and discover long native names', () => fixture(async dir => {
+    const name = '🚀'.repeat(89)+'.txt';
+    if (process.platform === 'win32' && path.join(dir,name).length < 255) await writeFile(path.join(dir,name),'body');
+    const [,ok,bad] = mcpReplies(dir,[128,129].map(n=>['tools/call',{name:'list_results',arguments:{contains:'🚀'.repeat(n)}}]));
+    assert.equal(ok.isError,undefined);
+    assert.equal(bad.isError,true);
+    if (process.platform === 'win32' && path.join(dir,name).length < 255) {
+        const [,list] = mcpReplies(dir,[['tools/call',{name:'list_results',arguments:{contains:'🚀'.repeat(65)}}]]);
+        assert.equal(JSON.parse(list.content[0].text).items[0].name,name);
+    }
+}));
+
+test('recovery enforces resource roles, aliases and times before recommending a command', () => fixture(async dir => {
+    const common = {action:'responses.retrieve',clientRequestId:'inv1',phase:'response_received',requestedId:'resp_2',resourceId:'resp_2'};
+    const batch = {action:'batches.wait',requestedId:'batch_1',resourceId:'batch_1'};
+    const model = 'ft:gpt-4.1:org::id';
+    const rows = {novel:[{action:'responses.unknown'}],crossRole:[{batchId:'batch_other'}],foreign:[{resourceId:'batch_other'}], files:[{action:'files.retrieve',requestedId:'file_a'}],
+        alias:[{operation:'files.retrieve'}], status:[{resourceStatus:'completed',responseStatus:'failed'}],
+        changed:[{...batch,outputFileId:'file_a'},{...batch,outputFileId:'file_b'}],
+        live:[{...batch,resourceStatus:'in_progress'},{...batch,resourceStatus:'completed',outputFileId:'file_a'}],
+        late:[{at:'yesterday'}], leap:[{at:'2026-02-29T13:00:00-03:00'}],
+        valid:[{at:'2026-10-25T02:30:00+02:00',requestedModel:model,reportedModel:'other'}]};
+    for (const [key,items] of Object.entries(rows)) await writeFile(path.join(dir,key+'.jsonl'),
+        items.map(item=>JSON.stringify({...common,...item})).join('\n')+'\n');
+    const [,reply] = mcpReplies(dir,[['tools/call',{name:'list_jobs',arguments:{limit:30}}]]);
+    const jobs=Object.fromEntries(JSON.parse(reply.content[0].text).jobs.map(job=>[path.parse(job.checkpoint).name,job]));
+    for (const key of ['foreign','files','alias','status','changed','crossRole']) {
+        assert.match(jobs[key].state,/^conflicting_/,key);
+        assert.ok(!jobs[key].next?.action,key);
+    }
+    assert.ok(!jobs.novel.next.action);
+    assert.equal(jobs.live.next.id,'batch_1');
+    assert.equal(jobs.valid.requestedModel,model);
+    assert.equal(jobs.valid.lastObservation,rows.valid[0].at);
+    for (const key of ['late','leap']) {
+        assert.equal(jobs[key].lastObservation,undefined);
+        assert.equal(jobs[key].observationTime,'invalid');
+    }
+}));

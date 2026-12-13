@@ -91,7 +91,7 @@ test('conflicting event retracts a previously synced cursor',()=>{
     assert.equal(stream.snapshot().state,'incomplete-history');
 });
 
-test('event file carries raw withheld observations and checkpoint advances after sync',async()=>{
+test('event file carries raw withheld observations and checkpoint advances after sync',async t=>{
     const dir=await mkdtemp(join(tmpdir(),'legatus-hardening-test-'));
     const eventFile=join(dir,'events.jsonl'), checkpointPath=join(dir,'checkpoint.jsonl');
     try {
@@ -105,14 +105,21 @@ test('event file carries raw withheld observations and checkpoint advances after
         assert.equal(final.observedEventsSaved,true);
         const jobs=fileURLToPath(new URL('../openai-jobs.ps1',import.meta.url));
         const list=()=>{
-            const result=spawnSync('pwsh',['-NoProfile','-File',jobs,'-Directory',dir],{encoding:'utf8'});
+            const result=spawnSync('pwsh',['-NoProfile','-File',jobs,'-Directory',dir],{encoding:'utf8',timeout:30000});
             assert.equal(result.status,0,result.stderr);
             const rows=JSON.parse(result.stdout);
             const checkpoint=[rows].flat().find(row=>basename(row.checkpoint)==='checkpoint.jsonl');
             assert.ok(checkpoint,'Expected the fixture checkpoint in the isolated inventory');
             return checkpoint;
         };
-        if(spawnSync('pwsh',['-NoProfile','-Command','exit 0']).status===0) {
+        const probe = spawnSync('pwsh',['-NoProfile','-Command','exit 0'],{timeout:15000});
+        if (probe.error?.code === 'ENOENT' && process.env.LEGATUS_TEST_REQUIRE_POWERSHELL !== '1') {
+            t.skip('PowerShell unavailable for journal verification');
+            return;
+        }
+        assert.ifError(probe.error);
+        assert.equal(probe.status, 0);
+        {
             assert.equal(list().lastDurableContiguousSequence,1);
             const journal=await readFile(eventFile);
             await writeFile(eventFile,journal.subarray(0,journal.length-1));

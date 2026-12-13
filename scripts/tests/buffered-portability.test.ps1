@@ -2,7 +2,9 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$script:completedChecks = [Collections.Generic.HashSet[string]]::new()
 function Assert-Equal($Actual, $Expected, [string]$Message) {
+    [void]$script:completedChecks.Add($Message)
     if ($Actual -cne $Expected) { throw $Message }
 }
 
@@ -40,6 +42,17 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $BatchAction = $null
     $known = '{"object":"response","id":"resp_fixture","status":"completed","output":[]}'
     Assert-Equal (Write-LocalApiResult $known @{} 'application/json' $null).receipt.responseStatus 'completed' 'An empty output array is valid.'
+    foreach ($fixture in @(
+        @('{"type":"mcp_approval_request"}','approval-required'),
+        @('{"type":"mcp_call","error":"failure"}','tool-failed'),
+        @('{"type":"image_generation_call","status":"failed"}','tool-failed'),
+        @('{"type":"code_interpreter_call","status":"in_progress"}','tool-pending'),
+        @('{"type":"web_search_call"}','tool-unverified'),
+        @('{"type":"mcp_call","status":"completed","id":"mcp_valid","output":"ok"}','structured')
+    )) {
+        $body = $known.Replace('[]', '[' + $fixture[0] + ']')
+        Assert-Equal ((Write-LocalApiResult $body @{} 'application/json' $null).receipt.responseOutputKinds -join ',') $fixture[1] "Tool classification $($fixture[1])"
+    }
     foreach ($suffix in '', ',"output":1', ',"output":[{"type":"message","content":[{"type":"output_text","text":false}]}]') {
         $body = '{"object":"response","id":"resp_fixture","status":"completed"' + $suffix + '}'
         $failure = $null
@@ -229,6 +242,8 @@ if ($IsWindows) {
     Assert-Equal $inventory.cli $expectedCli 'Windows Doctor no longer checks the installed OpenAI CLI.'
     Assert-LocalApiFailure { & $helper -Operation InputTokens -Transport Cli -Json '{"model":"fixture","input":"text"}' } 'validation'
     Assert-LocalApiFailure { & $helper -Operation InputTokens -AllowCliManagedRetries -Json '{"model":"fixture","input":"text"}' } 'validation'
+    foreach ($label in $script:completedChecks) { "legatus-check $label" }
+    "legatus-tests windows $($script:completedChecks.Count)"
     'Buffered Windows checks passed.'
     return
 }
@@ -427,6 +442,8 @@ printf '%s\n' 'v22.1.0'
     Assert-Equal $loginCwd $HOME 'Security login was launched inside the task directory.'
     $securityState = [IO.File]::ReadAllText((Join-Path $temp 'security-state')).TrimEnd("`n")
     Assert-Equal $securityState (Join-Path $expectedState 'Codex-Security-API') 'The native Security context is not isolated in Legatus state.'
+    foreach ($label in $script:completedChecks) { "legatus-check $label" }
+    "legatus-tests unix $($script:completedChecks.Count)"
     'Buffered Unix fixture checks passed.'
 } finally {
     Set-Location -LiteralPath $oldLocation.ProviderPath

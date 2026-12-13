@@ -12,14 +12,23 @@ export function responseUsageIssue(usage, { required = false, partial = false } 
     if (input !== undefined && output !== undefined &&
         (!count(input + output) || (total !== undefined && total !== input + output))) return 'token-total';
     if ([inputDetails, outputDetails].some(details => details !== undefined && !record(details))) return 'usage-detail-shape';
-    const cached = inputDetails?.cached_tokens;
-    const writes = inputDetails?.cache_write_tokens;
+    const aliasCached = partial ? usage.cachedInputTokens : undefined;
+    const aliasWrites = partial ? usage.cacheWriteTokens : undefined;
+    if ((aliasCached !== undefined && inputDetails?.cached_tokens !== undefined && aliasCached !== inputDetails.cached_tokens) ||
+        (aliasWrites !== undefined && inputDetails?.cache_write_tokens !== undefined && aliasWrites !== inputDetails.cache_write_tokens)) {
+        return 'token-detail-conflict';
+    }
+    const cached = inputDetails?.cached_tokens === undefined ? aliasCached : inputDetails.cached_tokens;
+    const writes = inputDetails?.cache_write_tokens === undefined ? aliasWrites : inputDetails.cache_write_tokens;
     const reasoning = outputDetails?.reasoning_tokens;
     for (const [value, parent] of [[cached, input], [writes, input], [reasoning, output]]) {
         if (value !== undefined && (!count(value) || (parent !== undefined && value > parent))) return 'token-detail-count';
     }
     if (cached !== undefined && writes !== undefined && (!count(cached + writes) ||
         (input !== undefined && cached + writes > input))) return 'cache-read-write-total';
+    // Child counters are subsets. Count only the lower bound of a missing parent.
+    const minimum = (input ?? ((cached ?? 0) + (writes ?? 0))) + (output ?? reasoning ?? 0);
+    if (!count(minimum) || (total !== undefined && minimum > total)) return 'token-total';
     const split = inputDetails?.cache_write_tokens_details;
     if (split !== undefined && (!record(split) || !count(split.ttl_30m_tokens) || !count(split.ttl_12h_tokens) ||
         !count(writes) || !count(split.ttl_30m_tokens + split.ttl_12h_tokens) ||

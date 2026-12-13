@@ -16,7 +16,7 @@ const maxMessageBytes = 128 * 1024;
 const maxBatchRequests = 32;
 const maxResultBytes = 32 * 1024;
 const jobsScript = fileURLToPath(new URL('./openai-jobs.ps1', import.meta.url));
-const resultNamePattern = /^(?![. ])[^/\\:<>|"*?\x00-\x1f\x7f]{1,176}\.(?:[jJ][sS][oO][nN][lL]?|[tT][xX][tT]|[mM][dD])$/;
+const resultNamePattern = /^(?![. ])[^/\\:<>|"*?\x00-\x1f\x7f]{1,176}\.(?:[jJ][sS][oO][nN][lL]?|[tT][xX][tT]|[mM][dD])$/u;
 const validResultName = name => typeof name === 'string' && resultNamePattern.test(name) &&
     !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\s*\./i.test(name);
 const versionOf = info => createHash('sha256').update([
@@ -49,7 +49,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
     if (Object.keys(unknown).length || !Number.isInteger(limit) || limit < 1 || limit > 30 ||
         modifiedAfterName !== undefined && (time === null || !validResultName(modifiedAfterName)) ||
         after !== undefined && !validResultName(after) || modifiedAfter !== undefined && time === null ||
-        contains !== undefined && (typeof contains !== 'string' || !contains.trim() || contains.length > 128) ||
+        contains !== undefined && (typeof contains !== 'string' || !contains.trim() || Array.from(contains).length > 128) ||
         name !== undefined && (!validResultName(name) || contains !== undefined || after !== undefined || cursor !== undefined) ||
         cursor !== undefined && (typeof cursor !== 'string' || !/^[0-9a-f-]{36}$/.test(cursor) ||
             contains !== undefined || modifiedAfter !== undefined || after !== undefined)) {
@@ -200,11 +200,10 @@ function emit(message) {
 
 async function serve(checkpoints, results, powerShell) {
     const maintenance = await import('./update/notice.mjs').catch(() => null);
-    const updateNotice = maintenance ? await maintenance.startup({protocol:true}) :
-        'Update diagnostics unavailable. Reinstall the updater to restore maintenance capabilities.';
+    let initial;
     const levels = ['debug','info','notice','warning','error','critical','alert','emergency'];
     const resultCursors = new Map();
-    let monitorStarted=false, logLevel='info';
+    let monitorStarted=false, logLevel='info', stopMonitor;
     const tools = [{
         name: 'find_action', description: 'Find a few local API operations by task intent.',
         inputSchema: { type: 'object', properties: { query: discoveryQuerySchema, limit: { type: 'integer', minimum: 1, maximum: 12 } },
@@ -241,7 +240,7 @@ async function serve(checkpoints, results, powerShell) {
         } },
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
-    if (maintenance) tools.push({name:'update_status',description:'Read the cached local release and dependency status.',
+    if (maintenance) tools.push({name:'update_status',description:'Read cached release and dependency versions and notification decisions.',
         inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     async function callTool({ name, arguments: args = {} }) {
         switch (name) {
@@ -347,9 +346,9 @@ async function serve(checkpoints, results, powerShell) {
         if (!Object.hasOwn(message, 'id')) {
             if (message.method==='notifications/initialized' && protocolVersion && !monitorStarted) {
                 monitorStarted=true;
-                if (maintenance) await maintenance.monitor(note=>levels.indexOf(logLevel)<=levels.indexOf('notice')
+                if (maintenance) stopMonitor=await maintenance.monitor(note=>levels.indexOf(logLevel)<=levels.indexOf('notice')
                     ? emit({jsonrpc:'2.0',method:'notifications/message',params:{level:'notice',logger:'updates',data:note}})
-                    : undefined,updateNotice).catch(()=>{});
+                    : false,initial).catch(()=>{});
             }
             return;
         }
@@ -370,14 +369,16 @@ async function serve(checkpoints, results, powerShell) {
                 return rpcError(-32602, 'Supply a capabilities object and clientInfo with a name and version.');
             }
             protocolVersion = versions.includes(requested) ? requested : versions[0];
-            return reply({ protocolVersion, ...(updateNotice ? {instructions:updateNotice} : {}),
+            return reply({ protocolVersion,
                 serverInfo: { name: 'legatus-mcp', version: legatusVersion },
                 capabilities: { tools: {}, logging: {} } });
         }
         if (message.method === 'ping') return reply({});
         if (protocolVersion && message.method==='logging/setLevel') {
             if(!levels.includes(message.params?.level))return rpcError(-32602,'Unknown log level.');
-            logLevel=message.params.level;return reply({});
+            logLevel=message.params.level;
+            if (levels.indexOf(logLevel)<=levels.indexOf('notice')) await stopMonitor?.refresh?.();
+            return reply({});
         }
         if (protocolVersion && message.method === 'tools/list') {
             if (message.params && Object.hasOwn(message.params, 'cursor')) return rpcError(-32602, 'Unknown or invalid tools/list cursor.');
@@ -411,6 +412,19 @@ async function serve(checkpoints, results, powerShell) {
     async function dispatch(message) {
         if (!Array.isArray(message)) {
             const response = await request(message);
+            if (response?.result?.serverInfo && message.method === 'initialize') {
+                if (!maintenance) response.result.instructions = 'Update diagnostics unavailable. Reinstall the updater to restore maintenance capabilities.';
+                else {
+                    let attempted = false, writeError;
+                    initial = await maintenance.startup({ protocol:true, deliver:async note => {
+                        attempted = true;
+                        response.result.instructions = note;
+                        try { await emit(response); } catch (error) { writeError = error; return false; }
+                    }});
+                    if (writeError) throw writeError;
+                    if (attempted) return;
+                }
+            }
             if (response) await emit(response);
             return;
         }

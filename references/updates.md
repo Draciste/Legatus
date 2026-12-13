@@ -15,6 +15,59 @@ For each pinned SDK package, `installed` describes the direct Node installation.
 when available. `localObservedAt` belongs to the actual dependency observation.
 Use the corresponding `doctor` to prove that a launcher can load its selected SDK.
 
+An MCP process can wait between launch and initialization. It checks the
+current policy and offer decisions again at handoff. If a notice is missing,
+check manual mode, the active installation, offer version, snooze expiry
+and whether another client already announced it. See also
+[checking the running installation](releases.md#inspect-an-installation).
+
+## Respond to one offer
+
+In the default `notify` mode, pass the user the product or component name,
+installed version, offered version and installation route. Keep working if
+no choice is made. Use the normal installation owner for an approved update.
+For a managed copy, review the plan before running
+`node launch.mjs update apply --version X.Y.Z`. Explicit installation still
+checks pins and release integrity.
+
+Read `update status` first. Use the exact `version` from an entry in
+`notifications`. For a dependency also copy its exact `name`, including
+any package scope, and quote names with spaces. Keep these values as separate
+arguments. Replace the placeholders below before running the commands.
+
+```text
+node scripts/openai-agents.mjs update skip --version X.Y.Z
+node scripts/openai-agents.mjs update snooze --version X.Y.Z --hours 24
+node scripts/openai-agents.mjs update remind --version X.Y.Z
+node scripts/openai-agents.mjs update skip --dependency "COMPONENT" --version OFFERED_VERSION
+```
+
+For a managed installation, replace `node scripts/openai-agents.mjs` with
+`node launch.mjs` in the managed home. Use the CLI for decisions.
+The MCP status tool is read-only.
+
+- `skip` suppresses just this offer. The next detected version is eligible
+  immediately, even when the previous offer was skipped.
+- `snooze` delays this offer for 1 to 8760 whole hours. `until` is an absolute
+  timestamp in Unix milliseconds. A running MCP monitor can remind on expiry.
+  Otherwise the reminder waits for a normal invocation. There is no timer service.
+- `remind` clears the decision and re-arms a notice for that version. It does
+  not fetch, install or roll back software. All three commands accept
+  `--dependency`. A changed offer cannot silently retarget a skip or snooze.
+- A product skip or snooze also holds automatic application of that exact
+  version, including a pinned target. Check `automaticHold` in the plan.
+  A dependency decision only affects notices. Use `update configure --mode manual`
+  only for a request to stop all passive checks and notifications.
+
+The CLI and MCP share per-installation receipts across restarts. A change to
+one component does not re-announce the others. Status still lists available
+offers as `ready`, `announced`, `skipped` or `snoozed`. An announcement
+records handoff to a client, not confirmation that a person read it. On
+migration from the old combined notices, an offer may be announced once again.
+If `notificationDiagnostic` reports invalid decisions, automatic application
+pauses. Inspect and back up `notifications.json` in the maintenance directory
+before repairing it. Removing it resets all explicit notification choices.
+
 ## Select an update policy
 
 ```text

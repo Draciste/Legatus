@@ -596,6 +596,8 @@ function modelIdentifier(value) {
     return typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/.test(value);
 }
 
+function safeModel(value) { return modelIdentifier(value) ? value : undefined; }
+
 function identifier(value) {
     return typeof value === 'string' && idPattern.test(value) ? value : undefined;
 }
@@ -1240,8 +1242,8 @@ function matchesReportedFilter(actual, selection) {
 }
 
 function modelIdentityObservation(requested, reported) {
-    requested = safeToken(requested);
-    reported = safeToken(reported);
+    if (requested != null && !safeModel(requested)) return { state: 'invalid-request' };
+    if (reported != null && !safeModel(reported)) return { ...(requested ? {requested} : {}), state: 'invalid-report' };
     if (!requested) return;
     return { requested, ...(reported ? { reported } : {}),
         state: !reported ? 'not-reported' : requested === reported ? 'exact' : 'different-identifier' };
@@ -1773,8 +1775,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
         return;
     }
     if (action === 'embeddings.create') {
-        const requested = safeToken(params.model);
-        const reported = safeToken(result?.model);
+        const requested = safeModel(params.model);
+        const reported = safeModel(result?.model);
         if (requested && reported !== requested) {
             receipt.embeddingModel = { requested, reported, verification: 'mismatch' };
             throw Error('Embedding result does not identify the requested model.');
@@ -1862,7 +1864,7 @@ function recordResponseOutput(receipt, response) {
 }
 
 function recordResponseModel(receipt, reportedModel) {
-    if (safeToken(reportedModel)) receipt.reportedModel = reportedModel;
+    if (safeModel(reportedModel)) receipt.reportedModel = reportedModel;
     const identity = modelIdentityObservation(receipt.requestedModel, reportedModel);
     if (identity) receipt.modelIdentity = identity;
 }
@@ -1917,6 +1919,8 @@ function recordNextStep(receipt, status, session) {
     if (receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
         ['mismatch', 'not-reported'].includes(budget?.verification) ||
         ['invalid', 'over-limit'].includes(budget?.consumptionState) ||
+        receipt.modelIdentity?.state?.startsWith('invalid-') ||
+        receipt.responseOutputKinds?.some(kind => ['approval-required', 'tool-failed', 'tool-pending', 'tool-unverified'].includes(kind)) ||
         receipt.requestedModel && receipt.requestedModel !== receipt.reportedModel ||
         receipt.requestedEffort && receipt.requestedEffort !== receipt.reportedEffort ||
         receipt.storeVerification === 'conflicting' || receipt.responseOutputVerification?.state === 'unverified' ||
@@ -2254,7 +2258,7 @@ export function operationCatalog() {
             entry.bodyRequired = Object.keys(example);
             entry.required.push(...entry.bodyRequired);
             entry.exampleRequest = { ...example };
-            entry.schemaSource = 'openai@7.69.0';
+            entry.schemaSource = 'openai@7.74.0';
             if (entry.inputFile === true) entry.launcherSupplies = { file: 'inputFile' };
         }
         entry.usesNetwork ??= true;
@@ -2307,10 +2311,11 @@ async function runApiInvocation(client, invocation, emit) {
         ...(adminUsageActions.has(action) ? { usageQuery: { startTime: params.start_time, endTime: params.end_time,
             bucketWidth: params.bucket_width ?? '1d',
             groupedBy: params.group_by, projectIds: params.project_ids } } : {}),
-        ...(responseCreates.has(action) ? { requestedModel: safeToken(params.model), requestedEffort: safeToken(params.reasoning?.effort),
+        ...(responseCreates.has(action) ? { requestedModel: safeModel(params.model),
+            ...(params.model != null && !safeModel(params.model) ? {modelIdentity:{state:'invalid-request'}} : {}), requestedEffort: safeToken(params.reasoning?.effort),
             storeRequested: typeof params.store === 'boolean' ? params.store : undefined,
             inputCoverage: describeFileInputs(params.input) } : {}),
-        ...(trackedCreation ? { requestedModel: safeToken(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
+        ...(trackedCreation ? { requestedModel: safeModel(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
         ...(daybreak ? { daybreak } : {}),
         ...(inputCountRequest ? { inputCountRequest } : {}),
         inputFileId: action === 'batches.create' ? identifier(params.input_file_id) : undefined,
@@ -2562,7 +2567,7 @@ async function runApiInvocation(client, invocation, emit) {
                 if (action === 'sessions.update' && daybreak?.requestedProgram &&
                     receipt.daybreak.configurationState !== 'confirmed') process.exitCode = 1;
                 if (receipt.daybreak && action.startsWith('sessions.')) {
-                    if (safeToken(result?.agent?.model)) receipt.reportedModel = result.agent.model;
+                    if (safeModel(result?.agent?.model)) receipt.reportedModel = result.agent.model;
                     if (safeToken(result?.agent?.reasoning?.effort)) receipt.reportedEffort = result.agent.reasoning.effort;
                 }
                 if (responseStream) {
@@ -2594,7 +2599,7 @@ async function runApiInvocation(client, invocation, emit) {
                     ? receipt.responseOutputVerification?.state === 'unverified' || receipt.responseUsageVerification?.state === 'unverified' ||
                         receipt.storeVerification === 'conflicting' ? 'review-required' : 'completed'
                     : responseStatuses.has(result.status) ? result.status : 'unconfirmed';
-            } else if (safeToken(result?.model)) receipt.reportedModel = result.model;
+            } else if (safeModel(result?.model)) receipt.reportedModel = result.model;
             if (safeToken(result?.reasoning?.effort)) receipt.reportedEffort = result.reasoning.effort;
             if (result?.object === 'response' || ['sessions.create', 'sessions.update', 'sessions.retrieve'].includes(action)) {
                 recordNextStep(receipt, result.status, result.object !== 'response');
@@ -2607,7 +2612,7 @@ async function runApiInvocation(client, invocation, emit) {
                 const requestedCount = params.n ?? 1;
                 const completion = result.data.length === requestedCount ? 'complete' :
                     result.data.length < requestedCount ? 'partial' : 'count-mismatch';
-                receipt.imageOutput = { requestedModel: safeToken(params.model), requestedFormat: safeToken(params.output_format),
+                receipt.imageOutput = { requestedModel: safeModel(params.model), requestedFormat: safeToken(params.output_format),
                     requestedSize: safeToken(params.size), reportedSize: safeToken(result.size), sizes: [],
                     reportedFormat: safeToken(result.output_format), requestedCount, count: result.data.length, completion };
                 const expectedFormat = params.output_format ?? result.output_format;
@@ -2634,8 +2639,8 @@ async function runApiInvocation(client, invocation, emit) {
                     receipt.imageOutput.sizes.some(size => size.state === 'mismatch')) process.exitCode = 1;
             }
             if (action === 'live.create') {
-                receipt.requestedModel = safeToken(params.session?.model);
-                receipt.reportedModel = safeToken(result?.session?.model);
+                receipt.requestedModel = safeModel(params.session?.model);
+                receipt.reportedModel = safeModel(result?.session?.model);
                 receipt.modelIdentity = modelIdentityObservation(params.session?.model, result?.session?.model);
                 receipt.liveSessionId = identifier(result?.session?.id);
                 if (!receipt.liveSessionId || result?.transport?.type !== 'webrtc' ||
@@ -2788,7 +2793,7 @@ async function runApiInvocation(client, invocation, emit) {
                     verifyDaybreakSession(daybreak, event.session);
                     observeDaybreak(receipt, event.session, 'session-created-event');
                 }
-                if (safeToken(event.session.agent?.model)) receipt.reportedModel = event.session.agent.model;
+                if (safeModel(event.session.agent?.model)) receipt.reportedModel = event.session.agent.model;
                 if (safeToken(event.session.agent?.reasoning?.effort)) receipt.reportedEffort = event.session.agent.reasoning.effort;
                 createdSessionObserved = true;
             }

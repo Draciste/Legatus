@@ -50,7 +50,7 @@ source is available for audit at any time and easy to customize. Legatus adds
 no fees, hosted intermediary, or vendor lock-in of its own. It connects
 directly to the OpenAI API, where OpenAI's usage charges may apply.
 
-**Autoupdate.** Notifications are the default. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. [Update guide](references/updates.md)
+**Autoupdate.** Notifications are the default. Skip one version or request a reminder without losing notices for future releases. The CLI and MCP share these choices separately for each product and dependency. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. [Update guide](references/updates.md)
 
 **Remote work and execution.** Delegate code review, research, or data analysis
 through Responses. When a task needs a terminal or Python, use Hosted Shell or
@@ -289,28 +289,33 @@ For incidental live API checks the AI initiates for its own workflow, consider
 when they can adequately perform the check.
 
 ```text
-node scripts/run-tests.mjs
-pwsh -NoProfile -File scripts/tests/delegation.test.ps1
-pwsh -NoProfile -File scripts/tests/buffered-portability.test.ps1
+node scripts/run-tests.mjs --qualify
+pwsh -NoProfile -File scripts/tests/qualify-powershell.ps1
 pwsh -NoProfile -File scripts/tests/runtime-repair.test.ps1
-python .github/scripts/test-release.py
+python .github/scripts/qualify-release.py
 ```
 
-Tests use synthetic requests and local fixtures. The Node runner discovers
-suites recursively and prints the selected files. Add `--list` to inspect the
-selection without running the tests. Use `--qualify` to reproduce the CI Node
-run. Its test child omits inherited Node filtering options and each selected
-file needs an executed passing test. The runtime repair test
-installs the pinned dependencies in temporary state and needs access to
-the package registry or a suitable npm cache. The Python release tests use Git,
-Node.js and the standard library. They exercise local archive integrity and
-the handoff from a simulated GitHub Actions run to the publisher.
+These checks use synthetic requests and local fixtures. The runtime repair
+test installs the pinned SDK in temporary state and needs the package registry
+or an npm cache. Python release tests require Git and Node.js. No project key
+or billable OpenAI work is needed.
 
-The [CI matrix](.github/workflows/portability.yml) tests the same source ZIP
-on Windows, macOS and Linux at the minimum Node.js version. A second Linux job
-also runs it on the current Node.js LTS. CI requires the PowerShell checkpoint
-test to execute. The only OS-specific skips there are filesystem tests for
-another platform. No OpenAI project key is needed.
+`node scripts/run-tests.mjs --list` shows the files selected by discovery.
+Qualification checks them against an independent inventory, requires named
+top-level cases to run and limits skips to documented platform exceptions.
+Keep those cases as directly registered, nonempty tests with literal names.
+Selected suites also check the scenarios they finished. The HTTP tests run
+the pinned SDK against a local transport and compare actual requests with a
+separate route table. A passing test name alone cannot establish that its
+assertions cover the intended behavior. Try changing the behavior in an
+isolated copy and check that the corresponding test fails for that reason.
+
+The [CI matrix](.github/workflows/portability.yml) tests one ZIP on Windows,
+macOS and Linux at the minimum supported Node.js version and on Linux with
+the current LTS. It requires PowerShell for checkpoint recovery. The wrappers
+above check Python case identities and PowerShell check counts and milestones.
+The [publisher](references/releases.md) verifies all eight required stages
+on each platform before accepting the archive.
 
 ## Field examples
 

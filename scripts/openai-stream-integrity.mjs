@@ -314,7 +314,20 @@ export function responseOutputKinds(response) {
     const kinds = new Set();
     for (const item of response.output ?? []) {
         if (item.type !== 'message') {
-            if (item.type !== 'reasoning') kinds.add(Object.hasOwn(itemStreamKinds, item.type) ? 'tool-call' : 'structured');
+            if (item.type === 'reasoning') continue;
+            const status = item.status;
+            if (item.type === 'mcp_approval_request') kinds.add('approval-required');
+            else if (item.error != null || ['failed','cancelled','incomplete'].includes(status)) kinds.add('tool-failed');
+            else if (['queued','in_progress','searching','interpreting','generating','calling'].includes(status)) kinds.add('tool-pending');
+            else if (Object.hasOwn(itemStreamKinds, item.type)) kinds.add('tool-call');
+            else if (item.type.endsWith('_call') || item.type === 'mcp_list_tools') {
+                const complete = status === 'completed' && identified(item.id) &&
+                    (item.type !== 'image_generation_call' || identified(item.result)) &&
+                    (item.type !== 'web_search_call' || typed(item.action)) &&
+                    (item.type !== 'mcp_call' || typeof item.output === 'string') &&
+                    (item.type !== 'code_interpreter_call' || Array.isArray(item.outputs));
+                kinds.add(complete ? 'structured' : 'tool-unverified');
+            } else kinds.add('structured');
             continue;
         }
         for (const part of item.content) {

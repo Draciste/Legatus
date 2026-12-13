@@ -99,14 +99,15 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $operations = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $storeClaims = [Collections.Generic.HashSet[bool]]::new()
         $identityClaims = @{}
+        $inconsistent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($field in 'responseId','batchId','sessionId','fileId','observedFileId','scanId','inputFileId','containerId',
             'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId',
-            'automationId') {
+            'automationId','outputFileId','errorFileId') {
             $identityClaims[$field] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         }
         foreach ($line in $lines) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            try { $row = ConvertFrom-OpenAiJsonObject $line }
+            try { $row = ConvertFrom-OpenAiJsonObject $line -PreserveStrings @('at','utc') }
             catch { $invalid++; continue }
             if ($row -isnot [System.Collections.IDictionary]) { continue }
             $operation = Get-ReceiptField $row @('action', 'operation')
@@ -123,6 +124,14 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 'Security' { 'Security' }
                 default { $operation.ToLowerInvariant() }
             }
+            foreach ($pair in @(@('operation','action'),@('phase','state'))) {
+                if ($row[$pair[0]] -and $row[$pair[1]] -and $row[$pair[0]] -ine $row[$pair[1]]) {
+                    [void]$inconsistent.Add($pair[0])
+                }
+            }
+            $states = @('resourceStatus','responseStatus','batchStatus','scanStatus' |
+                ForEach-Object { if ($row[$_]) { $row[$_] } } | Sort-Object -Unique -CaseSensitive)
+            if ($states.Count -gt 1) { [void]$inconsistent.Add('remoteStatus') }
             $seen = $true
             $snapshot.operation = $operation
             [void]$attempts.Add($attempt)
@@ -168,8 +177,8 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             }
             if ($snapshot['responseOutputVerification'] -and $snapshot['responseOutputVerification'].state -ceq 'unverified') {
                 $snapshot.Remove('responseOutputKinds')
-            } elseif ($row['responseOutputKinds'] -is [array] -and $row['responseOutputKinds'].Count -le 5 -and
-                !@($row['responseOutputKinds'] | Where-Object { $_ -cnotin 'text','structured','tool-call','refusal','empty' }).Count) {
+            } elseif ($row['responseOutputKinds'] -is [array] -and $row['responseOutputKinds'].Count -le 9 -and
+                !@($row['responseOutputKinds'] | Where-Object { $_ -cnotin 'text','structured','tool-call','refusal','empty','tool-unverified','tool-pending','tool-failed','approval-required' }).Count) {
                 $snapshot.responseOutputKinds = @($row['responseOutputKinds'] | Select-Object -Unique)
             }
             if ($row['storeVerification'] -cin 'matching','conflicting','not-reported') {
@@ -210,7 +219,9 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 $snapshot.safetyOutcome = $row['safetyOutcome']
             }
             foreach ($field in 'requestedModel','requestedEffort','reportedModel','reportedEffort') {
-                $value = Get-ReceiptField $row @($field)
+                $value = if ($field.EndsWith('Model')) {
+                    if ($row[$field] -is [string] -and $row[$field] -cmatch '\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}\z') { $row[$field] }
+                } else { Get-ReceiptField $row @($field) }
                 if ($value) { $snapshot[$field] = $value }
             }
             $observedId = Get-ReceiptField $row @('resourceId')
@@ -229,6 +240,25 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 '^files\.(?:retrieve|content|delete)$' { 'fileId' }
             }
             if ($requestedId -and $requestedIdentity) { [void]$identityClaims[$requestedIdentity].Add($requestedId) }
+            $mainRole = switch -CaseSensitive -Regex ($operation) {
+                '^(?:Responses|RetrieveResponse|responses\.(?:multiagent\.)?(?:create|retrieve|cancel|pilot))$' { 'responseId' }
+                '^(?:Batch|batches\.(?:create|retrieve|wait|cancel))$' { 'batchId' }
+                '^sessions\.(?:create|retrieve|events\.stream)$' { 'sessionId' }
+                '^files\.(?:create|retrieve|content|delete)$' { 'fileId' }
+            }
+            if ($mainRole) {
+                foreach ($role in 'responseId','batchId','sessionId','automationId') {
+                    if ($role -cne $mainRole -and $row[$role]) { [void]$inconsistent.Add($role) }
+                }
+                $prefix = @{ responseId='^resp_'; batchId='^batch_'; sessionId='^sess_'; fileId='^file[-_]' }[$mainRole]
+                if (($observedId -and $observedId -cnotmatch $prefix) -or
+                    ($requestedIdentity -and $requestedId -and $requestedId -cnotmatch $prefix)) {
+                    [void]$inconsistent.Add($mainRole)
+                }
+            }
+            if ($requestedIdentity -and $observedId) {
+                [void]$identityClaims[$requestedIdentity].Add($observedId)
+            }
             foreach ($claim in @(@('^resp_','responseId'),@('^batch_','batchId'),@('^sess_','sessionId'))) {
                 if ($observedId -cmatch $claim[0]) {
                     [void]$identityClaims[$claim[1]].Add($observedId)
@@ -254,7 +284,15 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $timestamp = if ($row['at']) { $row['at'] } else { $row['utc'] }
             if ($row['sourceBytes'] -is [long] -or $row['sourceBytes'] -is [int]) { $snapshot.localSourceBytes = $row['sourceBytes'] }
             if ($timestamp -and $phase -in 'response_received','accepted','response_observed','batch_observed','terminal_event','workspace_run_observed') {
-                $snapshot.lastObservation = $timestamp
+                $parsed = [datetimeoffset]::MinValue
+                if ($timestamp -is [string] -and $timestamp -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z' -and
+                    [datetimeoffset]::TryParse(($timestamp -replace '(\.\d{7})\d+', '$1'), [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+                    $snapshot.lastObservation = $timestamp
+                    $snapshot.observationTime = 'verified-format'
+                } else {
+                    $snapshot.Remove('lastObservation')
+                    $snapshot.observationTime = 'invalid'
+                }
             }
             if ($row['headers'] -is [System.Collections.IDictionary]) {
                 $requestId = Get-ReceiptField $row['headers'] @('x-request-id')
@@ -310,6 +348,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         }
         $mixed = $attempts.Count -gt 1 -or $operations.Count -gt 1
         $conflicts = @($identityClaims.Keys | Where-Object { $identityClaims[$_].Count -gt 1 } | Sort-Object)
+        if ($inconsistent.Count) { $conflicts = @($conflicts + @($inconsistent) | Sort-Object -Unique) }
         if ($identityClaims.fileId.Count -eq 1 -and $identityClaims.observedFileId.Count -eq 1 -and
             !$identityClaims.fileId.SetEquals($identityClaims.observedFileId)) {
             $conflicts = @($conflicts + @('fileId','observedFileId') | Sort-Object -Unique)
@@ -433,6 +472,13 @@ if ($WithNext) {
             $session = Get-KnownJobId $job 'sessionId' '\Asess_[A-Za-z0-9_-]+\z' '\Asessions\.(?:retrieve|events\.stream)\z'
             $file = Get-KnownJobId $job 'fileId' $fileIdPattern '\Afiles\.(?:retrieve|content)\z'
             $automation = Get-KnownJobId $job 'automationId' '\A[A-Za-z0-9_-]{1,262}\z' '\Aautomations\.(?:retrieve|pause|resume)\z'
+            # IDs can be evidence for related objects. Only the original operation
+            # determines which role is eligible as a recovery target.
+            if ($job.operation -cnotmatch '^(?:Batch|batches\.(?:create|retrieve|wait|cancel))$') { $batch = $null }
+            if ($job.operation -cnotmatch '^(?:Responses|RetrieveResponse|responses\.(?:multiagent\.)?(?:create|retrieve|cancel|steer|pilot))$') { $response = $null }
+            if ($job.operation -cnotmatch '^sessions\.') { $session = $null }
+            if ($job.operation -cnotmatch '^(?:files\.|uploads\.(?:complete|transfer)$)') { $file = $null }
+            if ($job.operation -cnotmatch '^automations\.') { $automation = $null }
             if ($batch) {
                 $remoteId = $batch
                 $operation = 'batches.retrieve'
@@ -480,7 +526,7 @@ if ($WithNext) {
                 $operation = 'sessions.list'
                 $parameters = @{ metadata = @{ job_ref = $job.daybreak.jobRef } }
                 $hint = 'Look for the original session in the same project using this job reference.'
-            } elseif ($job.PSObject.Properties['workspaceTriggerId'] -and $job.PSObject.Properties['workspaceRunId']) {
+            } elseif ($job.operation -clike 'workspace.*' -and $job.PSObject.Properties['workspaceTriggerId'] -and $job.PSObject.Properties['workspaceRunId']) {
                 $remoteId = $job.workspaceTriggerId
                 $operation = 'workspace.status'
                 $parameters = @{ run_id = $job.workspaceRunId }
@@ -501,9 +547,14 @@ if ($WithNext) {
             $field = $job.PSObject.Properties[$_]
             $field -and $field.Value.state -eq 'unverified'
         }).Count -gt 0
+        $reviewTools = $job.PSObject.Properties['responseOutputKinds'] -and
+            @($job.responseOutputKinds | Where-Object { $_ -cin 'approval-required','tool-failed','tool-pending','tool-unverified' }).Count -gt 0
         if ($job.PSObject.Properties['storageVerification'] -and $job.storageVerification -eq 'conflicting') {
             $category = 'review_storage'
             $hint = 'Storage evidence conflicts with the original request. Inspect the same Response ID before considering any new work.'
+        } elseif ($reviewTools) {
+            $category = 'review_tools'
+            $hint = 'Review approvals and tool outcomes on this response. Do not retry automatically.'
         } elseif ($operation -and $unverifiedResponse) {
             $category = 'review_response'
             $hint = 'Review the recorded output and usage checks. Retrieve the same stored Response if needed before considering any new request.'

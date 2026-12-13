@@ -290,6 +290,8 @@ test('Daybreak validation rejects invalid or misplaced selectors before dispatch
             { type: 'agent.session.input.message', input: [], access_programs: { cyber: blue } },
         ] } }],
     ];
+    assert.deepEqual(cases.map(row => row[0]), ['null selector','bad enum','nested agent selector',
+        'invalid selector on update','selector on input event']);
     for (const [name, action, args] of cases) {
         await t.test(name, async () => {
             const { exit, result } = await invoke(client, action, args);
@@ -314,6 +316,9 @@ test('provider access errors and uncertain dispatch receive distinct Daybreak cl
         [429, undefined, 'quota-unconfirmed', false],
         [undefined, undefined, 'transport-unconfirmed', true],
     ];
+    assert.deepEqual(cases.map(row => row[2]), ['model-program-mismatch','program-unsupported',
+        'project-access-not-enabled','provider-cyber-policy','model-access','authentication','permission',
+        'billing','rate-limit','quota-unconfirmed','transport-unconfirmed']);
     for (const [status, code, category, uncertain] of cases) {
         await t.test(category, async () => {
             let calls = 0;

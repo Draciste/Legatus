@@ -415,7 +415,7 @@ test('a runtime cannot borrow its parser or its transitive dependency from an an
         for (const name of ['saxes', 'xmlchars']) {
             const local = path.join(root, 'node_modules', name), ancestor = path.join(scratch, 'node_modules', name);
             await rename(local, ancestor);
-            await assert.rejects(buildClient(apiKey, root));
+            await assert.rejects(buildClient(apiKey, root), error => error.code === 'ENOENT' && error.message.includes(name));
             await rename(ancestor, local);
             const manifest = path.join(local, 'package.json');
             const original = await readFile(manifest, 'utf8');

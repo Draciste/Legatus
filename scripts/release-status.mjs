@@ -115,13 +115,14 @@ function compare(local, upstream) {
 
 try {
   const args = process.argv.slice(2);
-  if (args.some(arg => !['--online', '--verify-files'].includes(arg))) throw Error('Usage: release-status.mjs [--online] [--verify-files]');
+  if (args.some(arg => !['--online', '--verify-files', '--require-match'].includes(arg))) throw Error('Usage: release-status.mjs [--online] [--verify-files] [--require-match]');
   const { version, name } = await json('scripts/RELEASE.json');
   if (name !== 'Legatus' || !versionPattern.test(version)) throw Error('Invalid product manifest');
   const lock = await json('scripts/agents-sdk/package-lock.json');
   for (const part of [await json('scripts/agents-sdk/package.json'), lock, lock.packages['']]) {
     if (part?.version !== version) throw Error('Component version differs from the product manifest');
   }
+  if (args.includes('--require-match')) args.push('--online', '--verify-files');
   const source = await localSource(version, args.includes('--verify-files'));
   const dependencies = (await json('scripts/agents-sdk/package.json')).dependencies;
   const locked = lock.packages[''].dependencies;
@@ -135,6 +136,7 @@ try {
     try { result.upstream = await latest(); result.comparison = compare(result, result.upstream); }
     catch (error) { result.comparison = 'unknown'; result.error = error.message; process.exitCode = 1; }
   }
+  if (args.includes('--require-match') && result.comparison !== 'same-release-commit') process.exitCode = 1;
   if (source.verification && source.verification.state !== 'match' || result.comparison === 'inventory-differs') process.exitCode = 1;
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {

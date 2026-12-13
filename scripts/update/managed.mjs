@@ -460,6 +460,7 @@ export async function bootstrap(to, requested) {
           'verify.mjs',
           'launch.mjs',
           'notice.mjs',
+          'decisions.mjs',
           'github-root.json',
           'package.json',
           'package-lock.json',

@@ -10,12 +10,20 @@ function Assert-OpenAiJsonMembers([Text.Json.JsonElement]$Element, [switch]$Recu
     }
 }
 
-function ConvertFrom-OpenAiJsonObject([string]$Text, [int]$Depth = 16) {
+function ConvertFrom-OpenAiJsonObject([string]$Text, [int]$Depth = 16, [string[]]$PreserveStrings = @()) {
     $document = [Text.Json.JsonDocument]::Parse($Text, [Text.Json.JsonDocumentOptions]@{MaxDepth=$Depth})
     try {
         if ($document.RootElement.ValueKind -ne 'Object') { throw 'Expected a JSON object.' }
         Assert-OpenAiJsonMembers $document.RootElement -Recursive
-        ConvertFrom-Json -InputObject $Text -AsHashtable -Depth $Depth
+        $values = ConvertFrom-Json -InputObject $Text -AsHashtable -Depth $Depth
+        # Older PowerShell versions infer local DateTime values and discard offsets.
+        foreach ($name in $PreserveStrings) {
+            $raw = [Text.Json.JsonElement]::new()
+            if ($document.RootElement.TryGetProperty($name, [ref]$raw) -and $raw.ValueKind -eq 'String') {
+                $values[$name] = $raw.GetString()
+            }
+        }
+        $values
     } finally { $document.Dispose() }
 }
 

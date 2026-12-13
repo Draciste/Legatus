@@ -178,7 +178,7 @@ function imageOutput(body, expected) {
 
 function batchOutput(endpoint, response, expected) {
     const body = response.body;
-    if ([202, 206].includes(response.status_code)) return 'nonfinalResponses';
+    if (![200,201].includes(response.status_code)) return 'nonfinalResponses';
     if (!object(body) || body.error != null) return 'invalidResponseOutputs';
     if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions')
         return completionOutput(body, expected, endpoint === '/v1/chat/completions');
@@ -192,6 +192,10 @@ function batchOutput(endpoint, response, expected) {
     if (['queued', 'in_progress', 'incomplete', 'failed', 'cancelled'].includes(body.status)) return 'nonfinalResponses';
     if (body.status !== 'completed' || responseOutputIssue(body)) return 'invalidResponseOutputs';
     const kinds = responseOutputKinds(body);
+    if (kinds.includes('approval-required')) return 'approvalRequiredResponses';
+    if (kinds.includes('tool-failed')) return 'failedToolResponses';
+    if (kinds.includes('tool-pending')) return 'pendingToolResponses';
+    if (kinds.includes('tool-unverified')) return 'unverifiedToolResponses';
     if (kinds.includes('empty')) return 'emptyResponseOutputs';
     if (kinds.includes('refusal')) return 'refusalResponses';
     if (kinds.includes('tool-call')) return 'toolActionResponses';
@@ -207,8 +211,9 @@ function bindings() {
 function checkBinding(index, row, endpoint, expected) {
     const body = row.response.body;
     const id = row.custom_id;
+    const completion = endpoint === '/v1/chat/completions' || endpoint === '/v1/completions';
     for (const [kind, value] of [['line', row.id], ['request', row.response.request_id],
-        ['response', endpoint === '/v1/responses' ? body?.id : null]]) {
+        ['response', completion || endpoint === '/v1/responses' ? body?.id : null]]) {
         if (!nonblank(value)) continue;
         const key = kind + ':' + value;
         const first = index.keys.get(key);
@@ -218,10 +223,17 @@ function checkBinding(index, row, endpoint, expected) {
             index.conflicts.add(id);
         } else if (index.warnings.length < 12) index.warnings.push({ kind, first, customId: id });
     }
-    if (endpoint !== '/v1/responses') return;
-    const usage = body?.usage == null ? 'not-reported' : responseUsageIssue(body.usage) ? 'invalid' : 'consistent';
+    if (endpoint !== '/v1/responses' && !completion) return;
+    const raw = body?.usage;
+    const usageRecord = completion && raw != null ? {
+        input_tokens: raw.prompt_tokens, output_tokens: raw.completion_tokens, total_tokens: raw.total_tokens,
+        input_tokens_details: raw.prompt_tokens_details, output_tokens_details: raw.completion_tokens_details
+    } : raw;
+    const usage = raw == null ? 'not-reported' : responseUsageIssue(usageRecord) ? 'invalid' : 'consistent';
     index.usage[usage] = (index.usage[usage] ?? 0) + 1;
-    let review = !nonblank(body?.id) || !/^resp_[A-Za-z0-9_-]+$/.test(body.id) ? 'response-identity-unverified'
+    const pattern = endpoint === '/v1/chat/completions' ? /^chatcmpl[-_][A-Za-z0-9_-]+$/ :
+        completion ? /^cmpl[-_][A-Za-z0-9_-]+$/ : /^resp_[A-Za-z0-9_-]+$/;
+    let review = !nonblank(body?.id) || !pattern.test(body.id) ? 'response-identity-unverified'
         : usage === 'invalid' ? 'invalid-response-usage' : undefined;
     if (!expected || !body) return review;
     for (const [key, requested, reported] of [['model', expected.model, body.model],
@@ -290,7 +302,7 @@ async function batchInputs(artifact, endpoint, signal) {
         else if (imageEndpoints.has(endpoint)) expected = { count, size: body.size,
             representation: ['url', 'b64_json'].includes(body.response_format) ? body.response_format : undefined,
             format: ['png', 'gif', 'webp', 'jpeg'].includes(body.output_format) ? body.output_format : undefined };
-        else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = { count };
+        else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = { count, model: body.model };
         else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort };
         original.set(row.custom_id, expected);
     }, signal);

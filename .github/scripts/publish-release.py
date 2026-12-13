@@ -11,7 +11,8 @@ from pathlib import Path
 REPO = "Draciste/Legatus"
 
 # Release requirements are independent of the workflow job inventory.
-FULL_SUITE = ("Verify the installed archive inventory", "Test Node and MCP",
+FULL_SUITE = ("Extract the exact release archive", "Test release identity and changed files",
+              "Check release version", "Install and qualify the pinned Node runtime", "Verify the installed archive inventory", "Test Node and MCP",
               "Test PowerShell compatibility and recovery", "Test PowerShell fallback discovery and delegation")
 REQUIRED_PLATFORM_STEPS = {
     "test (ubuntu-24.04, x64)": FULL_SUITE,

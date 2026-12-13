@@ -20,6 +20,10 @@ if (!args.includes('--list')) {
     const reporters = [];
     if (args.includes('--qualify')) {
         const required = JSON.parse(readFileSync(new URL('./qualification-cases.json', import.meta.url), 'utf8'));
+        if (!required || typeof required !== 'object' || Array.isArray(required) ||
+            files.some(file => !Object.hasOwn(required, file))) {
+            throw Error('Qualification inventory must pin every discovered suite.');
+        }
         for (const [file, names] of Object.entries(required)) {
             if (!files.includes(file) || !Array.isArray(names) || !names.length ||
                 names.some(name => typeof name !== 'string' || !name.trim()) || new Set(names).size !== names.length) {
@@ -30,7 +34,7 @@ if (!args.includes('--list')) {
             if (/^(NODE_OPTIONS|NODE_TEST_CONTEXT)$/i.test(key)) delete env[key];
         }
         env.QUALIFICATION_TEST_FILES = JSON.stringify(files);
-        env.QUALIFICATION_NAMED_CASES = JSON.stringify(required);
+        delete env.QUALIFICATION_NAMED_CASES; // reporter reads the pin file, even with Windows environment size limits
         reporters.push('--test-reporter=spec', '--test-reporter-destination=stdout',
             '--test-reporter=' + new URL('test-qualification.mjs', import.meta.url).href,
             '--test-reporter-destination=stderr');

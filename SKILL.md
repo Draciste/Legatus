@@ -7,6 +7,8 @@ description: Use an OpenAI project key for Responses, Decisions, files, managed 
 
 For update notices and the connected MCP process's version, use the read-only `update_status` tool. For a silent updater, compare `lastSuccess` and `passiveCheckBlock` using `node scripts/openai-agents.mjs update status` in a checkout or `node launch.mjs update status` in a managed home. A cached `current` alone says nothing about refresh eligibility. After a managed switch, `node launch.mjs update verify --expect X.Y.Z` tests fresh CLI and MCP clients. See [maintenance and recovery](references/updates.md) for partial installs, dependencies and update policies.
 
+When receiving a new update notice, briefly tell the user the component and the available version. Check the current offer and owner with `update status` before acting. On a clear decline use `update skip --version X.Y.Z` for just that offer. For a requested delay use `update snooze --version X.Y.Z --hours N` (1–8760), or `update remind --version X.Y.Z` to re-arm it. Add `--dependency NAME` for a component. Use exact values from `notifications`. Silence is not a decision. Only disable all passive checks on explicit request. Use the installation owner's normal update route for an approved install. MCP status is read-only.
+
 > He who delegates and returns to the AI bearing the results.
 
 Legatus submits work through the OpenAI API, tracks it, and brings the results
@@ -255,6 +257,11 @@ request cancellation use the official CLI `responses cancel --response-id ID`
 with authentication for the same project. [Responses API](https://developers.openai.com/api/reference/resources/responses/)
 
 ## Results and recovery
+
+Check the recorded resource type, ID and timestamps before resuming. Read
+`nextStep` and output warnings even when text is available. Pending approvals
+and unresolved tool calls need review. A saved response or a completed Batch
+alone cannot confirm that an action took effect or that replay is safe.
 
 Use the [decision table](references/api-workflows.md#decide-what-to-use).
 For instance, `nextStep: inspect-output` calls for checking the actual content,

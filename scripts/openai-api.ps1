@@ -543,8 +543,25 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                     elseif (![string]::IsNullOrWhiteSpace($type.GetString())) { 'text' }
                 if ($kind -and !$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
             }
-        } elseif ($itemType -cnotin 'function_call','custom_tool_call','reasoning' -and !$outputKinds.Contains('structured')) {
-            $outputKinds.Add('structured')
+        } elseif ($itemType -cnotin 'function_call','custom_tool_call','reasoning') {
+            $element = [System.Text.Json.JsonElement]::new()
+            $toolState = if ($item.TryGetProperty('status', [ref]$element) -and $element.ValueKind -eq 'String') { $element.GetString() }
+            $kind = if ($itemType -ceq 'mcp_approval_request') { 'approval-required' }
+                elseif (($item.TryGetProperty('error', [ref]$element) -and $element.ValueKind -ne 'Null') -or
+                    $toolState -cin 'failed','cancelled','incomplete') { 'tool-failed' }
+                elseif ($toolState -cin 'queued','in_progress','searching','interpreting','generating','calling') { 'tool-pending' }
+                elseif (($itemType.EndsWith('_call') -or $itemType -ceq 'mcp_list_tools') -and (
+                    $toolState -cne 'completed' -or !$item.TryGetProperty('id',[ref]$element) -or
+                    ($itemType -ceq 'image_generation_call' -and (!$item.TryGetProperty('result',[ref]$element) -or
+                        $element.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($element.GetString()))) -or
+                    ($itemType -ceq 'web_search_call' -and (!$item.TryGetProperty('action',[ref]$element) -or
+                        $element.ValueKind -ne 'Object' -or !$element.TryGetProperty('type',[ref]$type) -or
+                        $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString()))) -or
+                    ($itemType -ceq 'mcp_call' -and (!$item.TryGetProperty('output',[ref]$element) -or $element.ValueKind -ne 'String')) -or
+                    ($itemType -ceq 'code_interpreter_call' -and (!$item.TryGetProperty('outputs',[ref]$element) -or $element.ValueKind -ne 'Array'))
+                )) { 'tool-unverified' }
+                else { 'structured' }
+            if (!$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
         }
     }
     if ($Kinds) { $Kinds.Value = if ($outputKinds.Count) { $outputKinds.ToArray() } else { @('empty') } }

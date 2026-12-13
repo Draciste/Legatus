@@ -107,7 +107,7 @@ jobs:
       - name: Verify the installed archive inventory
         run: node scripts/release-status.mjs --verify-files
       - name: Test release identity and changed files
-        run: python .github/scripts/test-release.py
+        run: python .github/scripts/qualify-release.py
       - name: Check release version
         shell: pwsh
         env:
@@ -154,12 +154,14 @@ jobs:
           $expectedVersion = & $env:LEGATUS_NODE_EXECUTABLE --version
           $repaired = ./scripts/tests/runtime-repair.test.ps1 | ConvertFrom-Json
           if ($repaired.node -ne $expectedVersion) { throw 'The direct Node and PowerShell runtime selections differ.' }
+          foreach ($check in 'repaired','lockPreserved','missingSelectorRestored','damagedInstanceRetainedUntilCleanup','missingParserBlocked','brokenParserBlocked','svgRuntimeRecovered','offlineChecksWithoutUpdater') {
+            if ($repaired.$check -isnot [bool] -or !$repaired.$check) { throw "Missing runtime check $check" }
+          }
           $repaired | ConvertTo-Json
       - name: Test PowerShell fallback discovery and delegation
         shell: pwsh
         run: |
-          ./scripts/tests/delegation.test.ps1
-          ./scripts/tests/buffered-portability.test.ps1
+          ./scripts/tests/qualify-powershell.ps1
 
   release-ready:
     name: Release archive verified
