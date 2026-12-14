@@ -364,6 +364,23 @@ async function checkMcp(entry, args, version, options, runtime) {
   return { ...observed, toolCount, statusCall: functional ? 'verified' : 'unavailable-in-this-release',
     ...(checkDiscovery ? { discoveryCall: 'verified' } : {}) };
 }
+const runtimeCases = ['exact-json', 'multipart-bytes', 'split-utf8-sse', 'partial-sse', 'unknown-write-once',
+  'blocked-preflight', 'daybreak-session-json', 'svg-validation'];
+// Do not accept an unrelated successful test, a stale receipt or a partial list.
+export function checkQualification(version, doctor, smoke) {
+  const cases = smoke?.passed;
+  if (doctor?.version !== version || doctor.ready !== true || doctor.liveWebSocket !== true ||
+      doctor.responsesWebSocketPilot !== true || !Number.isSafeInteger(doctor.actionCount) || doctor.actionCount < 1 ||
+      typeof doctor.sdk !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(doctor.sdk) ||
+      smoke?.version !== version || smoke.sdk !== doctor.sdk || smoke.networkUsed !== false ||
+      !Array.isArray(cases) || cases.some(name => typeof name !== 'string' || !name.trim()) ||
+      new Set(cases).size !== cases.length || runtimeCases.some(name => !cases.includes(name)) ||
+      !Number.isSafeInteger(smoke.syntheticRequests) || smoke.syntheticRequests < 8 ||
+      (cases.length === runtimeCases.length && smoke.syntheticRequests !== 8))
+    throw fault('SDK_QUALIFICATION_FAILED', 'Incomplete or inconsistent offline doctor and SDK qualification results.');
+  return { sdk: doctor.sdk, actionCount: doctor.actionCount, syntheticRequests: smoke.syntheticRequests };
+}
+
 // Exercise the two entry points independently so one broken route cannot hide the other.
 export async function probeEntries(dir, version, { launcher = false, timeout = 20000, maintenance } = {}) {
   const entry = (component) => path.join(dir, launcher ? 'launch.mjs' : product[component]);
@@ -409,8 +426,15 @@ export async function probeEntries(dir, version, { launcher = false, timeout = 2
     return checkMcp(entry('mcp'), [...(launcher ? ['mcp'] : []), dir, dir], version, options,
       await schemaValidatorRoot(state));
   });
+  const runtime = await observe('runtime', async () => {
+    const invoke = async command => JSON.parse(await run(process.execPath,
+      [entry('cli'), ...(launcher ? ['cli'] : []), command], options));
+    const doctor = await invoke('doctor');
+    return checkQualification(version, doctor, await invoke('qualify'));
+  });
   return {
-    ok: cli.state === 'verified' && mcp.state === 'verified',
+    runtime,
+    ok: cli.state === 'verified' && mcp.state === 'verified' && runtime.state === 'verified',
     expected: version,
     via: launcher ? 'managed-launcher' : 'direct-entries',
     cli,
@@ -435,25 +459,8 @@ export async function qualify(dir, version, { install = false, maintenance, prep
         })
       );
   }
-  const invoke = (entry, args, opts = {}) =>
-    run(process.execPath, [path.join(dir, entry), ...args], { cwd: dir, ...opts });
   const health = await probeEntries(dir, version, { maintenance });
   if (!health.ok)
-    throw fault('CANDIDATE_ENTRY_FAILED', 'Candidate CLI or MCP qualification failed.', { health });
-  await at('qualify-product-runtime', async () => {
-    if (product.name === 'Legatus') {
-      const smoke = JSON.parse(await invoke(product.cli, ['qualify']));
-      if (
-        smoke.version !== version ||
-        smoke.networkUsed !== false ||
-        !Array.isArray(smoke.passed) ||
-        !smoke.passed.length
-      )
-        throw Error('Candidate failed local SDK qualification');
-    } else {
-      const catalog = JSON.parse(await invoke(product.cli, ['catalog']));
-      if (!catalog || catalog.ok === false || Object.keys(catalog).length < 2)
-        throw Error('Candidate catalogue unavailable');
-    }
-  });
+    throw fault('CANDIDATE_ENTRY_FAILED', 'Candidate CLI, MCP or runtime qualification failed.', { health });
+  return health;
 }

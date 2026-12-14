@@ -50,7 +50,7 @@ source is available for audit at any time and easy to customize. Legatus adds
 no fees, hosted intermediary, or vendor lock-in of its own. It connects
 directly to the OpenAI API, where OpenAI's usage charges may apply.
 
-**Autoupdate.** Notifications are the default. Skip one version or request a reminder without losing notices for future releases. The CLI and MCP share these choices separately for each product and dependency. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. [Update guide](references/updates.md)
+**Autoupdate.** Notifications are the default. Skip one version or request a reminder without losing notices for future releases. The CLI and MCP share these choices separately for each product and dependency. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. An earlier or later SDK can qualify against its own lockfile and the required operations. [Update guide](references/updates.md)
 
 **Remote work and execution.** Delegate code review, research, or data analysis
 through Responses. When a task needs a terminal or Python, use Hosted Shell or

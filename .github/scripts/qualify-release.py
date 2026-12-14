@@ -1,4 +1,5 @@
 """Run the release tests with an independent inventory, including successful completion."""
+import importlib.machinery
 import importlib.util
 import sys
 import unittest
@@ -13,6 +14,8 @@ EXPECTED = {
     "PublisherTests.test_publisher_reads_later_platform_job_pages_and_rejects_an_incomplete_inventory",
     "PublisherTests.test_publisher_binds_the_receipt_and_downloaded_bytes_before_handoff",
     "ReleaseTests.test_archive_uses_committed_bytes_and_detects_modified_install",
+    "ReleaseTests.test_publisher_reads_current_source_despite_matching_bytecode",
+    "ReleaseTests.test_qualifier_reads_current_test_file_despite_matching_bytecode",
 }
 
 
@@ -26,7 +29,16 @@ class Receipt(unittest.TextTestResult):
         self.passed.append(test.id().removeprefix("release_tests."))
 
 
-spec = importlib.util.spec_from_file_location("release_tests", Path(__file__).with_name("test-release.py"))
+class SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+    """Test the current file even when an older cache has its size and timestamp."""
+
+    def get_code(self, fullname):
+        return self.source_to_code(self.get_data(self.path), self.path)
+
+
+path = Path(__file__).with_name("test-release.py")
+loader = SourceOnlyLoader("release_tests", str(path))
+spec = importlib.util.spec_from_file_location(loader.name, path, loader=loader)
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)

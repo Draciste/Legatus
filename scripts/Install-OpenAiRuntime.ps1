@@ -74,14 +74,19 @@ function Test-LocalRuntime([string]$Directory) {
     $run = Invoke-RuntimeProcess $node @($entry, $Directory) $Directory '{"action":"doctor"}'
     if ($run.exitCode -ne 0) { throw 'Runtime contract check failed.' }
     $report = ConvertFrom-OpenAiJsonObject $run.output
-    if (!$report.ready -or $report.sdk -ne $runtime.Version -or !$report.liveWebSocket) {
+    if ($report.ready -isnot [bool] -or !$report.ready -or $report.sdk -cne $runtime.Version -or
+        $report.liveWebSocket -isnot [bool] -or !$report.liveWebSocket -or
+        $report.responsesWebSocketPilot -isnot [bool] -or !$report.responsesWebSocketPilot) {
         throw 'Runtime contract check did not confirm the expected SDK and Live transport.'
     }
     $qualification = Invoke-RuntimeProcess $node @($entry, $Directory) $Directory '{"action":"qualify"}'
     if ($qualification.exitCode -ne 0) { throw 'Offline runtime fixture qualification failed.' }
     $evidence = ConvertFrom-OpenAiJsonObject $qualification.output
     $passed = $evidence['passed']
-    if ($evidence.sdk -ne $runtime.Version -or $evidence.networkUsed -cne $false -or $evidence['syntheticRequests'] -ne 8 -or
+    if ($evidence.sdk -cne $runtime.Version -or $evidence.version -cne $report.version -or
+        $evidence.networkUsed -isnot [bool] -or $evidence.networkUsed -or
+        $evidence['syntheticRequests'] -isnot [long] -and $evidence['syntheticRequests'] -isnot [int] -or
+        $evidence['syntheticRequests'] -ne 8 -or
         $passed -isnot [array] -or $passed.Count -ne $expectedChecks.Count -or
         @($expectedChecks | Where-Object { $_ -cnotin $passed }).Count) {
         throw 'Missing evidence for the candidate runtime fixture qualification.'

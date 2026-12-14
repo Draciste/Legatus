@@ -296,9 +296,13 @@ function fixtureStage(failure) {
         [product.meta]: JSON.stringify({ name: product.name, version: v, sessionOriginsVersion: 1 }),
         [product.updater + '/cli.mjs']: '// Candidate has a maintenance manager.\n',
         [product.cli]:
-          'console.log(JSON.stringify(' +
+          'const action=process.argv[2];'+
+          'const reply=action==="doctor"?'+JSON.stringify({version:v,ready:true,sdk:'7.74.0',actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true})+
+          ':action==="qualify"?'+JSON.stringify({version:v,sdk:'7.74.0',networkUsed:false,syntheticRequests:8,
+            passed: broken==='runtime'?['exact-json']:['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation']})+
+          ':'+
           JSON.stringify({ name: product.name, version: broken === 'cli' ? '0.1.0' : v }) +
-          '));',
+          ';console.log(JSON.stringify(reply));',
         [product.mcp]: [
           "import { createInterface } from 'node:readline';",
           "import { writeFileSync } from 'node:fs';",
@@ -1181,4 +1185,47 @@ test('external copies compare local inventory bytes even when version numbers ag
   await writeFile(archive,'expected');
   cache.release.value.manifestSha256 = digest('expected');
   assert.equal((await status(ctx,cache)).identity,'matching-manifest');
+});
+
+test('dependency comparisons distinguish versions on either side without trusting optional tools', async () => {
+  const { annotateVersions, versionRelation } = await import('./inventory.mjs');
+  for (const [actual, result] of [['1.1.0','older-minor'],['1.3.0','newer-minor'],['1.2.9','newer-patch'],
+      ['1.2.0','older-patch'],['1.2.1','same'],['2.0.0','newer-major'],['1.2.1.5','newer-build'],
+      [null,'unknown'],['1.2.1-rc','unknown'],['１.2.0','unknown']]) {
+    assert.equal(versionRelation(actual,'1.2.1'),result);
+    const row=annotateVersions({required:false,installed:actual,wanted:'1.2.1',host:{installed:actual,latest:'1.2.1'}});
+    assert.equal(row.relativeToPin,result);
+    assert.equal(row.host.relativeToLatest,result);
+    assert.equal(row.matchesPin,actual==='1.2.1');
+    assert.equal(row.required,false);
+  }
+});
+test('fresh launcher refuses a broken runtime despite matching CLI and MCP identities', async t => {
+  const home=await fixtureHome(t);
+  const stage=fixtureStage('runtime');
+  await seed(home,stage);
+  const candidate=await temp(t);
+  await stage('0.3.2',candidate);
+  const health=await probeEntries(candidate,'0.3.2');
+  assert.equal(health.cli.state,'verified');
+  assert.equal(health.mcp.state,'verified');
+  assert.equal(health.runtime.state,'failed');
+  assert.equal(health.ok,false);
+  await assert.rejects(activate(home,'0.3.2',{stage,smoke:goodSmoke}));
+  assert.equal((await marker(home)).active,'0.3.1');
+});
+
+test('SDK qualification requires the same runtime and all distinct offline cases', async () => {
+  const {checkQualification}=await import('./process.mjs');
+  const version='0.1.23', sdk='7.74.0';
+  const doctor={version,sdk,ready:true,actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true};
+  const smoke={version,sdk,networkUsed:false,syntheticRequests:8,passed:['exact-json','multipart-bytes','split-utf8-sse',
+    'partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation']};
+  for(const candidate of ['7.69.0',sdk,'7.75.0'])
+    assert.equal(checkQualification(version,{...doctor,sdk:candidate},{...smoke,sdk:candidate}).sdk,candidate);
+  for(const delta of [{version:'0.1.20'},{sdk:'7.73.0'},{networkUsed:0},{syntheticRequests:'8'},{syntheticRequests:7},
+    {passed:['exact-json']},{passed:[...smoke.passed,'exact-json']},{passed:smoke.passed.slice(1).concat('other')}])
+    assert.throws(()=>checkQualification(version,doctor,{...smoke,...delta}),{code:'SDK_QUALIFICATION_FAILED'});
+  for(const delta of [{ready:'true'},{actionCount:0},{liveWebSocket:false},{responsesWebSocketPilot:false}])
+    assert.throws(()=>checkQualification(version,{...doctor,...delta},smoke),{code:'SDK_QUALIFICATION_FAILED'});
 });

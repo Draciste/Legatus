@@ -2120,6 +2120,11 @@ function workspaceConversationLink(value) {
     return /^\/c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'recognized' : 'unverified';
 }
 
+function checkRuntimeOperations(client) {
+    for (const operation of operations.values()) resolveOperation(client, operation);
+    if (typeof client.SaxesParser !== 'function') throw Error('The runtime is missing the required SVG XML parser.');
+}
+
 export async function runInvocation(client, invocation, emit = emitStdout, receiveSteer) {
     try {
         invocation = normalizeInvocation(invocation);
@@ -2129,8 +2134,7 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
     if (knownCommands.has(action)) {
         if (action === 'version') return emit(release);
         if (action === 'doctor') {
-            for (const operation of operations.values()) resolveOperation(client, operation);
-            if (typeof client.SaxesParser !== 'function') throw Error('The runtime is missing the required SVG XML parser.');
+            checkRuntimeOperations(client);
             checkSvgParser(client.SaxesParser);
         }
         await emit({ version: legatusVersion, sdk: client.runtimeVersion, endpoint, ...(action === 'catalog' ? {
@@ -2258,6 +2262,7 @@ export function operationCatalog() {
             entry.bodyRequired = Object.keys(example);
             entry.required.push(...entry.bodyRequired);
             entry.exampleRequest = { ...example };
+            // Provenance of these hand-checked examples, not a runtime version requirement.
             entry.schemaSource = 'openai@7.74.0';
             if (entry.inputFile === true) entry.launcherSupplies = { file: 'inputFile' };
         }
@@ -2976,6 +2981,15 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     const root = await realpath(sdkRoot);
     const localRequire = createRequire(path.join(root, 'package.json'));
     const lockfile = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
+    // Compare the candidate with its own lock, not the current release's SDK number.
+    // The versioned PowerShell runtime may deliberately select an older or newer candidate.
+    const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+    for (const name of ['openai', 'saxes']) {
+        const pin = manifest.dependencies?.[name];
+        if (!pin || pin !== lockfile.packages?.['']?.dependencies?.[name] ||
+            pin !== lockfile.packages?.['node_modules/' + name]?.version)
+            throw Error('Runtime manifest and lock disagree for ' + name + '. Reinstall the selected SDK bundle.');
+    }
     const [sdk, version, framing] = await resolveRuntimePackage(root, lockfile, 'openai', localRequire,
         ['openai', 'openai/version', 'openai/core/streaming']);
     const [parser] = await resolveRuntimePackage(root, lockfile, 'saxes', localRequire, ['saxes']);
@@ -3181,6 +3195,7 @@ if (isMain && process.argv[2] === 'update') {
             const client = await buildClient(admin ? null : (apiKey || 'offline-check'), sdkRoot, fetch, admin ? adminKey : null);
             invocationStarted = !knownCommands.has(invocation.action);
             if (invocation.action === 'qualify') {
+                checkRuntimeOperations(client);
                 await emitStdout({version:legatusVersion, sdk:client.runtimeVersion, ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
             } else {
                 await runInvocation(client, invocation, emitStdout, receiveSteer);

@@ -67,3 +67,23 @@ test('each HTTP operation reaches its pinned SDK endpoint with the expected auth
     assert.equal(globalThis.fetch.mock.callCount(), 0);
   } finally { process.exitCode = previous; }
 });
+
+test('doctor and qualifier reject an SDK missing a method outside the eight fixtures', async () => {
+    const {spawnSync}=await import('node:child_process');
+    const entry=fileURLToPath(new URL('../openai-agents.mjs',import.meta.url));
+    const prepare=[
+        "import {createRequire} from 'node:module';",
+        "const {OpenAI}=createRequire("+JSON.stringify(fileURLToPath(new URL('../agents-sdk/package.json',import.meta.url)))+")('openai');",
+        "const models=new OpenAI({apiKey:'offline',adminAPIKey:null}).models;",
+        "if(typeof models.list!=='function')throw Error('Missing SDK test control');",
+        "Object.getPrototypeOf(models).list=undefined;"
+    ].join('');
+    for (const command of ['doctor','qualify']) {
+        const result=spawnSync(process.execPath,['--import','data:text/javascript;base64,'+Buffer.from(prepare).toString('base64'),entry,command],
+            {encoding:'utf8',timeout:30000,windowsHide:true,env:{SystemRoot:process.env.SystemRoot??'',LEGATUS_UPDATE_MODE:'manual'}});
+        assert.equal(result.status,1,result.stderr);
+        const error=JSON.parse(result.stdout);
+        assert.equal(error.dispatch,'not-attempted');
+        assert.equal(error.message,'Installed SDK does not expose models.list');
+    }
+});

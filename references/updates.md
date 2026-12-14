@@ -1,5 +1,19 @@
 # Updating Legatus
 
+## Version differences and runtime checks
+
+Use a complete, separately staged SDK runtime with its own matching manifest, lockfile and installed packages. Run both `doctor` and `qualify` against that directory. The checks cover the required SDK methods and synthetic transport cases. A different SDK number alone does not disqualify a candidate. The catalogue's `schemaSource` identifies the examples' origin. It does not impose an SDK version. These checks do not establish remote model access or account permissions.
+
+Use a fresh dependency check to compare installed versions with package pins
+and upstream releases. Numeric comparisons report direction and the first
+different component, including four-part builds. Unrecognized formats stay
+unknown. Missing optional packages need no installation. A newer release
+notice or a pin difference alone cannot establish compatibility. Reproducible
+installations still use the release lockfile.
+
+Check the runtime result alongside the fresh CLI and MCP results during
+verification and recovery. An already connected MCP may need a restart.
+
 The default is **notify**. Normal CLI and MCP use can check for new stable releases and installed dependencies in the background. A notification never installs software. No GitHub account, GitHub CLI, system service or administrator access is required.
 
 ```text

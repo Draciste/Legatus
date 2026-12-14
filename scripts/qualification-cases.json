@@ -116,6 +116,7 @@
     "a storage contradiction retains identity and withholds successful completion"
   ],
   "scripts/tests/http-routes.test.mjs": [
+    "doctor and qualifier reject an SDK missing a method outside the eight fixtures",
     "each HTTP operation reaches its pinned SDK endpoint with the expected authority"
   ],
   "scripts/tests/november-capabilities.test.mjs": [
@@ -169,6 +170,9 @@
     "Catalogue separates launcher fields, API parameters, credential source and local commands"
   ],
   "scripts/tests/release-maintenance.test.mjs": [
+    "dependency comparisons distinguish versions on either side without trusting optional tools",
+    "fresh launcher refuses a broken runtime despite matching CLI and MCP identities",
+    "SDK qualification requires the same runtime and all distinct offline cases",
     "passive update status identifies an absent local lock owner without removing its lock",
     "an unresolved lock cannot be hidden by a cached success, null or PID reuse",
     "default notify, checkout status is offline and refresh only changes its private cache",

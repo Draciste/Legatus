@@ -21,7 +21,8 @@ async function upstream(url, field, valid) {
 async function npmRows(directory, available) {
   const manifest = await json(path.join(directory, 'package.json'));
   const out = [],
-    entries = Object.entries(manifest.dependencies ?? {});
+    optional = manifest.optionalDependencies ?? {},
+    entries = Object.entries({ ...manifest.dependencies, ...optional });
   for (let i = 0; i < entries.length; i += 4) {
     out.push(
       ...(await Promise.all(
@@ -35,7 +36,7 @@ async function npmRows(directory, available) {
               name,
               owner: 'project lockfile',
               source: file,
-              required: true,
+              required: !Object.hasOwn(optional, name),
               installed: null,
               wanted,
               latest: null,
@@ -47,7 +48,7 @@ async function npmRows(directory, available) {
             name,
             owner: 'project lockfile',
             source: file,
-            required: true,
+            required: !Object.hasOwn(optional, name),
             installed,
             wanted,
             ...upstream
@@ -98,6 +99,27 @@ function hostNewer(latest, installed) {
   for (let i = 0; i < Math.max(a.length, b.length); i++)
     if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
   return false;
+}
+// Version distance is context for choosing a check. It cannot grant capabilities,
+// change a lock, or turn the absence of an optional component into a failure.
+export function versionRelation(actual, reference) {
+  const numeric = /^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){1,3}$/;
+  if (typeof actual !== 'string' || typeof reference !== 'string' ||
+      !numeric.test(actual) || !numeric.test(reference)) return 'unknown';
+  const a = actual.split('.').map(Number), b = reference.split('.').map(Number);
+  const i = [0,1,2,3].find(k => (a[k] ?? 0) !== (b[k] ?? 0));
+  return i === undefined ? 'same' : ((a[i] ?? 0) > (b[i] ?? 0) ? 'newer-' : 'older-') +
+    ['major','minor','patch','build'][i];
+}
+export function annotateVersions(row) {
+  if (row.wanted) {
+    row.matchesPin = row.wanted === row.installed;
+    row.relativeToPin = versionRelation(row.installed, row.wanted);
+    if (row.powerShell) row.powerShell.relativeToPin = versionRelation(row.powerShell.installed, row.wanted);
+  }
+  if (row.latest) row.relativeToLatest = versionRelation(row.installed, row.latest);
+  if (row.host?.latest) row.host.relativeToLatest = versionRelation(row.host.installed, row.host.latest);
+  return row;
 }
 async function npmTool(name, bin, extra = []) {
   const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute);
@@ -334,7 +356,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     row.localObservedAt = now;
     if (validVersion(row.latest) && validVersion(row.installed))
       row.newer = compare(row.latest, row.installed) > 0;
-    if (row.wanted) row.matchesPin = row.wanted === row.installed;
+    annotateVersions(row);
   }
   return rows;
 }

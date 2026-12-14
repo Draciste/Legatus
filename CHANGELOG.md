@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.23](https://github.com/Draciste/Legatus/releases/tag/v0.1.23) | 2026-12-14 | Verify SDK capabilities and complete offline qualification before selecting a runtime. |
 | [0.1.22](https://github.com/Draciste/Legatus/releases/tag/v0.1.22) | 2026-12-13 | Check local update inventory file type and size. Verify why reminder decisions are rejected and preserve previous settings. |
 | [0.1.21](https://github.com/Draciste/Legatus/releases/tag/v0.1.21) | 2026-12-13 | Control update reminders per version. Verify SDK routes and release tests. Improve model, tool and Batch checks, job recovery, forecasts, discovery and installation identity. |
 | [0.1.20](https://github.com/Draciste/Legatus/releases/tag/v0.1.20) | 2026-12-12 | Validate model names, response content and Batch identity across transports. Separate resource acceptance, usage and readiness. Plan context headroom, check job startup, preserve precise MCP timestamps and verify installed files before launch. Expand catalog examples, bilingual discovery and media checks. |
@@ -34,6 +35,17 @@ before that tag.
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.23
+
+- Check every SDK route during offline qualification and detect conflicts
+  between a runtime manifest and its lock. An older or newer complete runtime
+  can qualify using its own locked versions.
+- Require matching doctor and qualification results for updates. Check all
+  expected synthetic cases, SDK identity and transport counts. Reject incomplete
+  evidence in the PowerShell installer as well.
+- Show version differences for dependencies and installed optional tools.
+  Exercise missing methods, incomplete checks and rollback in the test suite.
 
 ## Changes in 0.1.22
 
