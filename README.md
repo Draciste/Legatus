@@ -21,6 +21,10 @@ the [GitHub Releases](https://github.com/Draciste/Legatus/releases), and the
 [full version history and changelog](CHANGELOG.md).
 The [release verification guide](references/releases.md) covers installed files, checkout revisions and updates. The documentation is still in progress.
 
+**Verifying a download** — Extract the named release ZIP into a fresh directory.
+Run `node scripts/release-status.mjs --verify-files` there to check the distributed
+files. For a source checkout, see [line endings and release checks](references/releases.md#source-bytes-and-line-endings).
+
 **OpenAI setup** — Select the API organization that holds your credits and
 create a project API key. The Default project can handle standard API work.
 With the active ChatGPT subscription API credit benefit, OpenAI allows eligible

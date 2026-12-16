@@ -1,0 +1,8 @@
+root = true
+
+[*.{md,txt,json,yml,yaml,toml,js,mjs,ts,py,ps1,psm1,cs,html,css,sh}]
+end_of_line = lf
+charset = utf-8
+
+[{.gitattributes,.gitignore,.editorconfig,LICENSE,RELEASE-REVISION}]
+end_of_line = lf

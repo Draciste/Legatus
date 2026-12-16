@@ -45,6 +45,7 @@ jobs:
         id: pack
         shell: bash
         run: |
+          python scripts/release-integrity.py
           args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args=(--tag "$GITHUB_REF_NAME"); fi
           python scripts/build-release.py "$RUNNER_TEMP/release-assets" "${args[@]}"

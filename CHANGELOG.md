@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.24](https://github.com/Draciste/Legatus/releases/tag/v0.1.24) | 2026-12-16 | Detect hidden line-ending changes and check release paths and bytes against the tagged Git tree. |
 | [0.1.23](https://github.com/Draciste/Legatus/releases/tag/v0.1.23) | 2026-12-14 | Verify SDK capabilities and complete offline qualification before selecting a runtime. |
 | [0.1.22](https://github.com/Draciste/Legatus/releases/tag/v0.1.22) | 2026-12-13 | Check local update inventory file type and size. Verify why reminder decisions are rejected and preserve previous settings. |
 | [0.1.21](https://github.com/Draciste/Legatus/releases/tag/v0.1.21) | 2026-12-13 | Control update reminders per version. Verify SDK routes and release tests. Improve model, tool and Batch checks, job recovery, forecasts, discovery and installation identity. |
@@ -35,6 +36,15 @@ before that tag.
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.24
+
+- Report physical CRLF and mixed line endings in checkouts even when Git
+  normalizes the files. Check the raw staged bytes before a build.
+- Compare the portable ZIP with the tagged Git objects during packaging and
+  publication. Preserve explicit binary fixtures and verify revision expansion.
+- Exercise local attribute overrides and archives whose modified contents
+  still agree with their own checksums.
 
 ## Changes in 0.1.23
 

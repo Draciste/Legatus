@@ -3,11 +3,13 @@ import argparse
 import hashlib
 import json
 import re
+import runpy
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
 REPO = "Draciste/Legatus"
 
 # Release requirements are independent of the workflow job inventory.
@@ -42,6 +44,9 @@ def publish(folder, tag, commit):
     with zipfile.ZipFile(folder / names[0]) as bundle:
         if bundle.read("RELEASE-BUILD.json") != (folder / names[1]).read_bytes():
             raise ValueError("External manifest differs from the tested archive inventory")
+        # Independently check the downloaded artifact before creating or resuming a draft.
+        verify_tree = runpy.run_path(str(ROOT / "scripts/release-integrity.py"))["verify_tree"]
+        verify_tree(ROOT, commit, bundle, manifest)
         rows = bundle.read("CHANGELOG.md").decode().splitlines()
         changes = next(row.split("|")[3].split(" [Notes]")[0].strip()
                        for row in rows if row.startswith("| [" + tag[1:] + "]("))

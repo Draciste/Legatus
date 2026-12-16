@@ -60,8 +60,23 @@ async function localSource(version, verify) {
   if (ownCheckout) {
     const commit = git('rev-parse', 'HEAD');
     const dirty = Boolean(git('status', '--porcelain=v1', '--untracked-files=normal'));
-    return { kind: 'git', commit, dirty, ...(verify ? { verification: { state: dirty ? 'changed' : 'match',
-      scope: 'Git working tree and index against HEAD, including non-ignored untracked files.' } } : {}) };
+    if (!verify) return { kind: 'git', commit, dirty };
+    // Git's clean filter can hide physical CRLF even in a clean checkout.
+    const lineEndings = [];
+    for (const row of git('ls-files', '--eol', '-z').split('\0')) {
+      if (!row) continue;
+      const tab = row.indexOf('\t');
+      if (tab < 0) throw Error('Missing Git line-ending metadata');
+      const [index, worktree, attr] = row.slice(0, tab).trim().split(/\s+/);
+      if (attr !== 'attr/-text' && index === 'i/lf' &&
+          (worktree === 'w/crlf' || worktree === 'w/mixed')) {
+        lineEndings.push({ path: row.slice(tab + 1), format: worktree.slice(2) });
+      }
+    }
+    return { kind: 'git', commit, dirty, verification: {
+      state: dirty || lineEndings.length ? 'changed' : 'match', lineEndings,
+      scope: 'Git status plus physical CRLF or mixed line endings in LF sources. Use the named ZIP for exact release verification.'
+    } };
   }
   const record = await buildRecord(version);
   if (record) return { kind: 'release-archive', commit: record.rec.commit, manifestDigest: record.digest,

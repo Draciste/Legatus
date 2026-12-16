@@ -13,6 +13,7 @@ EXPECTED = {
     "PublisherTests.test_every_platform_phase_is_unique_complete_and_required",
     "PublisherTests.test_publisher_reads_later_platform_job_pages_and_rejects_an_incomplete_inventory",
     "PublisherTests.test_publisher_binds_the_receipt_and_downloaded_bytes_before_handoff",
+    "ReleaseTests.test_git_clean_conversion_and_byte_controls",
     "ReleaseTests.test_archive_uses_committed_bytes_and_detects_modified_install",
     "ReleaseTests.test_publisher_reads_current_source_despite_matching_bytecode",
     "ReleaseTests.test_qualifier_reads_current_test_file_despite_matching_bytecode",
