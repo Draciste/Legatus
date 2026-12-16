@@ -121,7 +121,17 @@ test('default notify, checkout status is offline and refresh only changes its pr
     }
   };
   let c = await refresh(ctx, opts);
-  assert.match(announcement(await status(ctx, c)), /0\.3\.10 is available/);
+  const historical = await status(ctx, c);
+  assert.equal(historical.notifications[0].state,'needs-refresh');
+  assert.equal(historical.notifications[0].freshness,'stale');
+  const current = Date.now();
+  const recent = { ...c, release:{ ...c.release, at:current, checked:current } };
+  assert.match(announcement(await status(ctx, recent)), /0\.3\.10 is available/);
+  for (const clock of [{at:null,checked:null},{at:current+86400000,checked:current+86400000}]) {
+    const snapshot = await status(ctx, { ...c, release:{ ...c.release, ...clock } });
+    assert.equal(snapshot.notifications[0].state,'needs-refresh');
+    assert.doesNotMatch(announcement(snapshot) ?? '', /0\.3\.10 is available/);
+  }
   assert.equal(needsRefresh(c, day + 10), false);
   c = await refresh(ctx, { ...opts, now: 2 * day + 1 });
   assert.equal(calls, 2);
@@ -889,6 +899,11 @@ test('snooze expires at the precise UTC millisecond, rearms a shown notice and n
   assert.equal(sent.length,1);
   const clock = t.mock.method(Date, 'now', () => result.until);
   t.after(() => clock.mock.restore());
+  // Snooze expires when the old offer also reaches its freshness limit.
+  assert.equal((await run('status')).notifications[0].state,'needs-refresh');
+  await publish(ctx,state,message=>sent.push(message));
+  assert.equal(sent.length,1);
+  await put();
   await publish(ctx,state,message=>sent.push(message));
   await publish(ctx,state,message=>sent.push(message));
   assert.equal(sent.length,2);

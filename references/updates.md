@@ -195,3 +195,16 @@ switches and last installation receipt. If interrupted, retain the exact
 unchanged lock as a backup once no writer is active. Verify a pending switch
 first. Then run `update check --only product --fresh` and check the new
 successful timestamp and lock release. Never clear a lock based on age alone.
+
+## Offer and environment diagnostics
+
+A cached offer with a missing, expired or implausibly future timestamp can
+appear as `needs-refresh`. Check the relevant source again. A skipped version
+remains skipped and a snooze still expires at its stated time. Rechecking an
+offer does not install it. Product and dependency checks have separate clocks.
+
+For tiktoken, compare the Python environment identified by the update inventory
+with the private OpenAI-Tiktoken environment checked by Windows Doctor.
+The former reads installed distribution metadata. The latter runs a cached
+o200k_base example. The environments can differ without requiring another
+installation. Other platforms should verify the intended interpreter directly.

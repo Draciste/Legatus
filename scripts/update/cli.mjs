@@ -42,10 +42,15 @@ function validTimes(row) {
       row.retryAt > row.checked + 7 * day)) return false;
   return true;
 }
+export function offerFreshness(row, ttl, now) {
+  if (!row || !validTimes(row) || !row.at || !row.checked) return 'unverified';
+  if (row.at > now + 300000 || row.checked > now + 300000) return 'future';
+  return row.error || now - row.at >= ttl ? 'stale' : 'fresh';
+}
 function due(row, ttl, now) {
   return (
     !row ||
-    !validTimes(row) || row.checked > now + 300000 || (!(row.retryAt > now) && (!row.at || now - row.at >= ttl || row.at > now + 300000 || Boolean(row.error)))
+    !validTimes(row) || !row.checked || row.checked > now + 300000 || (!(row.retryAt > now) && (!row.at || now - row.at >= ttl || row.at > now + 300000 || Boolean(row.error)))
   );
 }
 export function needsRefresh(cache, now = Date.now()) {
@@ -299,7 +304,14 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
         ? 'This checkout follows its Git remote, branch and local changes. Use update install --to for a separate managed installation.'
         : 'Update this copy through its original installer, or use update install --to for an independent managed installation.'
   };
-  return Object.assign(result, await notificationStatus(ctx, offers(result), specified ?? latest, now));
+  const decision = await notificationStatus(ctx, offers(result), specified ?? latest, now);
+  for (const offer of decision.notifications) {
+    const product = offer.kind === 'product';
+    const row = product ? cache.release : cache.dependencies;
+    offer.freshness = offerFreshness(row, product ? productTTL : dependencyTTL, now);
+    if (offer.freshness !== 'fresh' && offer.state === 'ready') offer.state = 'needs-refresh';
+  }
+  return Object.assign(result, decision);
 }
 
 function offers(s) {

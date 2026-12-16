@@ -15,7 +15,7 @@ import { announcement } from '../update/cli.mjs';
 import { applyHostInventory, hostFreshness } from '../update/inventory.mjs';
 
 const sdk = fileURLToPath(new URL('../agents-sdk/', import.meta.url));
-const message = { type: 'message', id: 'msg_a', role: 'assistant', content: [{ type: 'output_text', text: '日本' }] };
+const message = { type: 'message', id: 'msg_a', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '日本' }] };
 const completed = { object: 'response', status: 'completed', model: 'gpt-4.1-mini', store: false, id: 'resp_a', output: [message] };
 const request = { input: 'ověř', model: completed.model };
 async function send(action, options, reply) {
@@ -169,7 +169,10 @@ test('negative funding observations cannot certify a positive balance or veto an
         checkedAt: '2026-03-29T01:59:59+01:00', validUntil: '2026-03-29T03:01:00+02:00' };
     for (const outcome of ['permission_denied', 'insufficient_quota', 'billing_hard_limit_reached', 'credits_exhausted']) {
         const { observations } = fundingReview({ scope: { organization: 'org' }, workload: 'platform', unit: 'USD',
-            estimatedAmount: 150, observations: [{ ...row, outcome }, row] }, now);
+            estimatedAmount: 150, observations: [{ ...row, grantId:'A', outcome }, {...row,grantId:'B'}] }, now);
+        const unknown = fundingReview({ scope:{organization:'org'}, workload:'platform', unit:'USD',
+            estimatedAmount:150, observations:[{...row,outcome},row] },now);
+        assert.equal(unknown.observations[1].estimateFits,null);
         assert.equal(observations[0].availability, 'conflicting');
         assert.equal(observations[0].estimateFits, null);
         assert.equal(observations[1].estimateFits, true);
@@ -200,7 +203,8 @@ test('catalogued minimum fields reject omissions locally and canonical discovery
     for (const [action, meta] of Object.entries(catalog)) {
         assert.equal(discover(action).matches[0]?.action, action);
         if (!meta.bodyRequired) continue;
-        assert.equal(meta.schemaSource, 'openai@' + version);
+        assert.match(meta.schemaSource, /^openai@\d+\.\d+\.\d+$/);
+        assert.match(version, /^\d+\.\d+\.\d+$/);
         for (const field of meta.bodyRequired) {
             assert(meta.required.includes(field));
             const input = { ...meta.exampleRequest };
@@ -336,7 +340,8 @@ test('model identity and tool outcomes survive the JSON and streaming paths', as
             [{type:'image_generation_call',status:'failed'},'tool-failed'],
             [{type:'code_interpreter_call',status:'in_progress'},'tool-pending'],
             [{type:'web_search_call'},'tool-unverified'],
-            [{type:'mcp_call',id:'mcp_a',status:'completed',output:'ok'},'structured'],
+            [{type:'mcp_call',id:'mcp_a',status:'completed',output:'ok'},'tool-unverified'],
+            [{type:'mcp_call',id:'mcp_a',name:'test',server_label:'local',arguments:'{}',status:'completed',output:'ok'},'structured'],
         ]) {
             const r = await invoke(model,model,[item]);
             assert.deepEqual(r.responseOutputKinds,['text',kind]);

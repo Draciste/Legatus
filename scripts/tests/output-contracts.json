@@ -1,0 +1,19 @@
+[
+  [{"id":"id","type":"mcp_call","status":"completed","output":"ok","name":"test","server_label":"test","arguments":"{}"},"structured"],
+  [{"id":"id","type":"mcp_call","status":"completed","output":"ok","name":"test","server_label":"test","arguments":null},"tool-unverified"],
+  [{"id":"id","type":"file_search_call","status":"completed","queries":["x"],"results":[{"text":"A","score":0}]},"structured"],
+  [{"id":"id","type":"file_search_call","status":"completed","queries":["x"],"results":[{"text":"B","score":"0"}]},"tool-unverified"],
+  [{"id":"id","type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.test/"}},"structured"],
+  [{"id":"id","type":"web_search_call","status":"completed","action":{"type":"open_page","url":"invalid"}},"tool-unverified"],
+  [{"id":"id","type":"code_interpreter_call","status":"completed","container_id":"c","code":"x","outputs":[{"type":"logs","logs":"ok"}]},"structured"],
+  [{"id":"id","type":"code_interpreter_call","status":"completed","container_id":"c","code":"x","outputs":[{"type":"other"}]},"tool-unverified"],
+  [{"id":"id","type":"function_call_output","status":"completed","call_id":"c","output":"A"},"structured"],
+  [{"id":"id","type":"function_call_output","status":"completed","call_id":"c","output":null},"tool-unverified"],
+  [{"id":"id","type":"mcp_approval_response","status":"completed","approval_request_id":"r","approve":false},"structured"],
+  [{"id":"id","type":"mcp_approval_response","status":"completed","approval_request_id":"r","approve":1},"tool-unverified"],
+  [{"id":"id","type":"apply_patch_call_output","status":"completed","call_id":"c"},"structured"],
+  [{"id":"id","type":"apply_patch_call_output","status":"completed","call_id":"c","output":{}},"tool-unverified"],
+  [{"id":"id","type":"video_read_call_output","status":"completed","execution":"server","call_id":"c","output":{"frames":[{"timestamp_seconds":0}]}},"structured"],
+  [{"id":"id","type":"video_read_call_output","status":"completed","execution":"server","call_id":"c","output":{"frames":[{"timestamp_seconds":-1}]}},"tool-unverified"],
+  [{"id":"id","type":"mcp_approval_request","status":"completed","error":"failure"},"tool-failed"]
+]

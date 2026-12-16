@@ -318,6 +318,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
         throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
     }
+    query = query.trim().replace(/[?!.]+$/u,'').trimEnd();
     const words = tokensOf(query);
     const catalogue = catalogueEntries();
     const aliases = { review_funding:'funding', 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
@@ -362,7 +363,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     // A prohibition or quoted example should not be ranked as a command.
     const hypothetical = /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|forbid(?:den)?|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
-    const negated = hypothetical || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
+    const negated = hypothetical || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
@@ -371,7 +372,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     const wantsBatchErrors = subjects.includes('batches') && subjects.includes('files') &&
         words.some(word => /^(?:errors?|chyb\p{L}*)$/u.test(word));
     const excludesContent = (metadataRequested && !words.some(w => ['content','contents','obsah','bytes','bajty'].includes(w))) ||
-        /\b(?:do not|dont|never)\s+(?:read|download|fetch)\b|\b(?:necti|necist|nechci obsah|nestahuj)\b/.test(normalized) || /(?:\b(?:without|avoid|exclude|no)\s+(?:file\s+|the\s+)?(?:download\w*|content|bytes)\b|\bbez\s+(?:stahovani|stazeni|obsahu)\b|\b(?:nestahuj|nestahovat)\b)/u
+        /\b(?:do not|dont|never)\s+(?:read|download|fetch)\b|\b(?:necti|necist|nechci obsah|nestahuj)\b/.test(normalized) || /(?:\b(?:without|avoid|exclude|no)\s+(?:file\s+|the\s+)?(?:download\w*|content|bytes)\b|\bbez\s+(?:cteni|stahovani|stazeni|obsahu)\b|\b(?:nestahuj|nestahovat)\b)/u
         .test(query.toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''));
     const wantsBatchOutput = subjects.includes('batches') && !excludesContent &&
         words.some(word => ['output', 'outputs', 'vystup', 'vystupy'].includes(word)) &&
@@ -401,12 +402,20 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     // Whole-phrase matches only. Do not route a qualified or negative
     // request to a remote action merely because one noun matches.
     const phrase = literal.normalize('NFD').replace(/\p{M}/gu, '').replace(/[\s-]+/g, ' ');
-    const safeRead = (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
+    const safeRead = !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
         /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
         /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
         /\b(?:files?|soubor\w*)\b/.test(normalized) && /\b(?:list|seznam|vypis|najdi)\b/.test(normalized) ? 'files.list' :
         metadataRequested && /\b(?:file|souboru)\b/.test(normalized) && !/\b(?:upload|container|vector|session|kontejner|local|mistni)\w*/.test(normalized) ? 'files.retrieve' : null : null;
     const choices = safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : [
+        [/^(?:spocit(?:as|ejte|ej)(?: mi)? (?:vstupni )?tokeny|zmer delku vstupu v tokenech|(?:check )?token count)$/, ['responses.inputtokens']],
+        [/^(?:ukaz (?:rozbehnute|bezici|aktivni) ulohy|co jeste bezi|what jobs are running|show active jobs)$/, ['jobs']],
+        [/^(?:(?:kde jsou )?lokalni vysledky|zobraz seznam vysledku|jake mam soubory s vysledky|show local result files|list (?:my |the )?results|what local outputs do i have)$/, ['result.list']],
+        [/^(?:otevri vysledek ze souboru|ukaz obsah vysledku|precti soubor s vysledkem|show output file contents|read my result file)$/, ['result.read']],
+        [/^(?:(?:prepis|prepsat|preved) (?:mi )?(?:nahravku|zvuk|rec|audio)(?: do textu| na text)?|udelej prepis audia|transcribe (?:a |my |this )?(?:recording|audio(?: file)?)|(?:turn|convert) (?:speech|audio) (?:in)?to text)$/, ['audio.transcriptions.create']],
+        [/^(?:(?:vygeneruj|vytvor|nakresli)(?:te)? (?:mi )?obrazek|(?:draw|create|make) (?:me )?(?:a picture|an image))$/, ['images.generate']],
+        [/^(?:(?:docasne )?(?:pozastav|prerus) (?:tu |prosim )?automatizaci|(?:temporarily )?pause (?:my |an |the )?automation|put automation on hold)$/, ['automations.pause']],
+        [/^(?:(?:obnov|pokracuj|znovu povol) (?:tu |prosim |v )?automatizaci|(?:resume|reactivate) (?:my |an |the )?(?:paused )?automation)$/, ['automations.resume']],
         [/^(?:spocitej|spocitat|pocet|calculate|count) (?:vstupni(?:ch)? |input )?(?:tokeny|tokenu|tokens)(?: without a model run)?$/, ['responses.inputtokens']],
         [/^(?:get |list |show )?response input items$/, ['responses.inputitems.list']],
         [/^(?:ukaz vsechny soubory|zobraz dokumenty v ulozisti|which files have i uploaded|bez obsahu vypis seznam souboru)$/, ['files.list']],
@@ -619,18 +628,22 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         if (ordinary < 0) return null;
         const bill = [[ordinary, 'input'], [cached, 'cachedInput'], ...writes, [output, 'output']];
         if (!matchingPrice || bill.some(([count, unit]) => count && !validMoney(pricing.perMillion?.[unit]))) return null;
-        let total = 0;
+        // Accumulate decimal rates before the one rounding to a JS number.
+        let sum = 0n, scale = 0;
         for (const [count, unit] of bill) {
             if (!count || !pricing.perMillion[unit]) continue;
-            const rate = pricing.perMillion[unit];
-            const product = count * rate;
-            const amount = Number.isFinite(product) ? product / 1e6 : (count / 1e6) * rate;
-            if (!amount) return NaN; // A nonzero charge fell below the representable range.
-            total += amount;
+            const [digits, exp = '0'] = String(pricing.perMillion[unit]).split('e');
+            const places = (digits.split('.')[1]?.length ?? 0) - Number(exp) + 6;
+            if (places > scale) { sum *= 10n ** BigInt(places - scale); scale = places; }
+            const value = BigInt(count) * BigInt(digits.replace('.', ''));
+            if (!Number(String(value)+'e'+(-places))) return NaN;
+            sum += value * 10n ** BigInt(scale - places);
         }
-        return total;
+        return Number(String(sum)+'e-'+scale);
     }
-    const badCapacity = !capacity || typeof capacity !== 'object' || Array.isArray(capacity);
+    const badCapacity = !capacity || typeof capacity !== 'object' || Array.isArray(capacity) ||
+        ['tpm','rpm','tpmUsed','rpmUsed','sharedQueueInputTokens','sharedQueueUsed'].some(k =>
+            capacity[k] != null && !validCount(capacity[k]));
     if (badCapacity) capacity = {};
     const forecastSplit = forecast.cacheWriteTokensDetails;
     const cacheIssues = Object.keys(forecast).filter(key => /cache/i.test(key) &&
@@ -724,7 +737,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         (sourceAction.endsWith('.delete') ? 'DELETE' :
         ['read','wait','watch','download'].includes(sourceMetadata?.kind) ? 'GET' :
         ['write','transfer','render','voice'].includes(sourceMetadata?.kind) ? 'POST' : undefined);
-    const methodConflict = Boolean(sourceAction && capacity.sourceMethod != null && method !== expectedMethod);
+    const methodConflict = Boolean(capacity.sourceMethod != null && (!sourceAction || !method || method !== expectedMethod));
     const sourceApplies = !billingRead && !unknownSource && !methodConflict &&
         (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
         (direct || capacity.scopeConfirmed === true);
@@ -755,6 +768,12 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         ...(usageIssue ? { observedUsageVerification: { state: 'unverified', reason: usageIssue } } : {}),
         observedTokens: usage ? { input: usage.input_tokens, output: usage.output_tokens,
             reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
+        planningWarnings: [
+            ...(!matchingPrice || !(priceCheckedAt !== null && priceValidUntil !== null && priceCheckedAt <= now &&
+                priceValidUntil >= now) ? ['price-unconfirmed'] : []),
+            ...(badCapacity || !scopeMatches || !fresh ? ['capacity-unconfirmed'] : []),
+            ...(methodConflict ? ['source-method-conflict'] : [])
+        ],
         pricingEvidence: matchingPrice ? { source: pricing.source, checkedAt: pricing.checkedAt, validUntil: pricing.validUntil,
             fresh: priceCheckedAt !== null && priceValidUntil !== null &&
                 priceCheckedAt <= now && priceValidUntil >= now && priceValidUntil >= priceCheckedAt } : null,
@@ -795,12 +814,17 @@ export function benchmark({ cases, runs }) {
         validateAudit(run.report);
         const findings = run.report.findings;
         const matching = findings.filter(finding => truth.has(finding.id));
-        const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.some(e => !/^(?:n\/?a|none|null|unknown|[-.]+)$/i.test(e.trim())));
+        const placeholder = value => {
+            const key = value.normalize('NFKC').toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu,'').trim();
+            return !/[\p{L}\p{N}]/u.test(key) ||
+                /^(?:n\/?a|none|null|unknown|tbd|no evidence|not (?:available|tested|applicable)|žádn[ýáé]|bez důkazu|neověřeno|nedostupné)$/u.test(key);
+        };
+        const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.some(e => !placeholder(e)));
         const referenceMatches = matching.length;
         const accepted = supported.filter(finding => truth.has(finding.id)).length;
         const usageIssue = responseUsageIssue(run.usage, { partial: true });
         const usage = usageIssue ? undefined : run.usage;
-        const row = { profile: run.profile, caseId: run.caseId, referenceMatches, accepted,
+        const row = { profile: run.profile, caseId: run.caseId, referenceMatches, accepted, evidenceAssessment:'reference-only',
             ...(usageIssue ? { usageVerification: { state: 'unverified', reason: usageIssue } } : {}),
             unsubstantiated: findings.length - supported.length, falsePositives: findings.length - referenceMatches,
             missed: truth.size - accepted, elapsedMs: validCount(run.elapsedMs) ? run.elapsedMs : null,

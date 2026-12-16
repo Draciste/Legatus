@@ -267,6 +267,11 @@ Check the recorded resource type, ID and timestamps before resuming. Read
 `nextStep` and output warnings even when text is available. Pending approvals
 and unresolved tool calls need review. A saved response or a completed Batch
 alone cannot confirm that an action took effect or that replay is safe.
+Reconcile contradictory checkpoints against the original attempt. Preserve
+usable text separately from questionable citations or tool evidence. The first
+terminal stream event ends observation. Check the stored result if the prefix
+or any observed field disagrees. Refresh uncertain balances, limits and
+update timestamps before using them to decide what to do next.
 
 Use the [decision table](references/api-workflows.md#decide-what-to-use).
 For instance, `nextStep: inspect-output` calls for checking the actual content,

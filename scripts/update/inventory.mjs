@@ -226,6 +226,8 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     const py = {
       name: 'tiktoken',
       owner: 'selected Python environment',
+      probe: 'isolated distribution metadata, not tokenizer execution',
+      doctorScope: process.platform === 'win32' ? 'OpenAI-Tiktoken private venv, cached o200k_base known answer' : 'not probed',
       required: false,
       source: interpreter,
       installed: null,

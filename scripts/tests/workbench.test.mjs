@@ -515,7 +515,9 @@ test('peak TPM uses the maximum supplied estimate and reports only fresh scoped 
         assert.equal(result.checks[0].fitsEstimate, null);
     }
     const scopedGet = estimateWork({ ...input, capacity: { ...input.capacity, sourceMethod: 'GET', scopeConfirmed: true } });
-    assert.equal(scopedGet.checks[0].fitsEstimate, false);
+    assert.equal(scopedGet.checks[0].fitsEstimate, null);
+    assert.equal(scopedGet.capacityEvidence.methodConflict,true);
+    assert.equal(scopedGet.checks[0].numericalFit,false);
     for (const sourceAction of ['responses.inputtokens', 'InputTokens']) {
         for (const scopeConfirmed of [true, false]) {
             const capacity = { ...input.capacity, sourceAction, sourceMethod: 'POST', scopeConfirmed };
@@ -614,7 +616,7 @@ test('batch retry publishes only explicit unexecuted rows and verifies artifact 
     const original = await artifact('input.jsonl', 'file-in', [requests[0], originalLine]);
     const output = await artifact('output.jsonl', 'file-out',
         [{ custom_id: 'Done', response: { status_code: 200, body: { object: 'response', status: 'completed', id: 'resp_done', model: 'fixture',
-            output: [{ id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] }] } } }]);
+            output: [{ id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'fixture' }] }] } } }]);
     const errors = await artifact('error.jsonl', 'file-error',
         [{ custom_id: 'done', response: null, error: { code: 'batch_expired' } }]);
     const input = { receipt: { action: 'files.content', requestedId: 'file-in' }, data: original };
@@ -678,7 +680,7 @@ test('Batch evidence rejects duplicate members in receipts and all joined rows',
     const request = '{"custom_id":"one","method":"POST","url":"/v1/responses","body":{"model":"fixture"}}';
     const response = JSON.stringify({ custom_id: 'one', response: { status_code: 200, body: {
         object: 'response', id: 'resp_one', model: 'fixture', status: 'completed', output: [
-            { id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
+            { id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'fixture' }] },
         ],
     } } });
     const batch = { object: 'batch', id: 'batch_fixture', input_file_id: 'file-in', output_file_id: 'file-out',
@@ -906,12 +908,12 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
                 if (expected.output === null) return { type: 'response.incomplete', response: { id, object: 'response', status: 'incomplete' } };
                 return { type: 'response.completed', response: { id, object: 'response', status: 'completed', model: expected.model ?? 'fixture', usage: expected.usage,
                     ...(id === 'resp_ws2' && expected.parent ? { previous_response_id: expected.parent } : {}), output: [
-                    { id: 'msg_qualified', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expected.output }] },
+                    { id: 'msg_qualified', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: expected.output }] },
                 ] } };
             }
             function* observed(id) {
                 if (expected.itemText) yield { type: 'response.output_item.done', output_index: 0, sequence_number: 0,
-                    item: { id: 'msg_qualified', type: 'message', role: 'assistant',
+                    item: { id: 'msg_qualified', type: 'message', role: 'assistant', status: 'completed',
                         content: [{ type: 'output_text', text: expected.itemText }] } };
                 yield { ...terminal(id), sequence_number: expected.itemText ? 1 : 0 };
             }
@@ -1212,4 +1214,25 @@ test('MCP compares credit observations, preserves file spelling and isolates con
     assert.equal(job.lastObservation,undefined);
     assert.equal(job.responseCompletion,undefined);
     assert.ok(job.conflictFields.includes('remoteStatus'));
+}));
+
+test('MCP inventory separates invalid Unix bytes and historical Windows times from ordinary results', () => fixture(async dir => {
+    const name = 'unicode-\uFFFD.txt';
+    const file = path.join(dir,name);
+    await writeFile(file,'real');
+    const list = args => JSON.parse(mcpReplies(dir,[['tools/call',{name:'list_results',arguments:args}]])[1].content[0].text);
+    if (process.platform === 'linux') {
+        const invalid = Buffer.concat([Buffer.from(path.join(dir,'unicode-')),Buffer.from([255]),Buffer.from('.txt')]);
+        await writeFile(invalid,'invalid');
+        try {
+            const result = list({});
+            assert.equal(result.complete,false);
+            assert.equal(result.unreadable,1);
+            assert.deepEqual(result.items.map(item => item.name),[name]);
+        } finally { await unlink(invalid); }
+    }
+    const past = new Date('1969-12-31T23:59:59Z');
+    await utimes(file,past,past);
+    assert.match(list({name}).items[0].modifiedAt,/^1969-12-31T23:59:59/);
+    assert.deepEqual(list({modifiedAfter:'1970-01-01T00:00:00Z'}).items,[]);
 }));

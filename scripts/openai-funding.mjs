@@ -51,7 +51,7 @@ function panelObservation(panel,scope,now) {
     }
     const end = parseZonedTime(panel.dataAsOf ?? panel.checkedAt)+300000;
     return { row:{kind:'platform-balance', source:'developers-panel', scopeId:panel.organization,
-        checkedAt:panel.checkedAt, validUntil:new Date(end).toISOString(), unit:'USD', remaining:cents/100,
+        checkedAt:panel.checkedAt, ...(panel.dataAsOf ? {dataAsOf:panel.dataAsOf} : {}), validUntil:new Date(end).toISOString(), unit:'USD', remaining:cents/100,
         evidence:'observed', available:cents>0} };
 }
 
@@ -63,6 +63,12 @@ export function balanceCapabilities(inventory = []) {
     // Accept a reduced host tools/list schema or a normalized read contract.
     // Unknown shapes are discovery misses, never evidence of a balance.
     for (let entry of inventory) {
+        if (!object(entry) || (entry.readOnly !== undefined && entry.readOnly !== true) ||
+            (entry.meaning !== undefined && entry.meaning !== 'remaining-api-credit') ||
+            (entry.scope !== undefined && entry.scope !== 'organization') ||
+            (entry.annotations !== undefined && (!object(entry.annotations) ||
+                entry.annotations.readOnlyHint === false || entry.annotations.destructiveHint === true))) continue;
+        let fieldGuarantee = 'declared-only';
         if (object(entry) && ['mcp','plugin'].includes(entry.surface) && entry.outputSchema !== undefined) {
             const props = entry.outputSchema?.properties;
             if (entry.annotations?.readOnlyHint !== true || entry.annotations.destructiveHint === true ||
@@ -71,6 +77,10 @@ export function balanceCapabilities(inventory = []) {
                 props.asOf?.format !== 'date-time' || props.asOf.type !== 'string' ||
                 props.remaining?.type !== 'number' || props.currency?.type !== 'string' ||
                 props.organization?.type !== 'string') continue;
+            if (entry.outputSchema.required !== undefined && (!Array.isArray(entry.outputSchema.required) ||
+                entry.outputSchema.required.some(k => typeof k !== 'string'))) continue;
+            if (['asOf','remaining','currency','organization'].every(k => entry.outputSchema.required?.includes(k)))
+                fieldGuarantee = 'schema-required';
             entry = {...entry, fields:Object.keys(props),scope:'organization',meaning:'remaining-api-credit',readOnly:true};
         }
         if (!object(entry) || !identifier(entry.name) || !identifier(entry.version) ||
@@ -79,7 +89,7 @@ export function balanceCapabilities(inventory = []) {
         const fields = entry.fields;
         if (entry.meaning !== 'remaining-api-credit' || entry.scope !== 'organization' ||
             !Array.isArray(fields) || !['remaining','organization','currency','asOf'].every(f => fields.includes(f))) continue;
-        candidates.push({name:entry.name,version:entry.version,surface:entry.surface,state:'requires-read-and-comparison'});
+        candidates.push({name:entry.name,version:entry.version,surface:entry.surface,state:'requires-read-and-comparison',fieldGuarantee});
     }
     return {candidates, fallback:'signed-in-developers-panel-or-billing', automaticInvocation:false};
 }
@@ -126,7 +136,7 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         const negative = Boolean(failure) || ['credits_exhausted', 'insufficient_quota', 'billing_hard_limit_reached',
             'billing_not_active', 'permission_denied', 'insufficient_permissions', 'access_denied']
             .includes(row.outcome?.trim().toLowerCase());
-        const unavailable = row.available === false || negative || signedBalance;
+        const unavailable = row.remaining === 0 || row.available === false || negative || signedBalance;
         const contradictory = (unavailable && row.remaining > 0) ||
             (row.available === true && (negative || signedBalance));
         const eligible = row.kind !== 'daily-sharing' || (sharingEligible === true && row.modelGroup === modelGroup);
@@ -136,7 +146,9 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         // Legacy records retain an arithmetic comparison, never a verified observation.
         const estimateFits = ['estimated','unknown'].includes(balanceState) || !applicable || !fresh || expired || unavailable || !eligible || unit !== row.unit ||
             estimatedAmount == null || row.remaining == null ? null : estimatedAmount <= row.remaining;
-        return { kind: row.kind, balanceState, ...(row.grantId ? {grantId:row.grantId} : {}),
+        return { kind: row.kind, balanceState, ...(row.grantId && row.kind === 'platform-grant' ? {grantId:row.grantId} : {}),
+            ...(row.grantId && row.kind !== 'platform-grant' ? {ignoredGrantId:true} : {}),
+            ...(row === dashboard?.row && row.dataAsOf ? {dataAsOf:row.dataAsOf} : {}),
             ...(row.kind === 'daily-sharing' ? {modelGroup:row.modelGroup} : {}),
             ...(failure ? {billingFailure:failure} : {}), scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
             validUntil: row.validUntil, expiresAt: row.expiresAt ?? null, unit: row.unit, remaining: row.remaining ?? null,
@@ -146,34 +158,54 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
     });
     const warnings = new Set();
     const active = records.filter(r => r.fresh && r.applicable && r.eligible && !r.expired);
+    const moment = r => exactZonedTime(r.dataAsOf ?? r.checkedAt);
     const blocks = new Set(active.filter(r => ['blocked','conflicting'].includes(r.availability)));
+    const same = (p,r) => p.kind === r.kind && p.scopeId === r.scopeId && p.modelGroup === r.modelGroup &&
+        (p === r || r.kind !== 'platform-grant' || p.grantId === r.grantId || (!p.grantId && blocks.has(p)));
+    // Compare immutable evidence. Mark history separately from a decision about the present.
     for (const r of active) {
-        const peers = active.filter(p => p.kind === r.kind && p.modelGroup === r.modelGroup &&
-            p.grantId === r.grantId && p.scopeId === r.scopeId);
-        const fundsBlocked = peers.some(p => blocks.has(p) &&
-            (r.kind === 'platform-balance' || r.grantId || r.modelGroup || p === r) &&
-            exactZonedTime(p.checkedAt) >= exactZonedTime(r.checkedAt));
-        const conflict = r.balanceState === 'observed' && peers.some(p => p.balanceState === 'observed' &&
-            p.remaining !== r.remaining && exactZonedTime(p.checkedAt) === exactZonedTime(r.checkedAt));
-        if (conflict || fundsBlocked && r.remaining > 0) {
+        if (r.ignoredGrantId) warnings.add('irrelevant-grant-id');
+        const peers = active.filter(p => same(p,r));
+        const strong = p => blocks.has(p) || p.balanceState === 'observed';
+        const applicable = p => strong(p) || (!strong(r) && p.balanceState !== 'unknown');
+        const newer = peers.some(p => applicable(p) && moment(p) > moment(r));
+        const conflict = peers.some(p => p !== r && p.balanceState === r.balanceState &&
+            ['observed','estimated','reported'].includes(r.balanceState) &&
+            p.remaining !== r.remaining && moment(p) === moment(r));
+        const blocked = peers.some(p => blocks.has(p) && moment(p) >= moment(r));
+        if (newer || (!strong(r) && peers.some(strong))) {
+            r.superseded = true;
+            r.estimateFits = null;
+        }
+        if (conflict || blocked && r.remaining > 0) {
             r.availability = 'conflicting';
             r.estimateFits = null;
-            warnings.add('recheck-conflicting-credit-evidence');
+            if (!newer) warnings.add('recheck-conflicting-credit-evidence');
         }
-        if (r.kind === 'daily-sharing' && r.estimateFits === true && active.some(p =>
-            p.kind.startsWith('platform-') && blocks.has(p))) warnings.add('daily-fit-with-billing-block');
     }
-    const totals = active.filter(r => r.kind === 'platform-balance').sort((a,b) =>
-        Number(exactZonedTime(b.checkedAt)-exactZonedTime(a.checkedAt)));
+    const currentRows = active.filter(r => !r.superseded);
+    const blockedTotal = currentRows.some(p => p.kind === 'platform-balance' &&
+        ['blocked','conflicting'].includes(p.availability));
+    for (const r of currentRows) {
+        if (r.kind === 'daily-sharing' && r.estimateFits === true && currentRows.some(p =>
+            p.kind.startsWith('platform-') && (blocks.has(p) || p.availability === 'conflicting')))
+            warnings.add('daily-fit-with-billing-block');
+        if (blockedTotal && r.kind === 'platform-grant' && r.estimateFits === true) {
+            warnings.add('grant-fit-with-billing-block');
+            r.estimateFits = null;
+        }
+    }
+    const totals = currentRows.filter(r => r.kind === 'platform-balance').sort((a,b) =>
+        Number(moment(b)-moment(a)) || Number(exactZonedTime(b.checkedAt)-exactZonedTime(a.checkedAt)) ||
+        (a.source < b.source ? -1 : a.source > b.source ? 1 : Number(Boolean(b.dataAsOf))-Number(Boolean(a.dataAsOf))));
     const latest = totals.find(r => r.balanceState === 'observed') ?? totals.find(r => r.balanceState === 'estimated');
-    const current = latest && latest.availability !== 'conflicting' &&
-        ['observed','estimated'].includes(latest.balanceState) ? latest : undefined;
-    return { workload, observations: records, advisoryOnly: true, warnings:[...warnings],
+    const current = latest && latest.availability !== 'conflicting' ? latest : undefined;
+    return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
         ...(workload === 'platform' ? { organizationBalance: {
             state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',
             checkedAt:current?.checkedAt ?? null, source:current?.source ?? null,
             freePortion:null,
-            ...(current?.source === 'developers-panel' && dashboard?.row && panel.dataAsOf ? {dataAsOf:panel.dataAsOf} : {}), ...(dashboard?.reason ? {panelIssue:dashboard.reason} : {}) },
+            ...(current?.dataAsOf ? {dataAsOf:current.dataAsOf} : {}), ...(dashboard?.reason ? {panelIssue:dashboard.reason} : {}) },
             capabilities:balanceCapabilities(capabilities) } : {}),
         note: 'Arithmetic estimates do not authorize dispatch. Confirm current account access and eligible grants separately.' };
 }

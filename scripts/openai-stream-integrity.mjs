@@ -109,13 +109,24 @@ export function trackResponseContent({ resumed = false } = {}) {
     const parts = new Map();
     const itemIdentities = new Map();
     const finishedItems = new Map();
+    const metadata = new Map(), begun = new Set(), prefixes = [];
+    function recordPrefix(out, part, p) {
+        const field = p?.type === 'output_text' ? 'text' : p?.type === 'refusal' ? 'refusal' : undefined;
+        if (!field) return;
+        const text = p[field] ?? '';
+        if (typeof text !== 'string' || p.annotations !== undefined && !Array.isArray(p.annotations)) {
+            issue ??= 'stream-content-event-shape'; return;
+        }
+        if (prefixes.length >= 4096 || p.annotations?.length > 256) { incomplete = true; return; }
+        prefixes.push({out,part,field,length:text.length,proof:fingerprint(text),annotations:p.annotations?.map(digest)});
+    }
     const starts = new Map(), citations = new Map(), closed = new Set(), states = new Map();
     const partKey = e => JSON.stringify([e.output_index,e.content_index]);
-    let incomplete = resumed, issue;
+    let incomplete = resumed, issue, created = false;
     const fingerprint = text => createHash('sha256').update(text, 'utf16le').digest('hex');
     const digest = value => fingerprint(JSON.stringify(value, sortObjectMembers));
     function bindItem(output, item) {
-        const fields = ['id', 'type', ...(item.type === 'message' ? ['role'] :
+        const fields = ['id', 'type', ...(item.type === 'message' ? ['role', ...(item.phase != null ? ['phase'] : [])] :
             Object.hasOwn(itemStreamKinds, item.type) ? ['name', 'call_id'] : [])];
         if (!itemIdentities.has(output) && itemIdentities.size >= 4096) { incomplete = true; return; }
         const witness = itemIdentities.get(output) ?? {};
@@ -163,13 +174,23 @@ export function trackResponseContent({ resumed = false } = {}) {
                 if (!record || record.id !== id || record.kind !== part.type) return;
                 if (part.annotations.length > 256) { incomplete = true; return; }
                 const annotations = part.annotations.map(digest);
-                if (record.annotations?.some((proof, index) => annotations[index] !== proof)) issue ??= 'stream-done-conflict';
+                if (record.annotations && record.annotations.length !== annotations.length || record.annotations?.some((proof, index) => annotations[index] !== proof)) issue ??= 'stream-done-conflict';
                 record.annotations = annotations;
             }
         }
     }
     return {
         observe(event) {
+            if (event.type === 'response.created') {
+                if (created) issue ??= 'stream-reopened';
+                created = true;
+            }
+            if (event.response) for (const k of ['model','store']) {
+                const v = event.response[k];
+                if (v == null) continue;
+                if (metadata.has(k) && metadata.get(k) !== v) issue ??= 'stream-response-' + k + '-mismatch';
+                else metadata.set(k,v);
+            }
             if (['response.output_text.annotation.added','response.content_part.added'].includes(event.type)) {
                 const { output_index: out, content_index: part, item_id: id } = event;
                 if (!index(out) || !index(part) || !identified(id)) { issue ??= 'stream-content-event-shape'; return; }
@@ -178,6 +199,7 @@ export function trackResponseContent({ resumed = false } = {}) {
                 if (closed.has(key) || finishedItems.has(out)) issue ??= 'stream-event-after-done';
                 if (event.type === 'response.content_part.added') {
                     if (!typed(event.part)) { issue ??= 'stream-content-event-shape'; return; }
+                    recordPrefix(out,part,event.part);
                     if (starts.has(key) && starts.get(key).type !== event.part.type) issue ??= 'stream-item-identity';
                     if (starts.size < 4096) starts.set(key,{out,part,type:event.part.type});
                     else incomplete = true;
@@ -208,8 +230,14 @@ export function trackResponseContent({ resumed = false } = {}) {
                     if (states.has(output) && states.get(output) !== item.status) issue ??= 'stream-done-conflict';
                     if (states.size < 4096) states.set(output,item.status); else incomplete = true;
                 }
-                if (event.type === 'response.output_item.added') return;
-                if (item.type !== 'message' && !Object.hasOwn(itemStreamKinds, item.type)) { incomplete = true; return; }
+                if (event.type === 'response.output_item.added') {
+                    if (finishedItems.has(output)) issue ??= 'stream-event-after-done';
+                    if (begun.has(output)) incomplete = true;
+                    if (begun.size < 4096) begun.add(output); else incomplete = true;
+                    if (item.type === 'message' && Array.isArray(item.content))
+                        item.content.forEach((p,i) => recordPrefix(output,i,p));
+                    return;
+                }
                 if (!finishedItems.has(output) && finishedItems.size >= 4096) { incomplete = true; return; }
                 const count = Array.isArray(item.content) ? item.content.length : undefined;
                 const prior = finishedItems.get(output);
@@ -220,7 +248,11 @@ export function trackResponseContent({ resumed = false } = {}) {
                 const annotations = item.type === 'message' && Array.isArray(item.content)
                     ? digest(item.content.map(part => part?.annotations ?? [])) : undefined;
                 if (prior && prior.annotations !== annotations) issue ??= 'stream-done-conflict';
-                finishedItems.set(output, { id: item.id, type: item.type, count, annotations });
+                const tool = item.type !== 'message' && !Object.hasOwn(itemStreamKinds, item.type);
+                const proof = tool ? digest(item) : undefined;
+                if (prior && prior.proof !== proof) issue ??= 'stream-done-conflict';
+                finishedItems.set(output, { id: item.id, type: item.type, count, annotations, proof });
+                if (tool) { incomplete = true; return; }
                 if (item.type === 'message') {
                     if (count === undefined) { issue ??= 'stream-content-event-shape'; return; }
                     item.content.forEach((part, partIndex) => observeCompletedPart(part, item.id, output, partIndex));
@@ -238,6 +270,15 @@ export function trackResponseContent({ resumed = false } = {}) {
         },
         verify(response, contiguous = true) {
             if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
+            for (const [k,v] of metadata) if (response[k] != null && response[k] !== v)
+                issue ??= 'stream-response-' + k + '-mismatch';
+            for (const {out,part,field,length,proof,annotations} of prefixes) {
+                const p = response.output[out]?.content?.[part];
+                if (typeof p?.[field] !== 'string' || fingerprint(p[field].slice(0,length)) !== proof)
+                    issue ??= 'stream-output-content-mismatch';
+                if (annotations?.some((a,i) => !p?.annotations?.[i] || digest(p.annotations[i]) !== a))
+                    issue ??= 'stream-output-annotations-mismatch';
+            }
             for (const [out,state] of states) {
                 const target = response.output[out];
                 if (target?.status !== undefined && target.status !== state) issue ??= 'stream-output-status-mismatch';
@@ -255,6 +296,7 @@ export function trackResponseContent({ resumed = false } = {}) {
                 const actual = response.output[output];
                 if (actual?.id !== item.id || actual.type !== item.type || item.type === 'message' &&
                     (!Array.isArray(actual.content) || actual.content.length !== item.count)) issue ??= 'stream-output-part-missing';
+                else if (item.proof && item.proof !== digest(actual)) issue ??= 'stream-output-tool-mismatch';
                 else if (item.annotations !== undefined &&
                     item.annotations !== digest(actual.content.map(part => part?.annotations ?? []))) {
                     issue ??= 'stream-output-annotations-mismatch';
@@ -280,10 +322,12 @@ export function trackResponseContent({ resumed = false } = {}) {
                     (value[record.field].length < record.length || record.hash.copy().digest('hex') !==
                      fingerprint(value[record.field].slice(-record.length || value[record.field].length))))
                     issue ??= 'stream-output-content-mismatch';
-                if (record.annotations?.some((proof, index) => value.annotations?.[index] === undefined ||
+                if (record.annotations && (value.annotations?.length ?? 0) !== record.annotations.length || record.annotations?.some((proof, index) => value.annotations?.[index] === undefined ||
                     digest(value.annotations[index]) !== proof)) issue ??= 'stream-output-annotations-mismatch';
             }
-            return issue ? { state: 'mismatch', reason: issue } :
+            return issue ? { state: 'mismatch', reason: issue,
+                ...(issue.startsWith('stream-response-') ? { observed: Object.fromEntries([...metadata].filter(([key,v]) =>
+                    key === 'store' ? typeof v === 'boolean' : typeof v === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(v))) } : {}) } :
                 { state: incomplete || !contiguous ? 'partial' :
                     parts.size || finishedItems.size ? 'observed-parts-match' : 'not-assessed',
                     observedParts: parts.size };
@@ -298,6 +342,8 @@ export function hasInvalidCompactionInput(input) {
 // ResponseOutputItem in the locked SDK. Recognising a structured item is
 // not verification that a tool ran successfully.
 const knownOutputs = new Set([
+    'current_time_reminder','reasoning_deadline','clock_call','clock_call_output',
+    'video_metadata_call','video_metadata_call_output','video_read_call','video_read_call_output',
     'multi_agent_call', // responses_multi_agent beta, in addition to the SDK union
     'message', 'file_search_call', 'function_call', 'function_call_output',
     'web_search_call', 'computer_call', 'computer_call_output', 'reasoning',
@@ -313,11 +359,20 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
     if (response.status === 'completed' && response.error != null) return 'output-error-conflict';
     if (response.status === 'completed' && response.incomplete_details != null) return 'output-incomplete-conflict';
     if (!Array.isArray(response.output)) return 'output-array';
+    for (const key of ['created_at','completed_at']) {
+        if (response[key] != null && (!Number.isFinite(response[key]) || response[key] < 0)) return 'output-time';
+    }
+    if (response.completed_at != null && response.created_at > response.completed_at) return 'output-time-order';
+    const returned = new Set();
     const callIds = new Set();
     const itemIds = new Set();
     for (const item of response.output) {
         if (!typed(item)) return 'output-item';
         if (!allowReplayMessages && response.status === 'completed' && !knownOutputs.has(item.type)) return 'output-item-unassessed';
+        if (item.type.endsWith('_output') && identified(item.call_id)) {
+            if (returned.has(item.call_id)) return 'output-duplicate-return';
+            returned.add(item.call_id);
+        }
         if (item.type === 'compaction') {
             if (!validCompactionItem(item)) return 'output-compaction-content';
             if (!identified(item.id)) return 'output-compaction-id';
@@ -331,14 +386,14 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
             if (Object.hasOwn(item, 'role') && item.role !== 'assistant' ||
                 response.status === 'completed' && item.role !== 'assistant') return 'output-message-role';
             if (response.status === 'completed' && !identified(item.id)) return 'output-item-id';
-            if (response.status === 'completed' && item.status !== undefined && item.status !== 'completed') return 'output-item-status';
+            if (response.status === 'completed' && (item.error != null || item.status !== 'completed')) return 'output-item-status';
         }
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (!allowReplayMessages && response.status === 'completed' && !['output_text', 'refusal'].includes(part.type)) ||
             (part.type === 'output_text' && (typeof part.text !== 'string' || !wellFormed(part.text) ||
                 (!allowReplayMessages && response.status === 'completed' && part.annotations !== undefined &&
-                (!Array.isArray(part.annotations) || part.annotations.some(a => !citation(a,part.text.length)))))) ||
-            (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
+                (!Array.isArray(part.annotations) || part.annotations.some(a => !citation(a,part.text)))))) ||
+            (part.type === 'refusal' && !visibleText(part.refusal))))) return 'output-message-content';
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {
             const custom = item.type === 'custom_tool_call';
             if (response.status === 'completed' && item.status !== undefined && item.status !== 'completed') return 'output-item-status';
@@ -362,17 +417,63 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
 
 
 const wellFormed = text => typeof text === 'string' && text.isWellFormed();
-export const visibleText = text => wellFormed(text) && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}]/u.test(text);
+export const visibleText = text => wellFormed(text) && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\p{M}\u2800]/u.test(text);
 const dictionary = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const urlTarget = url => typeof url === 'string' && URL.canParse(url) && /^https?:\/\//i.test(url);
-function citation(a,length) {
+function citation(a,text) {
     if (!typed(a)) return false;
-    const span = index(a.start_index) && index(a.end_index) && a.start_index < a.end_index && a.end_index <= length;
+    const boundary = n => index(n) && n <= text.length && !/[\uDC00-\uDFFF]/u.test(text[n] ?? '');
+    const span = boundary(a.start_index) && boundary(a.end_index) && a.start_index < a.end_index;
     switch(a.type) {
-        case 'url_citation': return span && urlTarget(a.url);
-        case 'container_file_citation': return span && identified(a.container_id) && identified(a.file_id);
-        case 'file_citation': case 'file_path': return identified(a.file_id) && index(a.index) && a.index <= length;
+        case 'url_citation': return span && urlTarget(a.url) && visibleText(a.title);
+        case 'container_file_citation': return span && identified(a.container_id) && identified(a.file_id) && visibleText(a.filename);
+        case 'file_citation': return visibleText(a.filename) && identified(a.file_id) && boundary(a.index);
+        case 'file_path': return identified(a.file_id) && boundary(a.index);
         default: return false;
+    }
+}
+const validResult = v => dictionary(v) && ['text','file_id','filename'].every(k => v[k] === undefined || visibleText(v[k])) &&
+    (v.score === undefined || Number.isFinite(v.score) && v.score >= 0 && v.score <= 1) &&
+    (v.attributes == null || dictionary(v.attributes)) && [v.text,v.file_id,v.filename].some(visibleText);
+const contentOutput = v => visibleText(v) || Array.isArray(v) && v.length > 0 && v.every(p =>
+    p?.type === 'input_text' && visibleText(p.text) ||
+    p?.type === 'input_image' && (identified(p.file_id) || identified(p.image_url)) ||
+    p?.type === 'input_file' && [p.file_id,p.file_data,p.file_url].some(identified));
+function returnedKind(item) {
+    const bad = 'tool-unverified', good = 'structured';
+    if (!identified(item.id)) return bad;
+    if (item.type === 'local_shell_call_output') return visibleText(item.output) ? good : bad;
+    if (!identified(item.call_id)) return bad;
+    if (item.type === 'clock_call_output') return visibleText(item.output) ? good : bad;
+    if (item.type === 'video_metadata_call_output') return ['server','client'].includes(item.execution) &&
+        (visibleText(item.output) || dictionary(item.output) && Object.keys(item.output).length) ? good : bad;
+    if (item.status !== 'completed') return bad;
+    const out = item.output;
+    switch (item.type) {
+        case 'custom_tool_call_output': case 'function_call_output': return contentOutput(out) ? good : bad;
+        case 'apply_patch_call_output': return out == null || wellFormed(out) ? good : bad;
+        case 'computer_call_output': return out?.type === 'computer_screenshot' &&
+            (identified(out.file_id) || identified(out.image_url)) ? good : bad;
+        case 'shell_call_output':
+            if (!Array.isArray(out) || !out.length || !out.every(row => wellFormed(row?.stdout) && wellFormed(row?.stderr) &&
+                (row.outcome?.type === 'timeout' || row.outcome?.type === 'exit' && Number.isSafeInteger(row.outcome.exit_code)))) return bad;
+            return out.some(row => row.outcome.exit_code !== 0) ? 'tool-failed' : good;
+        case 'tool_search_output': return ['server','client'].includes(item.execution) && Array.isArray(item.tools) &&
+            item.tools.every(typed) ? good : bad;
+        case 'video_read_call_output': {
+            if (!['server','client'].includes(item.execution)) return bad;
+            if (visibleText(out)) return good;
+            const time = v => Number.isFinite(v) && v >= 0;
+            const frames = out?.frames ?? [];
+            if (!Array.isArray(frames) || !frames.every((f,i) => time(f?.timestamp_seconds) &&
+                (!i || frames[i-1].timestamp_seconds < f.timestamp_seconds) &&
+                (f.image_url === undefined || identified(f.image_url)))) return bad;
+            if (out?.audio !== undefined && (!time(out.audio?.start_seconds) ||
+                out.audio.audio_url !== undefined && !identified(out.audio.audio_url))) return bad;
+            return frames.length || out?.audio ? good : bad;
+        }
+        case 'program_output': return dictionary(item.result) && Object.keys(item.result).length ? good : bad;
+        default: return bad;
     }
 }
 
@@ -380,7 +481,8 @@ function validTool(item) {
     if (!identified(item.id)) return false;
     if (item.type === 'mcp_list_tools') return (item.status === undefined || item.status === 'completed') &&
         identified(item.server_label) && Array.isArray(item.tools) &&
-        item.tools.every(t => identified(t?.name) && dictionary(t.input_schema));
+        new Set(item.tools.map(t => t?.name)).size === item.tools.length &&
+        item.tools.every(t => identified(t?.name) && dictionary(t.input_schema) && (t.input_schema.type === undefined || t.input_schema.type === 'object') && (t.input_schema.properties === undefined || dictionary(t.input_schema.properties)));
     if (item.status !== 'completed') return false;
     switch (item.type) {
         case 'image_generation_call': {
@@ -391,17 +493,17 @@ function validTool(item) {
         }
         case 'web_search_call': {
             const a = item.action;
-            if (a?.type === 'open_page') return a.url == null || urlTarget(a.url);
+            if (a?.type === 'open_page') return urlTarget(a.url);
             if (a?.type === 'find_in_page') return identified(a.pattern) && urlTarget(a.url);
             return a?.type === 'search' && (a.query === undefined || identified(a.query)) &&
                 (a.queries === undefined || Array.isArray(a.queries) && a.queries.every(identified)) &&
                 (a.sources === undefined || Array.isArray(a.sources) && a.sources.every(x => x?.type === 'url' && urlTarget(x.url)));
         }
         case 'file_search_call': return Array.isArray(item.queries) && item.queries.every(identified) &&
-            (item.results == null || Array.isArray(item.results) && item.results.every(dictionary));
+            (item.results == null || Array.isArray(item.results) && item.results.every(validResult));
         case 'mcp_call':
             if (!visibleText(item.output)) return false;
-            if (item.arguments === undefined) return true;
+            if (!visibleText(item.name) || !visibleText(item.server_label)) return false;
             try { return typeof item.arguments === 'string' && dictionary(parseApiJson(item.arguments)); } catch { return false; }
         case 'code_interpreter_call': return identified(item.container_id) && (item.code === null || typeof item.code === 'string') &&
             Array.isArray(item.outputs) && item.outputs.every(v => v?.type === 'logs' && typeof v.logs === 'string' ||
@@ -413,19 +515,26 @@ export function responseOutputKinds(response) {
     const kinds = new Set();
     for (const item of response.output ?? []) {
         if (item.type !== 'message') {
-            if (item.type === 'reasoning' && item.error == null &&
+            if (item.type === 'reasoning' && identified(item.id) && Array.isArray(item.summary) &&
+                item.summary.every(s => s?.type === 'summary_text' && wellFormed(s.text)) && item.error == null &&
                 (item.status === undefined || item.status === 'completed')) continue;
             const status = item.status;
-            if (item.type === 'mcp_approval_request') kinds.add('approval-required');
-            else if (item.error != null || ['failed','cancelled','incomplete'].includes(status)) kinds.add('tool-failed');
+            if (item.error != null || ['failed','cancelled','incomplete'].includes(status)) kinds.add('tool-failed');
+            else if (item.type === 'mcp_approval_request') kinds.add('approval-required');
             else if (['queued','in_progress','searching','interpreting','generating','calling'].includes(status)) kinds.add('tool-pending');
+            else if (item.type === 'current_time_reminder' || item.type === 'reasoning_deadline') {
+                if (!identified(item.id) || !(item.type === 'current_time_reminder' ? visibleText(item.current_time) :
+                    visibleText(item.deadline) && ['activated','updated','turn_start'].includes(item.reason))) kinds.add('tool-unverified');
+            }
+            else if (item.type === 'clock_call' || item.type === 'video_read_call' || item.type === 'video_metadata_call')
+                kinds.add(identified(item.id) && identified(item.call_id) ? 'tool-call' : 'tool-unverified');
             else if (Object.hasOwn(itemStreamKinds, item.type) ||
                 ['computer_call','local_shell_call','shell_call','apply_patch_call'].includes(item.type) ||
                 item.type === 'tool_search_call' && item.execution === 'client') kinds.add('tool-call');
             else if (item.type.endsWith('_call') || item.type === 'mcp_list_tools')
                 kinds.add(validTool(item) ? 'structured' : 'tool-unverified');
-            else if (item.type.endsWith('_output') && (!identified(item.call_id) || item.output == null && !Array.isArray(item.tools)) ||
-                item.type === 'mcp_approval_response' && (!identified(item.approval_request_id) || typeof item.approve !== 'boolean') ||
+            else if (item.type.endsWith('_output')) kinds.add(returnedKind(item));
+            else if (item.type === 'mcp_approval_response' && (!identified(item.id) || !identified(item.approval_request_id) || typeof item.approve !== 'boolean') ||
                 item.type === 'reasoning') kinds.add('tool-unverified');
             else kinds.add('structured');
             continue;

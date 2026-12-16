@@ -29,7 +29,9 @@ export function responseUsageIssue(usage, { required = false, partial = false } 
     if (cached !== undefined && writes !== undefined && (!count(cached + writes) ||
         (input !== undefined && cached + writes > input))) return 'cache-read-write-total';
     // Child counters are subsets. Count only the lower bound of a missing parent.
-    const minimum = (input ?? ((cached ?? 0) + (writes ?? 0))) + (output ?? reasoning ?? 0);
+    const minimum = (input ?? Math.max((cached ?? 0) + (writes ?? 0), inputDetails?.audio_tokens ?? 0)) +
+        (output ?? Math.max(reasoning ?? 0, outputDetails?.audio_tokens ?? 0,
+            outputDetails?.accepted_prediction_tokens ?? 0, outputDetails?.rejected_prediction_tokens ?? 0));
     if (!count(minimum) || (total !== undefined && minimum > total)) return 'token-total';
     const split = inputDetails?.cache_write_tokens_details;
     if (split !== undefined && (!record(split) || !count(split.ttl_30m_tokens) || !count(split.ttl_12h_tokens) ||

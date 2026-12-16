@@ -484,3 +484,26 @@ and items, and the terminal output. Raw events are provider observations. Check
 `responseOutputVerification` and the final `outcome` before advancing a job.
 The checkpoint carries the same final verdict and preserves the observed
 server outcome separately when they differ.
+
+## Interpret uncertain results
+
+Discovery handles exact action names, selected Czech and English phrases and
+common prohibitions. Treat a suggested action as a search result. Confirm the
+intent and scope separately, especially with quotations or multiple commands.
+A result listing with unreadable names is incomplete. On Unix an invalid UTF-8
+name is skipped to avoid aliasing a real name containing U+FFFD. On Windows,
+suspicious timestamps get a bounded native check before date filtering.
+
+Review `planningWarnings` even with a valid forecast. Decimal rates are added
+before rounding the displayed cost. A method alone cannot establish the
+operation that measured a limit. A numeric fit with stale pricing or unconfirmed
+capacity is useful for simulation only. The benchmark checks the presence of
+evidence references and mechanical agreement. Inspect the cited evidence
+separately before trusting the findings.
+
+For legacy Completions, expect one group of choices per prompt. A flat token
+array represents one prompt. For two prompts and n = 2, four choices are
+required. Review missing trace identifiers separately from returned content.
+For a selective retry inspect `invalidRetryReasons`, check the original upload,
+input bytes, terminal receipt and error file together, and resolve conflicts
+before preparing a file. Submission remains a separate decision.

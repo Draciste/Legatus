@@ -123,7 +123,11 @@ $payload
     $current | ConvertTo-Json | Set-Content -LiteralPath $currentPath
     $recovered = & $delegate Status -Directory $directory
     Assert-Equals $recovered.responseId $start.responseId 'Recovery used the checkpoint Response ID'
-    Assert-Equals @(Get-Content -LiteralPath (Join-Path $root 'creates.txt')).Count 1 'Only one POST happened'
+    $wire = @(Get-Content -LiteralPath (Join-Path $root 'creates.txt'))
+    Assert-Equals $wire.Count 1 'Only one POST happened'
+    # Independent observation for the parent qualifier. Neither the assertion label nor a test count proves this.
+    if (($wire -join ',') -cne 'POST') { throw 'Unexpected submission trace' }
+    Write-Output ('legatus-wire ' + ($wire -join ','))
 
     $fixtureState = Join-Path $root 'fixture-state.txt'
     Set-Content -LiteralPath $fixtureState -Value 'fail'

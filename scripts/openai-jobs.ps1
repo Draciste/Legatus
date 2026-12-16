@@ -102,7 +102,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $inconsistent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($field in 'responseId','batchId','sessionId','fileId','observedFileId','scanId','inputFileId','containerId',
             'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId',
-            'automationId','outputFileId','errorFileId') {
+            'automationId','outputFileId','errorFileId','projectHint','requestedModel','requestedEffort') {
             $identityClaims[$field] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         }
         foreach ($line in $lines) {
@@ -139,6 +139,14 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 }
             }
             if ($states.Count -gt 1) { [void]$inconsistent.Add('remoteStatus') }
+            $terminal = @('completed','failed','cancelled','incomplete','expired')
+            $completion = $row['responseCompletion']
+            $currentState = if ($states.Count) { $states[0] } else { $snapshot['remoteStatus'] }
+            if ($completion -cin $terminal -and $currentState -and $currentState -cne $completion) {
+                [void]$inconsistent.Add('responseCompletion')
+            }
+            if ($currentState -cin $terminal -and $completion -and $snapshot['responseCompletion'] -and
+                $snapshot['responseCompletion'] -cne $completion) { [void]$inconsistent.Add('responseCompletion') }
             $seen = $true
             $snapshot.operation = $operation
             [void]$attempts.Add($attempt)
@@ -180,16 +188,39 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             }
             foreach ($facet in 'Output','Usage') {
                 $verification = Get-OpenAiResponseVerification $row $facet
-                if ($verification) { $snapshot['response' + $facet + 'Verification'] = $verification }
+                if ($verification) {
+                    $key = 'response' + $facet + 'Verification'
+                    if ($currentState -cin $terminal -and $snapshot[$key] -and $snapshot[$key].state -cne $verification.state) {
+                        [void]$inconsistent.Add($key)
+                    }
+                    $snapshot[$key] = $verification
+                }
+            }
+            if ($row.Contains('responseOutputKinds')) {
+                $known = @('text','structured','tool-call','refusal','empty','tool-unverified','tool-pending','tool-failed','approval-required')
+                $kinds = $row['responseOutputKinds']
+                $safeKinds = @($known | Where-Object { $kinds -ccontains $_ })
+                if ($kinds -isnot [array] -or !$safeKinds.Count -or $safeKinds.Count -ne $kinds.Count) {
+                    [void]$inconsistent.Add('responseOutputKinds')
+                }
+                $previous = $snapshot['responseOutputKinds']
+                if ($currentState -cin $terminal -and $previous -and
+                    (@($previous | Sort-Object) -join ',') -cne (@($safeKinds | Sort-Object) -join ',')) {
+                    [void]$inconsistent.Add('responseOutputKinds')
+                    $safeKinds = @($known | Where-Object { $previous -ccontains $_ -or $safeKinds -ccontains $_ })
+                }
+                if ($safeKinds.Count) { $snapshot.responseOutputKinds = $safeKinds }
             }
             if ($snapshot['responseOutputVerification'] -and $snapshot['responseOutputVerification'].state -ceq 'unverified') {
-                $snapshot.Remove('responseOutputKinds')
-            } elseif ($row['responseOutputKinds'] -is [array] -and $row['responseOutputKinds'].Count -le 9 -and
-                !@($row['responseOutputKinds'] | Where-Object { $_ -cnotin 'text','structured','tool-call','refusal','empty','tool-unverified','tool-pending','tool-failed','approval-required' }).Count) {
-                $snapshot.responseOutputKinds = @($row['responseOutputKinds'] | Select-Object -Unique)
+                $alerts = @($snapshot['responseOutputKinds'] | Where-Object { $_ -cin 'tool-failed','approval-required','tool-pending','tool-unverified' })
+                if ($alerts.Count) { $snapshot.responseOutputKinds = $alerts } else { $snapshot.Remove('responseOutputKinds') }
             }
-            if ($row['storeVerification'] -cin 'matching','conflicting','not-reported') {
-                $snapshot.storageVerification = $row['storeVerification']
+            foreach ($claim in 'storeVerification','storageVerification') {
+                if ($row[$claim] -cin 'matching','conflicting','not-reported') {
+                    if ($snapshot['storageVerification'] -cin 'matching','conflicting' -and $row[$claim] -cne 'not-reported' -and
+                        $snapshot['storageVerification'] -cne $row[$claim]) { [void]$inconsistent.Add('storageVerification') }
+                    if (!$snapshot['storageVerification'] -or $row[$claim] -cne 'not-reported') { $snapshot.storageVerification = $row[$claim] }
+                }
             }
             $effect = $row['actionEffect']
             if ($effect -is [Collections.IDictionary]) { $effect = $effect['state'] }
@@ -369,7 +400,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $snapshot.partialTail = $lastLf -ne ($offset - 1)
         $snapshot.recognizedCheckpoint = $seen
         $snapshot.state = if ($mixed) { 'mixed_attempts' }
-            elseif ($conflict -and !@($conflicts | Where-Object { $_ -notin 'observationTime','remoteStatus' }).Count) {
+            elseif ($conflict -and !@($conflicts | Where-Object { $_ -notin 'observationTime','remoteStatus','responseCompletion','responseOutputKinds','responseOutputVerification','responseUsageVerification','storageVerification','projectHint','requestedModel','requestedEffort' }).Count) {
                 'conflicting_recovery_evidence'
             }
             elseif ($conflict) { if ($conflicts.Count -eq 1 -and $conflicts[0] -eq 'responseId') {
@@ -379,6 +410,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             else { 'recorded' }
         $snapshot.serverStateVerified = $false
         if ($invalid) { $snapshot.invalidLines = $invalid }
+        $warnings = @($snapshot['responseOutputKinds'] | Where-Object { $_ -cin 'tool-failed','tool-pending','tool-unverified','approval-required' })
         if ($mixed -or $conflict -or $invalid) {
             foreach ($field in @($snapshot.Keys)) {
                 if ($field -notin 'checkpoint', 'lastWriteUtc', 'state', 'serverStateVerified', 'partialTail', 'invalidLines', 'recognizedCheckpoint') {
@@ -386,6 +418,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 }
             }
         }
+        if (!$mixed -and $conflict -and $warnings.Count) { $snapshot.responseOutputKinds = $warnings }
         if ($storeConflict) {
             $conflicts = @($conflicts + 'storeRequested')
             $snapshot.observedStoreRequested = @($false, $true)
@@ -564,6 +597,9 @@ if ($WithNext) {
         if ($job.PSObject.Properties['storageVerification'] -and $job.storageVerification -eq 'conflicting') {
             $category = 'review_storage'
             $hint = 'Storage evidence conflicts with the original request. Inspect the same Response ID before considering any new work.'
+        } elseif ($reviewTools -and $job.state -ceq 'conflicting_recovery_evidence') {
+            $category = 'reconcile'
+            $hint = 'Conflicting checkpoint evidence includes unresolved tool observations. Reconcile the original attempt before any new request.'
         } elseif ($reviewTools) {
             $category = 'review_tools'
             $hint = 'Review approvals and tool outcomes on this response. Do not retry automatically.'

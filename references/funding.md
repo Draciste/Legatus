@@ -163,3 +163,20 @@ Locally installed Codex Security and its standalone CLI have separate checkout
 and CI workflows. Daybreak Trusted Access through an API project has separate
 authorization and provider billing. Follow the [Agents guide](agents-api.md#optional-daybreak)
 for that route. [Defense Factory setup](https://learn.chatgpt.com/docs/security/setup)
+
+## Resolve competing observations
+
+Keep organization totals, named grants, daily token groups and workspace
+credits separate. A grant ID on a total does not create another balance.
+Use the effective time of the value (`dataAsOf` where supplied) before the
+time someone opened the panel. Keep that time with the corresponding row.
+If simultaneous observations disagree or a relevant rejection invalidates a
+positive estimate, reconcile the account before submission. A zero balance
+can be a valid observation without covering any work. A separate grant
+requires its own identity. Do not treat an unlabelled rejection as proof
+that a particular grant is usable.
+
+An advertised reader may have only declared output fields. Check
+`fieldGuarantee` and compare the actual account, currency, amount and time
+with the signed-in billing view. A schema requiring all four fields still
+cannot prove the resulting balance. Discovery never invokes a candidate.

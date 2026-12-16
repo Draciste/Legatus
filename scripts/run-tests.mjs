@@ -20,6 +20,8 @@ if (!args.includes('--list')) {
     const env = { ...process.env };
     const reporters = [];
     if (args.includes('--qualify')) {
+        const shell = spawnSync('pwsh', ['-NoProfile','-NonInteractive','-Command','if ($PSVersionTable.PSVersion.Major -lt 7) {exit 1}'], {timeout:15000,windowsHide:true});
+        if (shell.status !== 0) throw Error('Qualification requires PowerShell 7 (pwsh on PATH). Install it before running --qualify.');
         const {required,digest} = pinInventory();
         if (!required || typeof required !== 'object' || Array.isArray(required) ||
             files.some(file => !Object.hasOwn(required, file))) {

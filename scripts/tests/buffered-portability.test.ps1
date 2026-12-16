@@ -52,10 +52,19 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         @('{"type":"image_generation_call","status":"failed"}','tool-failed'),
         @('{"type":"code_interpreter_call","status":"in_progress"}','tool-pending'),
         @('{"type":"web_search_call"}','tool-unverified'),
-        @('{"type":"mcp_call","status":"completed","id":"mcp_valid","output":"ok"}','structured')
+        @('{"type":"mcp_call","status":"completed","id":"mcp_valid","output":"ok"}','tool-unverified'),
+        @('{"type":"mcp_call","status":"completed","id":"mcp_valid","name":"read","server_label":"local","arguments":"{}","output":"ok"}','structured')
     )) {
         $body = $known.Replace('[]', '[' + $fixture[0] + ']')
         Assert-Equal ((Write-LocalApiResult $body @{} 'application/json' $null).receipt.responseOutputKinds -join ',') $fixture[1] "Tool classification $($fixture[1])"
+    }
+    $sharedCases = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'output-contracts.json') | ConvertFrom-Json -AsHashtable
+    Assert-Equal $sharedCases.Count 17 'Shared output corpus size'
+    foreach ($case in $sharedCases) {
+        $raw = ConvertTo-Json -InputObject $case[0] -Depth 10 -Compress
+        $body = $known.Replace('[]', '[' + $raw + ']')
+        $received = (Write-LocalApiResult $body @{} 'application/json' $null).receipt
+        Assert-Equal ($received.responseOutputKinds -join ',') $case[1] "Shared $($case[0].type) $($case[1])"
     }
     foreach ($suffix in '', ',"output":1', ',"output":[{"type":"message","content":[{"type":"output_text","text":false}]}]') {
         $body = '{"object":"response","id":"resp_fixture","status":"completed"' + $suffix + '}'
@@ -75,7 +84,7 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     Assert-Equal (Write-LocalApiResult $withCustomCall @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid opaque custom input was rejected.'
     $compact = '{"type":"compaction","id":"cmp_fixture","encrypted_content":"opaque"}'
     Assert-Equal (Write-LocalApiResult $checked.Replace($arguments, $compact) @{} 'application/json' $null).receipt.responseStatus 'completed' 'Valid compaction was rejected.'
-    $message = '{"type":"message","id":"msg_fixture","role":"assistant","content":[{"type":"output_text","text":"fixture"}]}'
+    $message = '{"type":"message","id":"msg_fixture","role":"assistant","status":"completed","content":[{"type":"output_text","text":"fixture"}]}'
     $verifiedMessage = $checked.Replace($arguments, $message)
     Assert-Equal (Write-LocalApiResult $verifiedMessage @{} 'application/json' $null).receipt.responseCompletion 'completed' 'Valid message was rejected.'
     Assert-Equal ((Write-LocalApiResult $verifiedMessage @{} 'application/json' $null).receipt.responseOutputKinds -join ',') 'text' 'Visible text evidence was lost.'
@@ -89,7 +98,7 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         @{ Field = 'responseOutputIssue'; Reason = 'output-item-unassessed'; Body = $verifiedMessage.Replace('"message"','"future_item"') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-message-role'; Body = $verifiedMessage.Replace('"role":"assistant",', '') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-item-id'; Body = $verifiedMessage.Replace('"id":"msg_fixture",', '') },
-        @{ Field = 'responseOutputIssue'; Reason = 'output-item-status'; Body = $verifiedMessage.Replace('"role":"assistant"', '"role":"assistant","status":"in_progress"') },
+        @{ Field = 'responseOutputIssue'; Reason = 'output-item-status'; Body = $verifiedMessage.Replace('"role":"assistant","status":"completed"', '"role":"assistant","status":"in_progress"') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-duplicate-item-id'; Body = $verifiedMessage.Replace("[$message]", "[$message,$message]") },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace(',"input":""','') },
         @{ Field = 'responseOutputIssue'; Reason = 'output-custom-tool-call-fields'; Body = $withCustomCall.Replace('"call_id":"call_custom",','') },

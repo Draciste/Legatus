@@ -104,6 +104,9 @@ mid-turn update through a supported steering connection.
 local checkpoints, identify the next status or retrieval call, and collect
 available results later. For a partly completed Batch, Legatus can reconcile
 completed, failed, and missing entries before preparing a selective retry.
+Conflicting transfer receipts block retry preparation. Legatus flags mismatched
+streamed content, incomplete tool evidence and contradictory checkpoints so
+you can review them before relying on the result.
 [Checkpoints](references/agents-api.md#watch-continue-and-recover) ·
 [Batch recovery](references/workbench.md#recover-a-partly-completed-batch)
 

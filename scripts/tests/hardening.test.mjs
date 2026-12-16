@@ -42,7 +42,7 @@ const id='resp_hardening_fixture';
 const delta=(seq, text=String(seq))=>({type:'response.output_text.delta',sequence_number:seq,delta:text,
     item_id:'msg_fixture',output_index:0,content_index:0});
 const terminal=seq=>({type:'response.completed',sequence_number:seq,response:{id,object:'response',status:'completed',output:[
-    {id:'msg_fixture',type:'message',role:'assistant',content:[{type:'output_text',text:'final fixture'}]},
+    {id:'msg_fixture',type:'message',role:'assistant', status: 'completed',content:[{type:'output_text',text:'final fixture'}]},
 ]}});
 const created={type:'response.created',sequence_number:0,response:{id,object:'response',status:'in_progress'}};
 const clientFor = frames=>({responses:{retrieve:()=>Object.assign(Promise.resolve((async function*(){

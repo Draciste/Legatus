@@ -27,7 +27,7 @@ async function observe(run) {
 test('completed SSE reconciles emitted text with the same terminal item', async () => {
     const id = 'resp_fixture';
     const base = { item_id: 'msg_1', output_index: 0, content_index: 0 };
-    const output = text => [{ id: base.item_id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }];
+    const output = text => [{ id: base.item_id, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }];
     async function run(terminal, extra = {}) {
         const events = [
             { type: 'response.created', sequence_number: 0, response: { object: 'response', id, status: 'queued' } },
@@ -86,7 +86,7 @@ test('stream binds terminal call identities and citations without rejecting ordi
             }
         }
     }
-    const annotation = { type: 'url_citation', url: 'https://example.test/one', start_index: 0, end_index: 3 };
+    const annotation = { type: 'url_citation', url: 'https://example.test/one', title: 'source', start_index: 0, end_index: 4 };
     const part = { type: 'output_text', text: '日本🚀', annotations: [annotation] };
     const finished = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [part] };
     for (const [changed, reason, added = {}] of [[finished, undefined],
@@ -96,7 +96,7 @@ test('stream binds terminal call identities and citations without rejecting ordi
         const track = trackResponseContent();
         track.observe({ type: 'response.output_item.added', output_index: 0, item: { ...finished, content: [], ...added } });
         track.observe({ type: 'response.content_part.done', output_index: 0, content_index: 0,
-            item_id: finished.id, part: { ...part, annotations: [] } });
+            item_id: finished.id, part });
         track.observe({ type: 'response.output_item.done', output_index: 0, item: finished });
         assert.equal(track.verify({ status: 'completed', output: [changed] }).reason, reason);
     }
@@ -106,7 +106,7 @@ test('SSE envelope and completed parts bind to terminal output and checkpoint re
     const dir = await mkdtemp(path.join(tmpdir(), 'legatus-sse-witness-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const part = text => ({ type: 'output_text', text });
-    const item = text => ({ id: 'msg_1', type: 'message', role: 'assistant', content: [part(text)] });
+    const item = text => ({ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [part(text)] });
     const response = { object: 'response', id: 'resp_fixture', status: 'completed', store: true, output: [item('Ž 日本🚀')] };
     const binding = { output_index: 0, content_index: 0, item_id: 'msg_1' };
     const typed = { type: 'response.output_text.delta', ...binding, delta: 'Ž 日本🚀' };
@@ -182,7 +182,7 @@ test('completed tool and refusal projections compare without executing tool inpu
 });
 
 test('buffered Responses distinguish role and item identity from terminal state', async () => {
-    const message = { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'výsledek' }] };
+    const message = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'výsledek' }] };
     for (const [output, reason, kinds] of [[[message], null, ['text']], [[{ ...message, role: 'user' }], 'output-message-role'],
         [[{ ...message, id: undefined }], 'output-item-id'], [[{ ...message, role: undefined }], 'output-message-role'],
         [[{ ...message, status: 'in_progress' }], 'output-item-status'], [[message, { ...message }], 'output-duplicate-item-id'],
@@ -274,7 +274,7 @@ test('verified Batch receipts expose refusal and empty output without changing i
         url: '/v1/responses', body: { model: 'gpt-4o-mini', input: 'fixture' } })));
     const output = await file('file-output', [[{ type: 'output_text', text: 'fixture' }], [{ type: 'refusal', refusal: 'fixture' }], null].map((content, i) => ({
         custom_id: ['filled', 'refused', 'empty'][i], error: null, response: { status_code: 200,
-            body: { object: 'response', status: 'completed', output: content ? [{ id: 'msg_fixture', type: 'message', role: 'assistant', content }] : [] } },
+            body: { object: 'response', status: 'completed', output: content ? [{ id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed', content }] : [] } },
     })));
     const result = await verifyBatchArtifacts({ status: 'completed', endpoint: '/v1/responses', input_file_id: input.fileId,
         request_counts: { total: 3, completed: 3, failed: 0 } }, [{ ...output, type: 'output' }], undefined, input);
@@ -289,7 +289,7 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
     const msg = content => ({ id: 'msg_batch', type: 'message', role: 'assistant', status: 'completed', content: [content] });
     const response = output => ({ object: 'response', id: 'resp_ok', model: 'fixture', status: 'completed', output });
     const chat = {id:'chatcmpl_test',model:'fixture',object:'chat.completion',choices:[
-        {index:0,finish_reason:'stop',message:{role:'assistant',content:'output'}}]};
+        {index:0,finish_reason:'stop',message:{role:'assistant', status: 'completed',content:'output'}}]};
     const endpointCases = [
         ...[204,205,206,207,299].map(code=>['http-'+code, '/v1/responses', response([msg({type:'output_text',text:'ok'})]),
             'review-required',undefined,'nonfinalResponses',code]),
@@ -323,14 +323,14 @@ test('Batch completion uses endpoint evidence while byte and retry decisions sta
         ['response-nested-pending', '/v1/responses', response([{ ...msg({ type: 'output_text', text: '部分' }), status: 'in_progress' }]), 'review-required'],
         ['response-nested-empty', '/v1/responses', response([{ ...msg({ type: 'output_text', text: '' }), content: [] }]), 'review-required'],
         ['chat', '/v1/chat/completions', { id:'chatcmpl_fixture', model:'fixture', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop',
-            message: { role: 'assistant', content: 'Result' } }] }, 'verified'],
+            message: { role: 'assistant', status: 'completed', content: 'Result' } }] }, 'verified'],
         ...['length','content_filter',null].map(reason => ['chat-'+reason, '/v1/chat/completions', { object: 'chat.completion', choices: [
-            { index: 0, finish_reason: reason, message: { role: 'assistant', content: 'Partial' } }] }, 'review-required']),
+            { index: 0, finish_reason: reason, message: { role: 'assistant', status: 'completed', content: 'Partial' } }] }, 'review-required']),
         ['chat-missing-choice', '/v1/chat/completions', { object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop',
-            message: { role: 'assistant', content: 'Result' } }] }, 'review-required', { model: 'fixture', n: 2 }],
+            message: { role: 'assistant', status: 'completed', content: 'Result' } }] }, 'review-required', { model: 'fixture', n: 2 }],
         ...[[{}, 'invalidResponseOutputs'], [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"x":1}' } },
             'toolActionResponses']].map(([call, category]) => ['chat-'+category, '/v1/chat/completions', { object: 'chat.completion', choices: [
-                { index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [call] } }] }, 'review-required', undefined, category]),
+                { index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', status: 'completed', content: null, tool_calls: [call] } }] }, 'review-required', undefined, category]),
         ['embeddings', '/v1/embeddings', { object: 'list', model: 'fixture', usage: { prompt_tokens: 1, total_tokens: 1 }, data: [
             { object: 'embedding', index: 0, embedding: [0.031249999733763221, -0.5] },
         ] }, 'verified', { model: 'fixture', input: 'value', encoding_format: 'float', dimensions: 2 }],

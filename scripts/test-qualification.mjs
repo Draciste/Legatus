@@ -21,13 +21,16 @@ export function pinInventory(raw = readFileSync(new URL('./qualification-cases.j
   return {required,digest:createHash('sha256').update(raw).digest('hex')};
 }
 
-function implemented(code, name) {
+export function implemented(code, name) {
+  // Comments between literal name and callback are allowed, even multiline.
+  code = code.replace(/^(test\(\s*(['"]).*?\2\s*,)(?:\s+|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, '$1');
   const registration = /^test\(\s*(['"])(.*?)\1\s*,\s*(?:\{[^{}]*\}\s*,\s*)?(?:async\s*)?(?:(?:\([^)]*\)|\w+)\s*=>|function\s*\w*\([^)]*\))\s*([\s\S]*)/.exec(code);
   if (!registration || registration[2] !== name) return false;
   // Reject empty callbacks and immediate no-op returns. This guard only
   // covers our declaration style. Paired behaviour tests check the results.
   const body = registration[3].replace(/^\s*\{?(\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$)|;)*/, '');
   if (/^(?:if\s*\(\s*(?:false|0)\s*\)|(?:[\w$]+\.)+[\w$]+\s*\)|(?:await\s+)?\w+\.test\(\s*(['"]).*?\1\s*\))/.test(body)) return false;
+  if (/^(?:return\b\s*(?:[;\n}]|undefined\b)|assert\.(?:deepE|e)qual\(\s*(\d+|true|false|null)\s*,\s*\1\s*[,)]|(?:const|let|var)\s+[^;\n]+;\s*return\s*[;}])/.test(body)) return false;
   return !!body && !/^(?:\}|return(?:[ \t]*(?:(?:true|false|null|undefined|[-+]?\d+)\b[ \t]*)?(?:;|\n|\}))|(?:true|false|null|undefined|[-+]?\d+)\s*\))/.test(body);
 }
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
-import { responseOutputIssue, responseOutputKinds } from './openai-stream-integrity.mjs';
+import { responseOutputIssue, responseOutputKinds, visibleText } from './openai-stream-integrity.mjs';
 import { embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
 import { verifyImageStructure, rasterFormat, imageSizeEvidence } from './openai-image-structure.mjs';
 
@@ -123,6 +123,14 @@ function functionCall(call) {
     if (!object(call) || !nonblank(call.name) || typeof call.arguments !== 'string') return false;
     try { return object(parseApiJson(call.arguments, { preserveNumbers: true })); } catch { return false; }
 }
+function promptCount(prompt) {
+    if (typeof prompt === 'string') return 1;
+    if (!Array.isArray(prompt) || !prompt.length) return -1;
+    const tokens = a => Array.isArray(a) && a.length && a.every(t => Number.isSafeInteger(t) && t >= 0);
+    if (tokens(prompt)) return 1;
+    return prompt.every(t => typeof t === 'string') || prompt.every(tokens) ? prompt.length : -1;
+}
+
 function completionOutput(body, expected, chat) {
     const kinds = new Set();
     const indexes = new Set();
@@ -135,7 +143,7 @@ function completionOutput(body, expected, chat) {
         const reason = choice.finish_reason;
         if (!chat && typeof choice.text !== 'string') return 'invalidResponseOutputs';
         const message = choice.message;
-        if (chat && (!object(message) || message.role !== 'assistant' ||
+        if (chat && (!object(message) || message.role !== 'assistant' || (message.refusal != null && !visibleText(message.refusal)) ||
             (message.content != null && typeof message.content !== 'string'))) return 'invalidResponseOutputs';
         if (reason === 'length' || reason === 'content_filter') kinds.add('nonfinalResponses');
         else if (chat && nonblank(message.refusal)) kinds.add('refusalResponses');
@@ -152,7 +160,7 @@ function completionOutput(body, expected, chat) {
             kinds.add('toolActionResponses');
         } else if (reason === 'stop') {
             if (chat && (message.tool_calls != null || message.function_call != null)) return 'invalidResponseOutputs';
-            if (!nonblank(chat ? message.content : choice.text)) kinds.add('emptyResponseOutputs');
+            if (!visibleText(chat ? message.content : choice.text)) kinds.add('emptyResponseOutputs');
         } else return 'invalidResponseOutputs';
     }
     return ['nonfinalResponses', 'refusalResponses', 'toolActionResponses', 'emptyResponseOutputs']
@@ -211,7 +219,11 @@ function bindings() {
 function recordIds(index, row, responseId) {
     const id = row.custom_id;
     for (const [kind, value] of [['line', row.id], ['request', row.response?.request_id], ['response', responseId]]) {
-        if (!nonblank(value)) continue;
+        if (!nonblank(value)) {
+            if (index.warnings.length < 12 && (kind === 'line' || kind === 'request' && row.response))
+                index.warnings.push({kind,customId:id,reason:'missing-or-invalid'});
+            continue;
+        }
         const key = kind + ':' + value;
         const first = index.keys.get(key);
         if (!index.keys.has(key)) index.keys.set(key, id);
@@ -267,19 +279,37 @@ function finishBindings(index, checks, issues, rows) {
 
 // Minimum input check only. Never infer retry permission from a bad output.
 function retryShape(endpoint, body) {
+    const message = x => object(x) && ['user','developer','system','assistant','tool','function'].includes(x.role) &&
+        (visibleText(x.content) || Array.isArray(x.content) && x.content.length > 0 &&
+            x.content.every(v => object(v) && nonblank(v.type) &&
+                (!['text','input_text','output_text'].includes(v.type) || visibleText(v.text))) ||
+            x.role === 'assistant' && Array.isArray(x.tool_calls) && x.tool_calls.length > 0);
+    if (['max_output_tokens','max_tokens','max_completion_tokens','n'].some(key =>
+        Object.hasOwn(body,key) && (!Number.isSafeInteger(body[key]) || body[key] <= 0)) ||
+        (body.model !== undefined && !nonblank(body.model)) ||
+        (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(t => object(t) && nonblank(t.type)))) ||
+        (body.instructions != null && typeof body.instructions !== 'string')) return false;
     const supplied = v => nonblank(v) || Array.isArray(v) && v.length > 0 && v.every(x => x != null);
     if ((body.stream !== undefined && body.stream !== false) ||
         (body.store !== undefined && typeof body.store !== 'boolean')) return false;
-    if (endpoint === '/v1/responses' && (body.background === true ||
-        (Array.isArray(body.input) && !body.input.every(object)))) return false;
-    if (endpoint === '/v1/responses') return (nonblank(body.model) || nonblank(body.prompt?.id)) &&
-        (supplied(body.input) || nonblank(body.prompt?.id) || nonblank(body.previous_response_id));
+    if (endpoint === '/v1/responses') {
+        if (body.background !== undefined && body.background !== false ||
+            body.prompt != null && !nonblank(body.prompt.id) ||
+            body.previous_response_id != null && (!nonblank(body.previous_response_id) || !/^resp_[A-Za-z0-9_-]+$/.test(body.previous_response_id)) ||
+            body.reasoning != null && (!object(body.reasoning) || body.reasoning.effort != null &&
+                !['none','minimal','low','medium','high','xhigh','max'].includes(body.reasoning.effort))) return false;
+        const valid = visibleText(body.input) || Array.isArray(body.input) && body.input.length &&
+            body.input.every(x => object(x) && (x.type === 'message' || !x.type ? message(x) :
+                nonblank(x.type) && !Object.hasOwn(x,'role') && Object.keys(x).length > 1));
+        return (nonblank(body.model) || nonblank(body.prompt?.id)) &&
+            (valid || body.input == null && (nonblank(body.prompt?.id) || nonblank(body.previous_response_id)));
+    }
     if (endpoint === '/v1/moderations') return supplied(body.input);
     if (imageEndpoints.has(endpoint)) return nonblank(body.prompt) &&
         (endpoint.endsWith('/generations') || supplied(body.images) || supplied(body.image));
     if (!nonblank(body.model)) return false;
-    if (endpoint === '/v1/chat/completions') return Array.isArray(body.messages) && body.messages.length > 0;
-    if (endpoint === '/v1/completions') return supplied(body.prompt);
+    if (endpoint === '/v1/chat/completions') return Array.isArray(body.messages) && body.messages.length > 0 && body.messages.every(message);
+    if (endpoint === '/v1/completions') return promptCount(body.prompt) > 0;
     return endpoint === '/v1/embeddings' && supplied(body.input);
 }
 
@@ -314,7 +344,9 @@ async function batchInputs(artifact, endpoint, signal) {
         else if (imageEndpoints.has(endpoint)) expected = { count, size: body.size,
             representation: ['url', 'b64_json'].includes(body.response_format) ? body.response_format : undefined,
             format: ['png', 'gif', 'webp', 'jpeg'].includes(body.output_format) ? body.output_format : undefined };
-        else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = { count, model: body.model };
+        else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = {
+            count: endpoint === '/v1/completions' ? (count < 1 ? -1 : count * promptCount(body.prompt)) : count,
+            model: body.model };
         else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store };
         original.set(row.custom_id, expected);
     }, signal);
@@ -369,7 +401,17 @@ function conflictingRoles(batch) {
     return ids.some(id => !nonblank(id)) || new Set(ids).size !== ids.length;
 }
 
+function assertReceipt(result) {
+    for (const part of [result,result?.receipt,result?.data]) {
+        if (part == null) continue;
+        if (part.error != null || part.outcomeUnconfirmed === true ||
+            part.httpStatus != null && (!Number.isInteger(part.httpStatus) || part.httpStatus < 200 || part.httpStatus >= 300) ||
+            ['failed','cancelled','incomplete'].includes(part.resourceStatus))
+            throw Error('Batch transfer evidence is inconsistent. Reconcile the original receipt before retrying.');
+    }
+}
 function downloadFromResult(result) {
+    assertReceipt(result);
     if (result?.receipt?.action !== 'files.content') return null;
     if ([result.data?.fileId, result.receipt.resourceId].some(id => id != null && id !== result.receipt.requestedId)) {
         throw Error('The result File ID disagrees with the requested File ID.');
@@ -378,6 +420,12 @@ function downloadFromResult(result) {
 }
 
 function inputFromResult(result, sourcePath) {
+    assertReceipt(result);
+    if (result?.receipt?.action === 'uploads.transfer' && (
+        result.data?.status != null && result.data.status !== 'completed' ||
+        result.data?.id != null && result.data.id !== result.receipt.uploadId ||
+        result.data?.file?.bytes != null && result.data.file.bytes !== result.data.bytes ||
+        result.data?.purpose != null && result.data.purpose !== 'batch')) throw Error('Conflicting Batch upload evidence.');
     if (result?.receipt?.action === 'uploads.transfer' && result.receipt.resourceStatus === 'completed' &&
         result.data?.file?.id === result.receipt.fileId && result.data.file.purpose === 'batch') {
         return { path: sourcePath, bytes: result.data.bytes, fileId: result.receipt.fileId,
@@ -394,6 +442,7 @@ export function parseBatchJson(text) {
 
 export async function planBatchRecovery({ wait, input, inputSourcePath, output, error, retryPath }) {
     const target = retryPath && await pinPublicationTarget(retryPath);
+    assertReceipt(wait);
     const batch = wait?.data?.batch;
     if (wait?.receipt?.action !== 'batches.wait' || batch?.object !== 'batch' ||
         !/^batch_[A-Za-z0-9_-]+$/.test(batch.id ?? '') || batch.id !== wait.receipt.requestedId ||
@@ -405,12 +454,13 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         throw Error('A matching terminal Batch receipt with a valid endpoint and File identities is required.');
     }
     for (const file of wait.data.files ?? []) {
+        if (!file.error || !(file.type === 'error' ? error : output)) assertReceipt(file);
         if (!['output', 'error'].includes(file.type) || file.fileId !== batch[file.type + '_file_id'] ||
             (file.resourceId != null && file.resourceId !== file.fileId)) throw Error('Conflicting Batch artifact identity.');
     }
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
     const constraints = await batchInputs(original, batch.endpoint);
-    const observed = new Map();
+    const observed = new Map(), invalidTrace = new Set();
     const outputChecks = {}, outputIssues = [], index = bindings();
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
         const fileId = batch[kind + '_file_id'];
@@ -427,12 +477,13 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             const state = classifyArtifactRow(row, batch.status, kind);
             if (state !== 'returned') recordIds(index, row);
             const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id), index);
+            if (state === 'expiredUnexecuted' && Object.hasOwn(row,'id') && !nonblank(row.id)) invalidTrace.add(row.custom_id);
             observed.set(row.custom_id, review ? 'reviewOutput' : state);
         });
     }
 
     const binding = finishBindings(index, outputChecks, outputIssues, observed);
-    const invalidRetryIds = [];
+    const invalidRetryIds = [], invalidRetryReasons = [];
     const tally = { returned: 0, expiredUnexecuted: 0, reviewError: 0, reviewOutput: 0, unresolved: 0 };
     const examples = { expiredUnexecuted: [], reviewError: [], reviewOutput: [], unresolved: [] };
     const seen = new Set();
@@ -451,8 +502,12 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             const state = observed.get(row.custom_id) ?? 'unresolved';
             tally[state]++;
             if (examples[state]?.length < 12) examples[state].push(row.custom_id);
-            if (state === 'expiredUnexecuted' && !retryShape(batch.endpoint, row.body)) {
-                if (invalidRetryIds.length < 12) invalidRetryIds.push(row.custom_id);
+            if (state === 'expiredUnexecuted' && (!retryShape(batch.endpoint, row.body) || invalidTrace.has(row.custom_id) || (row.id != null && !nonblank(row.id)))) {
+                if (invalidRetryIds.length < 12) {
+                    invalidRetryIds.push(row.custom_id);
+                    invalidRetryReasons.push({customId:row.custom_id,reason:invalidTrace.has(row.custom_id) || row.id != null && !nonblank(row.id) ?
+                        'invalid-line-id' : 'invalid-'+batch.endpoint.slice(4).replaceAll('/','-')+'-fields'});
+                }
                 return;
             }
             if (state === 'expiredUnexecuted' && writer) {
@@ -473,7 +528,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
-            binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds,
+            binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds, invalidRetryReasons,
             tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };
     } finally {

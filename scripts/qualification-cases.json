@@ -87,7 +87,12 @@
     "announced citations must belong to the same part and remain present at completion",
     "rate evidence follows pinned HTTP operations and rejects impossible cache forecasts",
     "localized discovery separates local inspection, remote work and prohibitions",
-    "cache timing, plist characters and extreme exponents preserve meaningful boundaries"
+    "cache timing, plist characters and extreme exponents preserve meaningful boundaries",
+    "credit decisions use the time of the balance and not the time the panel was opened",
+    "confirmed text cannot clear malformed tool output or an unresolved call",
+    "closed stream evidence is immutable and a prefix cannot be replaced",
+    "intent syntax, segmented speech and measurement thresholds retain meaning",
+    "qualification permits callback comments but rejects empty and constant controls"
   ],
   "scripts/tests/evidence-contracts.test.mjs": [
     "model list and detail share a single safe segment without widening resource IDs",
@@ -290,6 +295,7 @@
     "discovery with negation or unsupported subjects cannot authorize an unrelated operation",
     "MCP filters count Unicode code points and discover long native names",
     "recovery enforces resource roles, aliases and times before recommending a command",
-    "MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints"
+    "MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints",
+    "MCP inventory separates invalid Unix bytes and historical Windows times from ordinary results"
   ]
 }

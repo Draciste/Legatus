@@ -19,7 +19,7 @@ import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } fr
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
-import { hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
+import { visibleText, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
@@ -1006,7 +1006,9 @@ function tokenPagination(hasMore, token, requestedToken) {
 function pageLimitConflict(page, limit) {
     if (!Number.isSafeInteger(limit) || limit < 1 || page.data.length <= limit) return;
     process.exitCode = 1;
-    return { state: 'unverified', reason: 'page-limit', requestedLimit: limit,
+    const ids = page.data.map(row => row?.id).filter(identifier);
+    const also = new Set(ids).size < ids.length ? ['duplicate-id'] : [];
+    return { state: 'unverified', reason: 'page-limit', requestedLimit: limit, ...(also.length ? {also} : {}),
         returnedCount: page.data.length, hasMore: page.has_more };
 }
 
@@ -1156,9 +1158,20 @@ function compareConversationContent(input, output) {
     if (text !== undefined) {
         if (text !== conversationText(output)) return 'mismatch';
         if (Array.isArray(input) && Array.isArray(output)) {
-            const types = parts => [...new Set(parts.map(p => p.type).filter(Boolean))];
-            const before = types(input), after = types(output);
-            if (before.length && after.length && after.some(t => !before.includes(t))) return 'mismatch';
+            const runs = parts => {
+                const groups = [];
+                for (const p of parts) {
+                    const last = groups.at(-1);
+                    if (last && last.type === p.type) last.text += p.text;
+                    else groups.push({ type:p.type, text:p.text });
+                }
+                return groups;
+            };
+            const before = runs(input), after = runs(output);
+            if (JSON.stringify(before) !== JSON.stringify(after)) {
+                if ([...before,...after].some(p => p.type == null)) return 'partial';
+                return 'mismatch';
+            }
         }
         return 'verified';
     }
@@ -1302,6 +1315,13 @@ function adminMetricIssue(action, row, params) {
     }
     // The uncached remainder excludes cache writes, even when only their retention subtotals are reported.
     const uncachedRemainder = row.input_uncached_tokens;
+    const subtotal = prefix => ['audio','text','image'].reduce((sum,k) => sum + (row[prefix+k+'_tokens'] ?? 0),0);
+    if (subtotal('input_cached_') > (row.input_cached_tokens ?? row.input_tokens) ||
+        subtotal('output_') > row.output_tokens ||
+        subtotal('input_') > (uncachedRemainder ?? row.input_tokens) ||
+        Math.max(uncachedRemainder ?? 0, subtotal('input_')) +
+        Math.max(row.input_cached_tokens ?? 0, subtotal('input_cached_')) +
+        (cacheWrites ?? shortWrites + longWrites) > row.input_tokens) return 'modality-subtotal';
     const available = uncached - (cacheWrites ?? shortWrites + longWrites);
     if (uncachedRemainder != null && (uncachedRemainder > available ||
         (row.input_cached_tokens != null && cacheWrites != null && uncachedRemainder !== available))) {
@@ -1391,8 +1411,11 @@ function matchesVectorFilter(filter, attributes, depth = 0) {
 export function transcriptMatches(left,right) {
     const normalize = value => {
         const s = value.normalize('NFC').toLowerCase().replace(/−/g,'-');
-        const numeric = s.match(/[+\-]?\s*\p{N}+(?:[.,:/\-]\p{N}+)*/gu) ?? [];
-        return JSON.stringify([s.replace(/[\p{P}\p{Z}\s]/gu,''),numeric.map(x=>x.replace(/\s/g,''))]);
+        // Keep word boundaries and semantic punctuation even if captions
+        // differ in sentence punctuation. Do not equate .5 with 5 or C# with C.
+        return s.replace(/[.,](?!\p{N})|[!?"“”„。！？、]/gu,' ')
+            .replace(/\s+/gu,' ').trim().replace(/\s*([%‰٪])\s*/gu,'$1')
+            .replace(/([+\-]) (?=\p{N})/gu,'$1');
     };
     return normalize(left) === normalize(right);
 }
@@ -1526,6 +1549,9 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 hit.content.some(part => part?.type !== 'text' || typeof part.text !== 'string'))) {
             throw Error('Expected a vector search page with scores and text excerpts.');
         }
+        receipt.searchContent = { hits:result.data.length, usableFragments:result.data.reduce((n,hit) =>
+            n + hit.content.filter(part => visibleText(part.text)).length,0),
+            emptyHits:result.data.filter(hit => !hit.content.some(part => visibleText(part.text))).length };
         const scoreThreshold = params.ranking_options?.score_threshold;
         const filterResults = params.filters == null ? [] : result.data.map(hit => matchesVectorFilter(params.filters, hit.attributes));
         if ((Number.isInteger(params.max_num_results) && result.data.length > params.max_num_results) ||
@@ -1564,6 +1590,12 @@ function verifyResult(action, id, params, result, operation, receipt) {
         const limitConflict = !createsConversationItems && action !== 'models.list' && pageLimitConflict(result, params.limit);
         if (limitConflict) {
             receipt.pagination = limitConflict;
+            const parents = { 'conversations.items.list':'conversation_id','containers.files.list':'container_id',
+                'vectorstores.files.list':'vector_store_id','responses.inputitems.list':'response_id',
+                'sessions.artifacts.list':'session_id','uploads.parts.list':'upload_id' };
+            const parent = parents[action];
+            if (parent && id && result.data.some(row => row?.[parent] != null && row[parent] !== id))
+                (limitConflict.also ??= []).push('parent-mismatch');
             if (action !== 'files.list') return limitConflict;
         }
         if (action === 'models.list' && (result.object !== 'list' ||
@@ -1837,6 +1869,15 @@ function verifyResult(action, id, params, result, operation, receipt) {
         if (embeddingIssue(result, embeddingProfileFor(params), { ordered: true })) {
             throw Error('Expected ordered embeddings with model identity, consistent usage, encoding and dimensions.');
         }
+        const diagnostics = { observed:0, zeroNorm:0, extremeMagnitude:0, usage:'not-reported' };
+        for (const row of result.data) {
+            if (!Array.isArray(row.embedding)) continue;
+            diagnostics.observed++;
+            if (row.embedding.every(v => v === 0)) diagnostics.zeroNorm++;
+            if (row.embedding.some(v => Math.abs(v) > Math.sqrt(Number.MAX_VALUE / row.embedding.length))) diagnostics.extremeMagnitude++;
+        }
+        if (result.usage) diagnostics.usage = result.usage.prompt_tokens === result.usage.total_tokens ? 'equal-counts' : 'different-counts';
+        receipt.embeddingDiagnostics = diagnostics;
         return;
     }
     const [resource, verb, child] = action.startsWith('responses.multiagent.')
@@ -2822,6 +2863,7 @@ async function runApiInvocation(client, invocation, emit) {
                     }
                 }
                 if (terminal) {
+                    receipt.streamBoundary = 'first-terminal-event';
                     await recordResult('terminal_event', state);
                     outcome = event.type;
                     end = 'terminal-event';

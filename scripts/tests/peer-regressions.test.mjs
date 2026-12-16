@@ -162,7 +162,7 @@ test('Batch wait compares exact IDs on request, preserves bytes and distinguishe
         await scratch(async outputDirectory => {
             const output = ['a', second].map(custom_id => JSON.stringify({ custom_id,
                 response: { status_code: 200, body: { object: 'response', id: 'resp_' + custom_id, model: 'fixture', status: 'completed', output: [
-                    { id: 'msg_fixture', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture' }] },
+                    { id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'fixture' }] },
                 ] } }, error: null })).join('\n');
             const calls = [];
             const fetch = async url => {

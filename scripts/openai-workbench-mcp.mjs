@@ -34,12 +34,34 @@ async function directoryIdentity(root) {
     return [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':');
 }
 
-async function resultMetadata(root, name, time, tieName) {
-    const info = await lstat(path.join(root, name), { bigint: true });
-    if (info.isFile() && (time === null || info.mtimeNs > time ||
-        tieName !== undefined && info.mtimeNs === time && name > tieName)) {
-        const ns = (info.mtimeNs % 1000000000n + 1000000000n) % 1000000000n;
-        const second = new Date(Number((info.mtimeNs - ns) / 1000000n)).toISOString();
+// Some Windows runtimes expose negative seconds as unsigned. Do not guess
+// by subtracting an epoch: a future timestamp may be completely genuine.
+async function resultMetadata(root, name, time, tieName, scan) {
+    const file = path.join(root,name);
+    const info = await lstat(file, { bigint: true });
+    let stamp = info.mtimeNs;
+    if (info.isFile() && process.platform === 'win32' && stamp > BigInt(Date.now()+86400000)*1000000n) {
+        const key = name + ':' + versionOf(info);
+        const prior = scan?.dates.get(key);
+        if (prior !== undefined) stamp = prior;
+        else {
+            if (scan && scan.attempts++ >= 8) throw new LocalTextError('timestamp_unverified','Too many uncertain file dates.');
+            const system = process.env.SystemRoot;
+            if (!system) throw new LocalTextError('timestamp_unverified','Cannot verify the Windows file date.');
+            const {stdout} = await exec(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+                ['-NoLogo','-NoProfile','-NonInteractive','-Command',
+                 '$ErrorActionPreference="Stop"; $f=[IO.FileInfo]::new($env:LEGATUS_DATE_FILE); if (!$f.Exists) {exit 1}; $f.LastWriteTimeUtc.Ticks'],
+                {env:{SystemRoot:system,LEGATUS_DATE_FILE:file},windowsHide:true,timeout:3500,maxBuffer:2048});
+            if (!/^\d+$/.test(stdout.trim()) || versionOf(await lstat(file,{bigint:true})) !== versionOf(info))
+                throw new LocalTextError('timestamp_unverified','The Windows file date could not be verified.');
+            stamp = (BigInt(stdout.trim())-621355968000000000n)*100n;
+            scan?.dates.set(key,stamp);
+        }
+    }
+    if (info.isFile() && (time === null || stamp > time ||
+        tieName !== undefined && stamp === time && name > tieName)) {
+        const ns = (stamp % 1000000000n + 1000000000n) % 1000000000n;
+        const second = new Date(Number((stamp - ns) / 1000000n)).toISOString();
         const modifiedAt = second.slice(0, -4) + String(ns).padStart(9, '0') + 'Z';
         return { name, modifiedAt, bytes: Number(info.size) };
     }
@@ -81,7 +103,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
         cursors.delete(cursor);
         clearTimeout(scan.timer);
     } else {
-        scan = { identity, contains, after, time, modifiedAfterName, directory: await opendir(root), items: [], unreadable: 0, done: false };
+        scan = { identity, contains, after, time, modifiedAfterName, directory: await opendir(root, {encoding:'buffer'}), dates:new Map(), attempts:0, items: [], unreadable: 0, done: false };
     }
     let retained = false;
     try {
@@ -93,10 +115,12 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
                 const entry = await scan.directory.read();
                 if (!entry) { scan.done = true; break; }
                 scanned++;
-                if (!entry.isFile() || !validResultName(entry.name) || scan.after !== undefined && entry.name <= scan.after ||
-                    scan.contains !== undefined && !entry.name.includes(scan.contains)) continue;
+                if (!entry.isFile()) continue;
                 try {
-                    const metadata = await resultMetadata(root, entry.name, scan.time, scan.modifiedAfterName);
+                    const filename = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(entry.name);
+                    if (!validResultName(filename) || scan.after !== undefined && filename <= scan.after ||
+                        scan.contains !== undefined && !filename.includes(scan.contains)) continue;
+                    const metadata = await resultMetadata(root, filename, scan.time, scan.modifiedAfterName, scan);
                     if (metadata) scan.items.push(metadata);
                 } catch { scan.unreadable++; }
             }
@@ -108,7 +132,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
         const items = [];
         for (const cached of scan.items.splice(0, limit)) {
             try {
-                const current = await resultMetadata(root, cached.name, scan.time, scan.modifiedAfterName);
+                const current = await resultMetadata(root, cached.name, scan.time, scan.modifiedAfterName, scan);
                 if (current) items.push(current);
                 else scan.unreadable++;
             } catch { scan.unreadable++; }
@@ -272,9 +296,25 @@ async function serve(checkpoints, results, powerShell) {
                 },required:['label','value','currency'],additionalProperties:false}}
             },additionalProperties:false}
         },required:['workload','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
+    // Validate exactly the small schema vocabulary advertised by review_funding.
+    function validateFunding(value, rule, where='arguments') {
+        const fail = () => { throw new ToolInputError('Invalid funding input at ' + where); };
+        if (rule.type === 'array') {
+            if (!Array.isArray(value) || value.length > (rule.maxItems ?? 1000)) fail();
+            value.forEach((v,i) => validateFunding(v,rule.items,where+'['+i+']'));
+        } else if (rule.type === 'object') {
+            if (!value || Array.isArray(value) || typeof value !== 'object') fail();
+            for (const k of rule.required ?? []) if (!Object.hasOwn(value,k)) fail();
+            for (const k of Object.keys(value)) {
+                if (Object.hasOwn(rule.properties ?? {},k)) validateFunding(value[k],rule.properties[k],where+'.'+k);
+                else if (rule.additionalProperties === false) fail();
+            }
+        } else if (typeof value !== rule.type || rule.type === 'number' && !Number.isFinite(value)) fail();
+    }
     async function callTool({ name, arguments: args = {} }) {
         switch (name) {
             case 'review_funding':
+                validateFunding(args,tools.find(t => t.name === name).inputSchema);
                 try { return await reviewAtHostTime(args); }
                 catch { throw new ToolInputError('Invalid funding scope, observation or capability descriptor.'); }
             case 'update_status':

@@ -613,3 +613,19 @@ and usage. [Plugin Eval](../SKILL.md#optional-integrations) ·
 [Harness-aware evaluation](https://developers.openai.com/cookbook/examples/partners/harness_aware_plugin_evals/harness_aware_plugin_evals)
 can test which workflows Codex uses. Check the current deprecation schedule
 when migrating workflows that still use legacy Evals, prompts or Assistants.
+
+## Read the evidence behind completion
+
+| Observation | What to check next |
+| --- | --- |
+| A stream reached its first terminal event | Check sequence coverage, model, storage, phase, initial prefixes, completed parts and tool results. The reader does not wait for later events. A partial observation cannot prove the whole history. |
+| A message contains text and a suspect citation | Keep the text for inspection. Check the title or filename, file identity, and range against the original text. Legatus checks UTF-16 boundaries and flags ambiguous splits within a surrogate pair. |
+| A tool returned a result | Check its identity, link and typed payload. A nonzero shell exit signals failure. Missing optional patch logs do not establish failure. A call awaiting output still needs attention. |
+| A clock, deadline or video item appears | Time reminders and deadlines are context. Clock calls, video metadata and video reads have separate call and return records. Review unsupported or incomplete payloads before using them. |
+| Several observations disagree about one attempt | Reconcile the original project, resource and terminal result before replay. A later text row cannot clear an earlier failure. |
+| A search or embedding completed | Inspect usable excerpts, zero norms, extreme components and differences in reported counts. Diagnostics for numeric vectors do not assess base64 vectors. A valid empty page is possible. |
+
+The PowerShell validator uses the same representative output fixtures as Node.
+Image structure still requires the Node decoder. A transcript comparison checks
+text and significant boundaries such as signs, percentages and decimal points.
+It cannot measure recognition quality against the original recording.

@@ -2,10 +2,13 @@
 $ErrorActionPreference = 'Stop'
 foreach ($suite in 'delegation','buffered-portability') {
     $platform = if ($suite -eq 'delegation') { 'delegation' } elseif ($IsWindows) { 'windows' } else { 'unix' }
-    $minimum = @{delegation=139; windows=42; unix=51}[$platform]
+    $minimum = @{delegation=139; windows=60; unix=69}[$platform]
     $scriptFile = Join-Path $PSScriptRoot "$suite.test.ps1"
     $output = @(& (Join-Path $PSHOME 'pwsh') -NoProfile -NonInteractive -File $scriptFile)
     if ($LASTEXITCODE) { throw "$suite failed with exit code $LASTEXITCODE" }
+    if ($suite -eq 'delegation' -and (@($output | Where-Object { $_ -clike 'legatus-wire *' }) -join ',') -cne 'legatus-wire POST') {
+        throw 'Missing or inconsistent submitted request trace'
+    }
     $receipt = @($output | Where-Object { $_ -cmatch "^legatus-tests $platform " })
     $required = if ($platform -eq 'delegation') {
         @('Only one POST happened', 'Recovery reused the saved terminal result', 'A failed job never counts as running',
@@ -14,6 +17,7 @@ foreach ($suite in 'delegation','buffered-portability') {
     } else {
         @('An empty output array is valid.', 'Batch Cancel did not classify the effect.', 'Tool classification approval-required',
             'Tool classification tool-failed', 'Tool classification tool-pending', 'Tool classification tool-unverified',
+            'Shared output corpus size', 'Shared mcp_call tool-unverified', 'Shared mcp_call structured',
             'Tool classification structured', 'Tool classification tool-call', 'The Batch recovery ID was lost.')
         if ($IsWindows) { 'Windows Doctor changed its output fields.' } else { 'Native count lost its count.'; 'The buffered helper lost the Batch ID.' }
     }

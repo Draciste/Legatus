@@ -131,7 +131,7 @@ test('session spend control is explicit, validated, verified and visible when pa
 test('Multi-agent uses explicit beta routing, preserves child output and verifies returned IDs', async () => {
     const calls = [];
     const outputs = [{ type: 'multi_agent_call', id: 'mac_example', status: 'completed' },
-        { id: 'msg_synthesis', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Synthesis' }] }];
+        { id: 'msg_synthesis', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Synthesis' }] }];
     let responseId = 'resp_run';
     const client = await buildClient(projectKey, runtime, async (url, init) => {
         calls.push({ url: new URL(url), body: init.body ? JSON.parse(init.body) : undefined,
@@ -202,7 +202,7 @@ function socketClient(variant) {
             if (variant === 'reject-after-successor') return this.fire({ type: 'response.steer.failed',
                 steer, error: steerRejection });
             if (variant === 'content-match' || variant === 'content-conflict') {
-                const message = text => ({ id: 'm_successor', type: 'message', role: 'assistant',
+                const message = text => ({ id: 'm_successor', type: 'message', role: 'assistant', status: 'completed',
                     content: [{ type: 'output_text', text }] });
                 this.fire({ type: 'response.output_item.done', response_id: 'resp_continuation', output_index: 0,
                     item: message(variant === 'content-conflict' ? 'different' : 'same') });
