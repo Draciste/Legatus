@@ -62,7 +62,7 @@ test('Responses separates remote completion from incomplete local sequence and e
 });
 
 test('a supported resume cursor and keepalive do not disrupt the stored sequence',async()=>{
-    const {final,exit}=await run(clientFor([{type:'keepalive',sequence_number:1000},delta(8),delta(8),terminal(9)]),
+    const {final,exit}=await run(clientFor([{type:'keepalive',sequence_number:1000},delta(8,"fixture"),delta(8,"fixture"),terminal(9)]),
         {...retrieve,request:{stream:true,starting_after:7}});
     assert.equal(exit,0);
     assert.equal(final.receipt.streamIntegrity.lastDeliveredContiguousSequence,9);

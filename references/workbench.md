@@ -2,6 +2,11 @@
 
 These helpers operate beside the normal API launcher. Discovery, job hints,
 Batch planning, audit validation, benchmarking and estimation run locally.
+Run `node scripts/openai-workbench.mjs catalog` for a compact action list
+generated from the same contracts used by discovery. Each row gives the
+entry point, credential, MCP tool if defined and remote effects. Check the
+connected server's `tools/list` for actual tool availability. Natural-language
+matches help select a route. They never authorize a change.
 Use local files from your own job when supplying a receipt or benchmark input.
 
 ```powershell
@@ -226,6 +231,8 @@ the capacity evidence applies to the requested scope and is current.
 Supply `scope` with `organization`, `project` and optional `limitGroup`.
 Match those values in `capacity`, use `project:null` on both sides for an
 explicit organization-wide limit, and match `capacity.mode` to `mode`.
+Check that `sourceMethod` agrees with `sourceAction`. A shared scope cannot
+repair a contradictory method. Confirm the originating operation first.
 Supply `capacity.model` matching `model` when no shared group is selected.
 Include a `source`, the actual observation time `checkedAt`, and a
 `validUntil` based on the corresponding reset or validity window. Use
@@ -340,7 +347,9 @@ fingerprint for the SDK action catalogue. The catalogue comparison is local. For
 An older server may omit the discovery fields. Save checkpoints and results you want
 the MCP tools to read in the corresponding directory.
 
-It offers `find_action` and `update_status` (cached maintenance diagnostics), `list_jobs` when a checkpoint directory is configured,
+The offline `review_funding` tool checks [sanitized panel observations](funding.md#review-a-developers-panel)
+and prospective read capabilities. Panel access belongs to the host.
+The server also offers `find_action` and `update_status` (cached maintenance diagnostics), `list_jobs` when a checkpoint directory is configured,
 and `list_results` and `read_result` when a result directory is configured. For older jobs pass
 the returned `nextCursor` to `list_jobs` while `hasMore` is true.
 Use `.jsonl` for new checkpoints. Within the selected directory, the inventory
@@ -372,7 +381,10 @@ include later filenames at the same instant. This tie-breaker does not turn a
 filename scan into a chronological feed. Keep the same filters and
 pass `nextAfter` as `after` to continue in filename order. For a large scan, pass
 the returned `nextCursor` as `cursor` without repeating the original filters.
-Continue even if that segment has no matches. Each segment is sorted separately.
+Continue even if that segment has no matches. When no cursor is present
+and `hasMore` is true, follow `nextAfter` even on a complete scan. A missing
+or repeated continuation leaves coverage incomplete. Refresh metadata with
+an exact lookup before relying on it. Each segment is sorted separately.
 Cursors belong to the current MCP process and expire after two minutes of
 inactivity. Restart the scan if its directory changes. `hasMore` can include
 unscanned entries. This operation reports metadata without reading file contents.
@@ -444,7 +456,14 @@ A successful HTTP request and the model's completion status have separate eviden
 In buffered Responses results, read the status, `receipt.responseCompletion`
 and `receipt.responseOutputKinds` before treating HTTP success as usable output.
 The kinds distinguish text, structured output, tool calls, refusal and empty
-results. The SDK's
+results. `tool-call` means the client still has work to consider. Approval,
+failed, pending and unverified tools require inspection even alongside text.
+Buffered PowerShell preserves the output kinds in new checkpoints. It keeps
+images unverified for the Node image validator. Older receipts may have no
+such evidence. Inspect stored output for the original ID before retrying.
+Batch recovery checks input, output and error file roles, returned storage
+choices and response identities. A recovered line is never a new submission.
+The SDK's
 `receipt.modelIdentity` compares requested and reported identifiers. A different
 identifier can be a resolved alias, so compare it with the requested pin when
 exact model identity matters.

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
+import { pinInventory } from './test-qualification.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,7 +20,7 @@ if (!args.includes('--list')) {
     const env = { ...process.env };
     const reporters = [];
     if (args.includes('--qualify')) {
-        const required = JSON.parse(readFileSync(new URL('./qualification-cases.json', import.meta.url), 'utf8'));
+        const {required,digest} = pinInventory();
         if (!required || typeof required !== 'object' || Array.isArray(required) ||
             files.some(file => !Object.hasOwn(required, file))) {
             throw Error('Qualification inventory must pin every discovered suite.');
@@ -31,10 +32,10 @@ if (!args.includes('--list')) {
             }
         }
         for (const key of Object.keys(env)) {
-            if (/^(NODE_OPTIONS|NODE_TEST_CONTEXT)$/i.test(key)) delete env[key];
+            if (/^(NODE_OPTIONS|NODE_TEST_CONTEXT|QUALIFICATION_NAMED_CASES|QUALIFICATION_TEST_FILES|QUALIFICATION_DIGEST)$/i.test(key)) delete env[key];
         }
         env.QUALIFICATION_TEST_FILES = JSON.stringify(files);
-        delete env.QUALIFICATION_NAMED_CASES; // reporter reads the pin file, even with Windows environment size limits
+        env.QUALIFICATION_DIGEST = digest;
         reporters.push('--test-reporter=spec', '--test-reporter-destination=stdout',
             '--test-reporter=' + new URL('test-qualification.mjs', import.meta.url).href,
             '--test-reporter-destination=stderr');

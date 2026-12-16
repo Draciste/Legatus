@@ -393,7 +393,7 @@ test('discovery selects explicit content, scoped traces and Unicode Multi-agent 
     assert.equal(discover('delete the session').matches[0]?.action, 'sessions.delete');
     assert.deepEqual(discover('list remote jobs').matches, []);
     assert.deepEqual(discover('list API jobs').matches, []);
-    assert.deepEqual(discover('list Jobs').matches, []);
+    assert.deepEqual(discover('list Jobs').matches.map(m => [m.action, m.usesNetwork]), [['jobs', false]]);
     assert.deepEqual(discover('get vector store file content').matches, []);
     for (const query of ['stáhni obsah a metadata artefaktu', 'get artifact content and metadata']) {
         const expected = ['sessions.artifacts.retrieve', 'sessions.artifacts.content'];

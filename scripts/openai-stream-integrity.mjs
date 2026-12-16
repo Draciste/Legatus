@@ -1,3 +1,4 @@
+import { rasterFormat, verifyImageStructure } from './openai-image-structure.mjs';
 import {createHash} from 'node:crypto';
 import { parseApiJson } from './openai-json.mjs';
 
@@ -108,6 +109,8 @@ export function trackResponseContent({ resumed = false } = {}) {
     const parts = new Map();
     const itemIdentities = new Map();
     const finishedItems = new Map();
+    const starts = new Map(), citations = new Map(), closed = new Set(), states = new Map();
+    const partKey = e => JSON.stringify([e.output_index,e.content_index]);
     let incomplete = resumed, issue;
     const fingerprint = text => createHash('sha256').update(text, 'utf16le').digest('hex');
     const digest = value => fingerprint(JSON.stringify(value, sortObjectMembers));
@@ -134,7 +137,7 @@ export function trackResponseContent({ resumed = false } = {}) {
         let record = parts.get(key);
         if (!record) {
             if (parts.size >= 4096) { incomplete = true; return; }
-            record = { id, kind, output, part, field, content, hash: createHash('sha256'), hasDelta: false };
+            record = { id, kind, output, part, field, content, fromStart: starts.has(key), hash: createHash('sha256'), hasDelta: false };
             parts.set(key, record);
         }
         if (record.id !== id || record.kind !== kind) { issue ??= 'stream-item-identity'; return; }
@@ -146,6 +149,7 @@ export function trackResponseContent({ resumed = false } = {}) {
             issue ??= 'stream-delta-after-done';
         } else {
             record.hasDelta = true;
+            record.length = (record.length ?? 0) + value.length;
             record.hash.update(value, 'utf16le');
         }
     }
@@ -166,7 +170,29 @@ export function trackResponseContent({ resumed = false } = {}) {
     }
     return {
         observe(event) {
+            if (['response.output_text.annotation.added','response.content_part.added'].includes(event.type)) {
+                const { output_index: out, content_index: part, item_id: id } = event;
+                if (!index(out) || !index(part) || !identified(id)) { issue ??= 'stream-content-event-shape'; return; }
+                bindItem(out, { id, type: 'message' });
+                const key = partKey(event);
+                if (closed.has(key) || finishedItems.has(out)) issue ??= 'stream-event-after-done';
+                if (event.type === 'response.content_part.added') {
+                    if (!typed(event.part)) { issue ??= 'stream-content-event-shape'; return; }
+                    if (starts.has(key) && starts.get(key).type !== event.part.type) issue ??= 'stream-item-identity';
+                    if (starts.size < 4096) starts.set(key,{out,part,type:event.part.type});
+                    else incomplete = true;
+                } else {
+                    const pos = event.annotation_index;
+                    if (!index(pos) || !typed(event.annotation)) { issue ??= 'stream-content-event-shape'; return; }
+                    const address = key + ':' + pos, proof = digest(event.annotation);
+                    if (citations.has(address) && citations.get(address).proof !== proof) issue ??= 'stream-annotation-conflict';
+                    if (citations.size < 4096) citations.set(address,{out,part,pos,proof});
+                    else incomplete = true;
+                }
+                return;
+            }
             if (event.type === 'response.content_part.done') {
+                if (closed.size < 4096) closed.add(partKey(event)); else incomplete = true;
                 if (!identified(event.item_id) || !index(event.output_index) || !index(event.content_index)) {
                     issue ??= 'stream-content-event-shape';
                 } else observeCompletedPart(event.part, event.item_id, event.output_index, event.content_index);
@@ -177,6 +203,11 @@ export function trackResponseContent({ resumed = false } = {}) {
                 if (!typed(item) || !index(output)) { issue ??= 'stream-content-event-shape'; return; }
                 if (!identified(item.id)) { issue ??= 'stream-content-event-shape'; return; }
                 bindItem(output, item);
+                if (item.status !== undefined && (event.type.endsWith('.done') ||
+                    ['completed','failed','incomplete','cancelled'].includes(item.status))) {
+                    if (states.has(output) && states.get(output) !== item.status) issue ??= 'stream-done-conflict';
+                    if (states.size < 4096) states.set(output,item.status); else incomplete = true;
+                }
                 if (event.type === 'response.output_item.added') return;
                 if (item.type !== 'message' && !Object.hasOwn(itemStreamKinds, item.type)) { incomplete = true; return; }
                 if (!finishedItems.has(output) && finishedItems.size >= 4096) { incomplete = true; return; }
@@ -207,6 +238,19 @@ export function trackResponseContent({ resumed = false } = {}) {
         },
         verify(response, contiguous = true) {
             if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
+            for (const [out,state] of states) {
+                const target = response.output[out];
+                if (target?.status !== undefined && target.status !== state) issue ??= 'stream-output-status-mismatch';
+            }
+            for (const {out,part,type} of starts.values()) {
+                if (response.output[out]?.content?.[part]?.type !== type) issue ??= 'stream-output-part-missing';
+            }
+            for (const {out,part,pos,proof} of citations.values()) {
+                const target = response.output[out]?.content?.[part];
+                if (target?.type !== 'output_text' || !Array.isArray(target.annotations) ||
+                    target.annotations[pos] === undefined || digest(target.annotations[pos]) !== proof)
+                    issue ??= 'stream-output-annotations-mismatch';
+            }
             for (const [output, item] of finishedItems) {
                 const actual = response.output[output];
                 if (actual?.id !== item.id || actual.type !== item.type || item.type === 'message' &&
@@ -230,8 +274,12 @@ export function trackResponseContent({ resumed = false } = {}) {
                     continue;
                 }
                 const expected = fingerprint(value[record.field]);
-                if (record.done && record.done !== expected || !resumed && contiguous && record.hasDelta &&
+                if (record.done && record.done !== expected || (!resumed || record.fromStart) && contiguous && record.hasDelta &&
                     record.hash.copy().digest('hex') !== expected) issue ??= 'stream-output-content-mismatch';
+                if (resumed && contiguous && !record.fromStart && record.hasDelta &&
+                    (value[record.field].length < record.length || record.hash.copy().digest('hex') !==
+                     fingerprint(value[record.field].slice(-record.length || value[record.field].length))))
+                    issue ??= 'stream-output-content-mismatch';
                 if (record.annotations?.some((proof, index) => value.annotations?.[index] === undefined ||
                     digest(value.annotations[index]) !== proof)) issue ??= 'stream-output-annotations-mismatch';
             }
@@ -287,7 +335,9 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
         }
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (!allowReplayMessages && response.status === 'completed' && !['output_text', 'refusal'].includes(part.type)) ||
-            (part.type === 'output_text' && typeof part.text !== 'string') ||
+            (part.type === 'output_text' && (typeof part.text !== 'string' || !wellFormed(part.text) ||
+                (!allowReplayMessages && response.status === 'completed' && part.annotations !== undefined &&
+                (!Array.isArray(part.annotations) || part.annotations.some(a => !citation(a,part.text.length)))))) ||
             (part.type === 'refusal' && typeof part.refusal !== 'string')))) return 'output-message-content';
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {
             const custom = item.type === 'custom_tool_call';
@@ -310,29 +360,79 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
     }
 }
 
+
+const wellFormed = text => typeof text === 'string' && text.isWellFormed();
+export const visibleText = text => wellFormed(text) && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}]/u.test(text);
+const dictionary = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const urlTarget = url => typeof url === 'string' && URL.canParse(url) && /^https?:\/\//i.test(url);
+function citation(a,length) {
+    if (!typed(a)) return false;
+    const span = index(a.start_index) && index(a.end_index) && a.start_index < a.end_index && a.end_index <= length;
+    switch(a.type) {
+        case 'url_citation': return span && urlTarget(a.url);
+        case 'container_file_citation': return span && identified(a.container_id) && identified(a.file_id);
+        case 'file_citation': case 'file_path': return identified(a.file_id) && index(a.index) && a.index <= length;
+        default: return false;
+    }
+}
+
+function validTool(item) {
+    if (!identified(item.id)) return false;
+    if (item.type === 'mcp_list_tools') return (item.status === undefined || item.status === 'completed') &&
+        identified(item.server_label) && Array.isArray(item.tools) &&
+        item.tools.every(t => identified(t?.name) && dictionary(t.input_schema));
+    if (item.status !== 'completed') return false;
+    switch (item.type) {
+        case 'image_generation_call': {
+            if (!identified(item.result) || item.result.length > 64*1024*1024) return false;
+            const bytes = Buffer.from(item.result,'base64');
+            if (bytes.toString('base64') !== item.result) return false;
+            try { return Boolean(verifyImageStructure(bytes,rasterFormat(bytes))); } catch { return false; }
+        }
+        case 'web_search_call': {
+            const a = item.action;
+            if (a?.type === 'open_page') return a.url == null || urlTarget(a.url);
+            if (a?.type === 'find_in_page') return identified(a.pattern) && urlTarget(a.url);
+            return a?.type === 'search' && (a.query === undefined || identified(a.query)) &&
+                (a.queries === undefined || Array.isArray(a.queries) && a.queries.every(identified)) &&
+                (a.sources === undefined || Array.isArray(a.sources) && a.sources.every(x => x?.type === 'url' && urlTarget(x.url)));
+        }
+        case 'file_search_call': return Array.isArray(item.queries) && item.queries.every(identified) &&
+            (item.results == null || Array.isArray(item.results) && item.results.every(dictionary));
+        case 'mcp_call':
+            if (!visibleText(item.output)) return false;
+            if (item.arguments === undefined) return true;
+            try { return typeof item.arguments === 'string' && dictionary(parseApiJson(item.arguments)); } catch { return false; }
+        case 'code_interpreter_call': return identified(item.container_id) && (item.code === null || typeof item.code === 'string') &&
+            Array.isArray(item.outputs) && item.outputs.every(v => v?.type === 'logs' && typeof v.logs === 'string' ||
+                v?.type === 'image' && urlTarget(v.url));
+        default: return false;
+    }
+}
 export function responseOutputKinds(response) {
     const kinds = new Set();
     for (const item of response.output ?? []) {
         if (item.type !== 'message') {
-            if (item.type === 'reasoning') continue;
+            if (item.type === 'reasoning' && item.error == null &&
+                (item.status === undefined || item.status === 'completed')) continue;
             const status = item.status;
             if (item.type === 'mcp_approval_request') kinds.add('approval-required');
             else if (item.error != null || ['failed','cancelled','incomplete'].includes(status)) kinds.add('tool-failed');
             else if (['queued','in_progress','searching','interpreting','generating','calling'].includes(status)) kinds.add('tool-pending');
-            else if (Object.hasOwn(itemStreamKinds, item.type)) kinds.add('tool-call');
-            else if (item.type.endsWith('_call') || item.type === 'mcp_list_tools') {
-                const complete = status === 'completed' && identified(item.id) &&
-                    (item.type !== 'image_generation_call' || identified(item.result)) &&
-                    (item.type !== 'web_search_call' || typed(item.action)) &&
-                    (item.type !== 'mcp_call' || typeof item.output === 'string') &&
-                    (item.type !== 'code_interpreter_call' || Array.isArray(item.outputs));
-                kinds.add(complete ? 'structured' : 'tool-unverified');
-            } else kinds.add('structured');
+            else if (Object.hasOwn(itemStreamKinds, item.type) ||
+                ['computer_call','local_shell_call','shell_call','apply_patch_call'].includes(item.type) ||
+                item.type === 'tool_search_call' && item.execution === 'client') kinds.add('tool-call');
+            else if (item.type.endsWith('_call') || item.type === 'mcp_list_tools')
+                kinds.add(validTool(item) ? 'structured' : 'tool-unverified');
+            else if (item.type.endsWith('_output') && (!identified(item.call_id) || item.output == null && !Array.isArray(item.tools)) ||
+                item.type === 'mcp_approval_response' && (!identified(item.approval_request_id) || typeof item.approve !== 'boolean') ||
+                item.type === 'reasoning') kinds.add('tool-unverified');
+            else kinds.add('structured');
             continue;
         }
         for (const part of item.content) {
             if (part.type === 'refusal') kinds.add('refusal');
-            else if (part.type === 'output_text' && part.text.trim()) kinds.add('text');
+            else if (part.type === 'output_text' && visibleText(part.text)) kinds.add('text');
             else if (part.type !== 'output_text') kinds.add('structured');
         }
     }

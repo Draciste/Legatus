@@ -1,6 +1,8 @@
+import { billingFailure } from './openai-daybreak.mjs';
 import { exactZonedTime, parseZonedTime } from './openai-json.mjs';
 
 const sources = new Map([
+    ['platform-balance', { scope: 'organization', unit: 'USD', workloads: ['platform'] }],
     ['platform-grant', { scope: 'organization', unit: 'USD', workloads: ['platform'] }],
     ['daily-sharing', { scope: 'project', unit: 'tokens', workloads: ['platform'] }],
     ['defense-factory', { scope: 'workspace', unit: 'USD', workloads: ['defense-factory'] }],
@@ -12,7 +14,78 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const optionalAmount = value => value == null || typeof value === 'number' && Number.isFinite(value) &&
     value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 
-export function fundingReview({ workload, scope, observations, estimatedAmount, unit, modelGroup, sharingEligible }, now = Date.now()) {
+
+// Accept only a labelled field supplied by the signed-in host. Never scrape
+// an arbitrary page, attach to browser state or return the raw panel.
+function panelObservation(panel,scope,now) {
+    if (!object(panel) || panel.loaded !== true) return { reason:'panel-unavailable' };
+    if (!identifier(scope.organization) || panel.organization !== scope.organization ||
+        panel.organizationAfter !== scope.organization) return { reason:'organization-unconfirmed' };
+    if (panel.fields !== undefined) {
+        if (!Array.isArray(panel.fields) || panel.fields.length > 64 || panel.label != null || panel.value != null)
+            return { reason:'ambiguous-panel' };
+        const matches = panel.fields.filter(f => object(f) && typeof f.label === 'string' &&
+            /^(remaining credit|zbývající kredit)$/iu.test(f.label.trim().normalize('NFC')));
+        if (matches.length !== 1) return { reason:matches.length ? 'ambiguous-panel' : 'missing-field' };
+        const {label,value,currency} = matches[0];
+        panel = {...panel,label,value,currency};
+    }
+    if (typeof panel.label !== 'string' || typeof panel.value !== 'string' || panel.value.length > 64 ||
+        panel.label.length > 64) return { reason:'missing-field' };
+    const label = panel.label.trim().toLowerCase().normalize('NFC');
+    const cs = label === 'zbývající kredit';
+    if (!cs && label !== 'remaining credit') return { reason:'unexpected-field' };
+    const text = panel.value.trim().replace(/[\u00A0\u202F]/g,' ').replace('−','-');
+    const match = cs ? /^(-?)(\d{1,3}(?: \d{3})+|\d+)(?:,(\d{1,2}))? (?:US\$|USD)$/.exec(text)
+        : /^(-?)(?:US\$|\$|USD )(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/.exec(text);
+    if (!match || panel.currency !== 'USD') return { reason:'ambiguous-currency-or-amount' };
+    const cents = Number(match[1]+match[2].replace(/[, ]/g,'')+(match[3]??'').padEnd(2,'0'));
+    if (!Number.isSafeInteger(cents) || Math.abs(cents)>1e14) return {reason:'amount-out-of-range'};
+    const timestamp = exactZonedTime(panel.checkedAt);
+    const clock = BigInt(now)*1000000n;
+    if (timestamp === null || timestamp > clock || clock-timestamp >= 300000000000n)
+        return {reason:'missing-or-stale-time'};
+    if (panel.dataAsOf !== undefined) {
+        const asOf = exactZonedTime(panel.dataAsOf);
+        if (asOf === null || asOf > timestamp || clock-asOf >= 300000000000n) return {reason:'stale-data'};
+    }
+    const end = parseZonedTime(panel.dataAsOf ?? panel.checkedAt)+300000;
+    return { row:{kind:'platform-balance', source:'developers-panel', scopeId:panel.organization,
+        checkedAt:panel.checkedAt, validUntil:new Date(end).toISOString(), unit:'USD', remaining:cents/100,
+        evidence:'observed', available:cents>0} };
+}
+
+// Discovery has no authority to execute a new tool. Match declared semantics
+// and scope as well as the capability name, then require a separate live check.
+export function balanceCapabilities(inventory = []) {
+    if (!Array.isArray(inventory) || inventory.length>1000) throw Error('Supply up to 1000 capability descriptors.');
+    const candidates = [];
+    // Accept a reduced host tools/list schema or a normalized read contract.
+    // Unknown shapes are discovery misses, never evidence of a balance.
+    for (let entry of inventory) {
+        if (object(entry) && ['mcp','plugin'].includes(entry.surface) && entry.outputSchema !== undefined) {
+            const props = entry.outputSchema?.properties;
+            if (entry.annotations?.readOnlyHint !== true || entry.annotations.destructiveHint === true ||
+                entry.outputSchema?.type !== 'object' || !object(props) ||
+                !/^(?:get|read|retrieve)_organization_api_credit_balance$/.test(entry.name) ||
+                props.asOf?.format !== 'date-time' || props.asOf.type !== 'string' ||
+                props.remaining?.type !== 'number' || props.currency?.type !== 'string' ||
+                props.organization?.type !== 'string') continue;
+            entry = {...entry, fields:Object.keys(props),scope:'organization',meaning:'remaining-api-credit',readOnly:true};
+        }
+        if (!object(entry) || !identifier(entry.name) || !identifier(entry.version) ||
+            !['cli','api','sdk','plugin','mcp'].includes(entry.surface) ||
+            entry.readOnly !== true || (entry.method !== undefined && entry.method !== 'GET')) continue;
+        const fields = entry.fields;
+        if (entry.meaning !== 'remaining-api-credit' || entry.scope !== 'organization' ||
+            !Array.isArray(fields) || !['remaining','organization','currency','asOf'].every(f => fields.includes(f))) continue;
+        candidates.push({name:entry.name,version:entry.version,surface:entry.surface,state:'requires-read-and-comparison'});
+    }
+    return {candidates, fallback:'signed-in-developers-panel-or-billing', automaticInvocation:false};
+}
+
+export function fundingReview({ workload, scope, observations = [], estimatedAmount, unit, modelGroup, sharingEligible,
+    panel, capabilities }, now = Date.now()) {
     if (![...sources.values()].some(source => source.workloads.includes(workload)) || !object(scope) ||
         !Array.isArray(observations) || observations.length > 100 || !optionalAmount(estimatedAmount) ||
         (estimatedAmount != null && !['USD', 'tokens', 'credits'].includes(unit))) {
@@ -22,7 +95,8 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
         throw Error('Token estimates must be whole numbers. Supply a nonnegative integer.');
     }
     const nowNs = BigInt(now) * 1000000n;
-    const records = observations.map(row => {
+    const dashboard = panel !== undefined && workload === 'platform' ? panelObservation(panel,scope,now) : null;
+    const records = (dashboard?.row ? [...observations,dashboard.row] : observations).map(row => {
         if (!object(row) || !sources.has(row.kind)) throw Error('Unknown funding observation kind.');
         const source = sources.get(row.kind);
         const checkedAt = exactZonedTime(row.checkedAt);
@@ -30,7 +104,8 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
         const expiresAt = row.expiresAt == null ? null : exactZonedTime(row.expiresAt);
         const signedBalance = row.unit === 'USD' && typeof row.remaining === 'number' && row.remaining < 0 &&
             row.remaining >= -Number.MAX_SAFE_INTEGER;
-        if (!identifier(row.scopeId) || !identifier(row.source) || (!optionalAmount(row.remaining) && !signedBalance) ||
+        if ((row.evidence !== undefined && !['observed','estimated','unknown'].includes(row.evidence)) ||
+            (row.grantId !== undefined && !identifier(row.grantId)) || !identifier(row.scopeId) || !identifier(row.source) || (!optionalAmount(row.remaining) && !signedBalance) ||
             row.unit !== source.unit || checkedAt === null || validUntil === null || validUntil < checkedAt ||
             (row.expiresAt != null && expiresAt === null) ||
             (row.available != null && typeof row.available !== 'boolean') ||
@@ -45,21 +120,69 @@ export function fundingReview({ workload, scope, observations, estimatedAmount, 
             Math.floor(parseZonedTime(row.checkedAt) / 86400000) !== Math.floor(now / 86400000);
         const fresh = checkedAt <= nowNs && nowNs <= validUntil && !dailyWindowChanged;
         const expired = expiresAt !== null && expiresAt <= nowNs;
-        const negative = ['credits_exhausted', 'insufficient_quota', 'billing_hard_limit_reached',
+        const failure = billingFailure(row.outcome?.toLowerCase());
+        if (failure?.reason === 'credit-balance' && failure.scope !== source.scope)
+            throw Error('Credit failure belongs to a different account scope.');
+        const negative = Boolean(failure) || ['credits_exhausted', 'insufficient_quota', 'billing_hard_limit_reached',
             'billing_not_active', 'permission_denied', 'insufficient_permissions', 'access_denied']
             .includes(row.outcome?.trim().toLowerCase());
         const unavailable = row.available === false || negative || signedBalance;
         const contradictory = (unavailable && row.remaining > 0) ||
             (row.available === true && (negative || signedBalance));
         const eligible = row.kind !== 'daily-sharing' || (sharingEligible === true && row.modelGroup === modelGroup);
-        const estimateFits = !applicable || !fresh || expired || unavailable || !eligible || unit !== row.unit ||
+        const balanceState = !applicable || !fresh || expired || row.remaining == null || row.evidence === 'unknown' ? 'unknown' :
+            row.evidence === 'estimated' || /^(?:estimated?|projection|forecast)$/i.test(row.source) ? 'estimated' :
+            row.evidence === 'observed' ? 'observed' : 'reported';
+        // Legacy records retain an arithmetic comparison, never a verified observation.
+        const estimateFits = ['estimated','unknown'].includes(balanceState) || !applicable || !fresh || expired || unavailable || !eligible || unit !== row.unit ||
             estimatedAmount == null || row.remaining == null ? null : estimatedAmount <= row.remaining;
-        return { kind: row.kind, scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
+        return { kind: row.kind, balanceState, ...(row.grantId ? {grantId:row.grantId} : {}),
+            ...(row.kind === 'daily-sharing' ? {modelGroup:row.modelGroup} : {}),
+            ...(failure ? {billingFailure:failure} : {}), scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
             validUntil: row.validUntil, expiresAt: row.expiresAt ?? null, unit: row.unit, remaining: row.remaining ?? null,
-            availability: contradictory ? 'conflicting' : unavailable ? 'blocked' : row.available === true ? 'available' : 'unknown',
+            availability: !applicable || !eligible || expired || !fresh ? 'unknown' : contradictory ? 'conflicting' : unavailable ? 'blocked' : balanceState === 'estimated' || row.evidence === 'unknown' ? 'unknown' : row.available === true ? 'available' : 'unknown',
             outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits,
             ...(dailyWindowChanged ? { freshnessReason: 'daily-utc-window-changed' } : {}) };
     });
-    return { workload, observations: records, advisoryOnly: true,
-        note: 'Observations are independent. Compare the intended route with current provider evidence before dispatch.' };
+    const warnings = new Set();
+    const active = records.filter(r => r.fresh && r.applicable && r.eligible && !r.expired);
+    const blocks = new Set(active.filter(r => ['blocked','conflicting'].includes(r.availability)));
+    for (const r of active) {
+        const peers = active.filter(p => p.kind === r.kind && p.modelGroup === r.modelGroup &&
+            p.grantId === r.grantId && p.scopeId === r.scopeId);
+        const fundsBlocked = peers.some(p => blocks.has(p) &&
+            (r.kind === 'platform-balance' || r.grantId || r.modelGroup || p === r) &&
+            exactZonedTime(p.checkedAt) >= exactZonedTime(r.checkedAt));
+        const conflict = r.balanceState === 'observed' && peers.some(p => p.balanceState === 'observed' &&
+            p.remaining !== r.remaining && exactZonedTime(p.checkedAt) === exactZonedTime(r.checkedAt));
+        if (conflict || fundsBlocked && r.remaining > 0) {
+            r.availability = 'conflicting';
+            r.estimateFits = null;
+            warnings.add('recheck-conflicting-credit-evidence');
+        }
+        if (r.kind === 'daily-sharing' && r.estimateFits === true && active.some(p =>
+            p.kind.startsWith('platform-') && blocks.has(p))) warnings.add('daily-fit-with-billing-block');
+    }
+    const totals = active.filter(r => r.kind === 'platform-balance').sort((a,b) =>
+        Number(exactZonedTime(b.checkedAt)-exactZonedTime(a.checkedAt)));
+    const latest = totals.find(r => r.balanceState === 'observed') ?? totals.find(r => r.balanceState === 'estimated');
+    const current = latest && latest.availability !== 'conflicting' &&
+        ['observed','estimated'].includes(latest.balanceState) ? latest : undefined;
+    return { workload, observations: records, advisoryOnly: true, warnings:[...warnings],
+        ...(workload === 'platform' ? { organizationBalance: {
+            state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',
+            checkedAt:current?.checkedAt ?? null, source:current?.source ?? null,
+            freePortion:null,
+            ...(current?.source === 'developers-panel' && dashboard?.row && panel.dataAsOf ? {dataAsOf:panel.dataAsOf} : {}), ...(dashboard?.reason ? {panelIssue:dashboard.reason} : {}) },
+            capabilities:balanceCapabilities(capabilities) } : {}),
+        note: 'Arithmetic estimates do not authorize dispatch. Confirm current account access and eligible grants separately.' };
+}
+
+// A high-resolution host clock can lead Date.now() by a Windows timer tick.
+// Wait once for that tick, without treating any future evidence as current.
+export async function reviewAtHostTime(input) {
+    const checked = parseZonedTime(input?.panel?.checkedAt);
+    const delta = checked - Date.now();
+    if (delta >= 0 && delta <= 25) await new Promise(resolve => setTimeout(resolve, delta+20));
+    return fundingReview(input);
 }

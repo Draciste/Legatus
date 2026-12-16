@@ -302,7 +302,7 @@ function Show-Current([string]$State, $Submitted = $false) {
     }
     $outputVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Output' }
     $reviewTools = $verifiedPath -and @($fileResult.receipt['responseOutputKinds'] |
-        Where-Object { $_ -cin 'tool-unverified','tool-pending','tool-failed','approval-required' }).Count -gt 0
+        Where-Object { $_ -cin 'tool-unverified','tool-pending','tool-failed','approval-required','tool-call' }).Count -gt 0
     $usageVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Usage' }
     $execution = if ($current.responseId) {
         $requested = $current['requestedExecution']
@@ -350,7 +350,7 @@ function Show-Current([string]$State, $Submitted = $false) {
         responseOutputKinds = if ($verifiedPath -and $outputVerification -and $outputVerification.state -ceq 'verified') {
             ,@($fileResult.receipt['responseOutputKinds'])
         }
-        nextStep = if ($State -eq 'terminal' -and $current.responseStatus -ceq 'completed' -and $resultState -eq 'verified' -and
+        nextStep = if ($State -in 'terminal','existing_work' -and $current.state -eq 'terminal' -and $current.responseStatus -ceq 'completed' -and $resultState -eq 'verified' -and
             !$reviewTools -and !$current.providerError -and $outputVerification -and $outputVerification.state -ceq 'verified' -and
             (!$usageVerification -or $usageVerification.state -cne 'unverified') -and $execution -and
             $execution.parameterComparison.model -ceq 'exact-match' -and

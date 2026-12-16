@@ -40,8 +40,10 @@ function normalizedNumber(text) {
     const digits = (whole + fraction).replace(/^0+/, '');
     if (!digits) return '0';
     const significant = digits.replace(/0+$/, '');
-    const exponent = Number(power) - fraction.length + digits.length - significant.length;
-    return Number.isSafeInteger(exponent) ? sign + significant + 'e' + exponent : null;
+    // Never construct 10**exponent or round exponent arithmetic through a double.
+    if (power.length > 1024) return null;
+    const exponent = BigInt(power) + BigInt(digits.length - significant.length - fraction.length);
+    return sign + significant + 'e' + exponent;
 }
 
 export function parseApiJson(input, { preserveNumbers = false } = {}) {

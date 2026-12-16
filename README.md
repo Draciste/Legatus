@@ -8,6 +8,14 @@ available, Legatus can also use projects and models eligible for OpenAI's
 separate daily complimentary-token program for eligible API data-sharing
 participants. [Check credit and model eligibility](references/platform-billing.md)
 
+**Checking your balance.** As of 16 December 2026, OpenAI requires its
+[signed-in billing website](https://platform.openai.com/settings/organization/billing/overview)
+for a reliable check of your current API credit balance. The only partial
+alternative we have verified for an AI is the signed-in **OpenAI Developers**
+plugin in Codex, when its OpenAI Platform panel displays **Remaining credit**.
+We hope OpenAI will add a supported way to read this directly. The total alone
+does not tell you how much is promotional or when individual grants expire.
+
 **Secondary** — Use the broader range of OpenAI tools and workflows that
 Legatus brings together.
 
@@ -75,8 +83,11 @@ See the [deferred work guide](references/deferred-work.md).
 **Plan cost and capacity.** Count input tokens from a prepared Responses
 request and inspect which fields the count included. Use that result to
 estimate cost and rate-limit headroom before submission. Inspect prompt-cache
-diagnostics on demand. A connected OpenAI Platform app can also show account
-details such as remaining credits and recorded usage. Estimates are advisory.
+diagnostics on demand. When the host can read the connected panel, the agent can
+check the organization before and after reading the labelled amount.
+Legatus separates observed balances, estimates and unknowns. Its offline
+`review_funding` MCP tool can also flag newly advertised read capabilities
+for verification. No balance check spends credits or authorizes a job.
 [Funding routes and promotions](references/funding.md) ·
 [Input token counts](references/extended-workflows.md#request-level-input-token-counts) ·
 [Forecasts and usage](references/workbench.md#advisory-forecast-and-observed-usage) ·
@@ -183,7 +194,7 @@ also requires both of the following companion tools.
    `%LOCALAPPDATA%\Programs\OpenAI-CLI\bin\openai.exe`. Check `openai --version`
    or run the Windows executable by its full path.
 2. In Codex, install the [OpenAI Developers plugin](https://developers.openai.com/learn/developers-codex-plugin)
-   to get its **OpenAI Platform** app. The app provides account information
+   to get its **OpenAI Platform** app. The app can show account information
    that helps plan and diagnose API work, including remaining API credits,
    organization context and usage. If the app is unconnected, the agent
    should offer a one-time, strong recommendation to sign in and explain why.

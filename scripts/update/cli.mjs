@@ -32,10 +32,20 @@ export const passiveDisabled = () =>
   process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ||
   !!process.env.CI ||
   !!process.env.NODE_TEST_CONTEXT;
+function validTimes(row) {
+  for (const field of ['at','checked','retryAt']) {
+    if (Object.hasOwn(row,field) && (!Number.isSafeInteger(row[field]) || row[field] < 0 ||
+        row[field] > 8640000000000000)) return false;
+  }
+  if (row.at != null && row.checked != null && row.checked < row.at) return false;
+  if (row.retryAt != null && (!Number.isSafeInteger(row.checked) || row.retryAt < row.checked ||
+      row.retryAt > row.checked + 7 * day)) return false;
+  return true;
+}
 function due(row, ttl, now) {
   return (
     !row ||
-    (!(row.retryAt > now) && (!row.at || now - row.at >= ttl || row.at > now + 300000 || Boolean(row.error)))
+    !validTimes(row) || row.checked > now + 300000 || (!(row.retryAt > now) && (!row.at || now - row.at >= ttl || row.at > now + 300000 || Boolean(row.error)))
   );
 }
 export function needsRefresh(cache, now = Date.now()) {
@@ -68,7 +78,7 @@ export async function cacheOf(ctx) {
       for (const key of sectionNames) {
         if (!Object.hasOwn(cache, key)) continue;
         const row = cache[key];
-        const damaged = !isRecord(row) || (!Object.hasOwn(row, 'value') && typeof row.error !== 'string') ||
+        const damaged = !isRecord(row) || !validTimes(row) || (!Object.hasOwn(row, 'value') && typeof row.error !== 'string') ||
           (Object.hasOwn(row, 'value') && (key === 'release' ? !validRelease(row.value)
             : !Array.isArray(row.value) || !row.value.every(validDependency))) ||
           (key === 'dependencies' && Object.hasOwn(row, 'sources') && !isRecord(row.sources));
@@ -118,7 +128,7 @@ export async function refresh(
   async function check(key, ttl, read) {
     const old = cache[key] ?? {};
     if (!force && !due(old, ttl, now)) return;
-    if (old.retryAt > now && old.rateLimited) return;
+    if (old.retryAt > now && old.rateLimited && !(old.checked > now + 300000)) return;
     try {
       const fields = await read(old);
       cache[key] = { ...fields, at: now, checked: now };

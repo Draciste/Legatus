@@ -30,6 +30,79 @@ incidental API probe only when that endpoint tests the required behavior.
 [Deferred work](deferred-work.md) · [Pricing](https://developers.openai.com/api/docs/pricing) ·
 [Moderation](https://developers.openai.com/api/docs/guides/moderation)
 
+## Review a Developers panel
+
+As of 16 December 2026 the reliable route to the current API balance is
+OpenAI's signed-in [Billing overview](https://platform.openai.com/settings/organization/billing/overview).
+For an AI, the only partial alternative we have verified is the signed-in
+OpenAI Developers plugin in Codex. We hope OpenAI will offer a supported
+direct read. Check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
+separately for promotional amounts and expiry. Purchased credits can cover
+usage after promotional credit runs out. See [OpenAI's credit terms](https://developers.openai.com/api/docs/guides/chatgpt-api-credits).
+
+Follow [panel access](platform-billing.md#balance-and-usage). The host reads
+the visible billing fields. The CLI and MCP perform local validation only.
+Send the following shape to `review_funding` or save it as `funding.json`
+for `node scripts/openai-workbench.mjs funding funding.json`. These are
+synthetic values. The example becomes stale five minutes after the timestamp.
+
+```json
+{
+  "workload": "platform",
+  "scope": {"organization": "org-demo"},
+  "panel": {
+    "loaded": true,
+    "organization": "org-demo",
+    "organizationAfter": "org-demo",
+    "checkedAt": "2026-12-16T10:00:00Z",
+    "fields": [{"label": "Remaining credit", "value": "$12.50", "currency": "USD"}]
+  }
+}
+```
+
+Use stable organization IDs and the real observation time with a zone.
+Include optional `dataAsOf` only when the panel shows its data time. Keep
+each label with its own value and currency. `Zbývající kredit` and
+`12,50 US$` are also accepted. Ambiguous amounts, multiple matches,
+organization changes, missing units and stale fields give a `panelIssue`.
+Do not infer a key's billing organization from its display name.
+
+`organizationBalance.state` is `observed` for a fresh direct observation,
+`estimated` for an estimate and `unknown` when the amount cannot be established.
+Unknown amounts are `null`. A confirmed zero or negative amount keeps its sign.
+`freePortion` remains unknown even for a visible total. For separately
+supplied observations use `evidence` (`observed`, `estimated` or `unknown`),
+`platform-balance` for an organization total and `platform-grant` with an
+optional `grantId` for a specific grant. Legacy positive reports without an
+evidence type can still be compared numerically as `reported`. They cannot
+verify the total. Keep an estimate's basis, movements and uncertainty with
+the task. Never treat a token allowance or a workspace balance as API dollars.
+
+### Check for new support
+
+On setup, after a connector, CLI, SDK or schema change, or when support is
+uncertain, inspect available read tools, local help and current official
+schemas. Reuse a recent inventory for the same versions. Refresh it on a
+change or access failure. Keep secrets and balances out of the inventory.
+Supply `capabilities` with the current tool names, surfaces and versions.
+For plugin and MCP tools include `annotations` and `outputSchema` from the
+host. The checker recognizes explicit read-only organization API balance
+contracts and typed output. For other confirmed descriptions supply a
+normalized entry such as this **hypothetical** contract.
+
+```json
+{"surface":"api","version":"2.0","name":"read_balance","method":"GET",
+ "readOnly":true,"meaning":"remaining-api-credit","scope":"organization",
+ "fields":["remaining","organization","currency","asOf"]}
+```
+
+A candidate still requires a successful authorized read and comparison
+with billing for the same account, currency and period. Investigate time
+differences or intervening charges before accepting differing amounts.
+On a mismatch, removal, missing field or denial, refresh the panel or
+return unknown. Never probe private URLs or switch to an Admin key.
+The inventory check does not invoke candidates or poll in the background.
+
 ## Compare recorded observations offline
 
 Run `node scripts/openai-workbench.mjs funding funding.json`. Use the exact
@@ -68,7 +141,7 @@ known. Daily sharing observations become stale at the next UTC midnight even
 when a supplied validity window extends beyond the reset. Estimate fit is numerical and advisory. The command keeps conflicting
 availability visible and leaves fit unknown for inapplicable, expired, stale,
 blocked or unpriced comparisons. Each observation is reported independently.
-For example, `outcome: insufficient_quota`, `billing_hard_limit_reached` or
+For example, `outcome: insufficient_quota`, `credit_balance_exhausted`, `insufficient_workspace_credits`, `billing_hard_limit_reached` or
 `permission_denied` conflicts with a positive availability assertion. Resolve
 the cause and obtain fresh evidence for that scope. A denied operation does
 not establish the balance or availability of another source.

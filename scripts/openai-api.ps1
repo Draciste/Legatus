@@ -71,11 +71,17 @@ function Write-LocalApiCheckpoint {
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
         'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
-        'responseCompletion', 'responseOutputKinds',
+        'responseCompletion',
         'inputFileId', 'batchCreateState', 'scanId', 'scanStatus') {
         if ($Details -and $Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_-]{1,240}\z') {
             $entry[$name] = $Details[$name]
         }
+    }
+    if ($Details -and $Details['responseOutputKinds'] -is [array] -and
+        $Details['responseOutputKinds'].Count -in (1..9) -and
+        !@($Details['responseOutputKinds'] | Where-Object { $_ -isnot [string] -or
+            $_ -cnotin 'text','structured','tool-call','refusal','empty','tool-unverified','tool-pending','tool-failed','approval-required' }).Count) {
+        $entry.responseOutputKinds = @($Details['responseOutputKinds'] | Select-Object -Unique)
     }
     if ($Details -and $Details['actionEffect']) { $entry.actionEffect = $Details['actionEffect'] }
     foreach ($name in 'outcomeUnconfirmed', 'checkNativeState', 'localExitConfirmed', 'localIoSettled') {
@@ -509,7 +515,9 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 return 'output-function-call-fields'
             }
             if (!$calls.Add($callId.GetString())) { return 'output-duplicate-call-id' }
-            if (!$outputKinds.Contains('tool-call')) { $outputKinds.Add('tool-call') }
+            $errValue = [System.Text.Json.JsonElement]::new()
+            $callKind = if ($item.TryGetProperty('error',[ref]$errValue) -and $errValue.ValueKind -ne 'Null') { 'tool-failed' } else { 'tool-call' }
+            if (!$outputKinds.Contains($callKind)) { $outputKinds.Add($callKind) }
             if ($custom) { continue }
             $itemStatus = [System.Text.Json.JsonElement]::new()
             if ($Status -ceq 'completed' -or ($item.TryGetProperty('status', [ref]$itemStatus) -and
@@ -538,28 +546,84 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                 if ($field -and (!$part.TryGetProperty($field, [ref]$type) -or $type.ValueKind -ne 'String')) {
                     return 'output-message-content'
                 }
+                if ($field -ceq 'text') {
+                    try { $messageText = $type.GetString() } catch { return 'output-message-content' }
+                    $annotations = [System.Text.Json.JsonElement]::new()
+                    if ($Status -ceq 'completed' -and $part.TryGetProperty('annotations',[ref]$annotations)) {
+                        if ($annotations.ValueKind -ne 'Array') { return 'output-message-content' }
+                        foreach ($a in $annotations.EnumerateArray()) {
+                            try {
+                                $target = $a.GetProperty('type').GetString()
+                                if ($target -cin 'url_citation','container_file_citation') {
+                                    $left = $a.GetProperty('start_index').GetInt32()
+                                    $right = $a.GetProperty('end_index').GetInt32()
+                                    if ($left -lt 0 -or $right -le $left -or $right -gt $messageText.Length) { return 'output-message-content' }
+                                    if ($target -ceq 'url_citation') {
+                                        $url = $a.GetProperty('url').GetString()
+                                        if ($url -notmatch '^https?://' -or ![uri]::IsWellFormedUriString($url,'Absolute')) { return 'output-message-content' }
+                                    } elseif (!$a.GetProperty('file_id').GetString().Trim() -or !$a.GetProperty('container_id').GetString().Trim()) { return 'output-message-content' }
+                                } elseif ($target -cin 'file_citation','file_path') {
+                                    $position = $a.GetProperty('index').GetInt32()
+                                    if ($position -lt 0 -or $position -gt $messageText.Length -or !$a.GetProperty('file_id').GetString().Trim()) { return 'output-message-content' }
+                                } else { return 'output-message-content' }
+                            } catch { return 'output-message-content' }
+                        }
+                    }
+                }
                 $kind = if ($field -ceq 'refusal') { 'refusal' }
                     elseif (!$field) { 'structured' }
-                    elseif (![string]::IsNullOrWhiteSpace($type.GetString())) { 'text' }
+                    elseif ($messageText -match '[^\s\p{Cf}\p{Cc}\u034F\uFE00-\uFE0F]') { 'text' }
                 if ($kind -and !$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
             }
-        } elseif ($itemType -cnotin 'function_call','custom_tool_call','reasoning') {
+        } elseif ($itemType -cnotin 'function_call','custom_tool_call') {
             $element = [System.Text.Json.JsonElement]::new()
             $toolState = if ($item.TryGetProperty('status', [ref]$element) -and $element.ValueKind -eq 'String') { $element.GetString() }
             $kind = if ($itemType -ceq 'mcp_approval_request') { 'approval-required' }
                 elseif (($item.TryGetProperty('error', [ref]$element) -and $element.ValueKind -ne 'Null') -or
                     $toolState -cin 'failed','cancelled','incomplete') { 'tool-failed' }
                 elseif ($toolState -cin 'queued','in_progress','searching','interpreting','generating','calling') { 'tool-pending' }
-                elseif (($itemType.EndsWith('_call') -or $itemType -ceq 'mcp_list_tools') -and (
-                    $toolState -cne 'completed' -or !$item.TryGetProperty('id',[ref]$element) -or
-                    ($itemType -ceq 'image_generation_call' -and (!$item.TryGetProperty('result',[ref]$element) -or
-                        $element.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($element.GetString()))) -or
-                    ($itemType -ceq 'web_search_call' -and (!$item.TryGetProperty('action',[ref]$element) -or
-                        $element.ValueKind -ne 'Object' -or !$element.TryGetProperty('type',[ref]$type) -or
-                        $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString()))) -or
-                    ($itemType -ceq 'mcp_call' -and (!$item.TryGetProperty('output',[ref]$element) -or $element.ValueKind -ne 'String')) -or
-                    ($itemType -ceq 'code_interpreter_call' -and (!$item.TryGetProperty('outputs',[ref]$element) -or $element.ValueKind -ne 'Array'))
-                )) { 'tool-unverified' }
+                elseif ($itemType -ceq 'reasoning' -and (!$toolState -or $toolState -ceq 'completed')) { continue }
+                elseif ($itemType -cin 'computer_call','shell_call','local_shell_call','apply_patch_call') { 'tool-call' }
+                elseif ($itemType.EndsWith('_call') -or $itemType -cin 'mcp_list_tools','reasoning') {
+                    # The native path has no raster decoder. Keep images for review by the Node validator.
+                    $valid = $false
+                    try {
+                        $hasID = $item.GetProperty('id').GetString().Trim()
+                        if ($hasID -and $itemType -ceq 'mcp_list_tools' -and (!$toolState -or $toolState -ceq 'completed')) {
+                            $tools = $item.GetProperty('tools')
+                            $valid = $item.GetProperty('server_label').GetString().Trim() -and $tools.ValueKind -eq 'Array'
+                            foreach ($tool in $tools.EnumerateArray()) {
+                                if (!$tool.GetProperty('name').GetString().Trim() -or $tool.GetProperty('input_schema').ValueKind -ne 'Object') { $valid = $false }
+                            }
+                        } elseif ($hasID -and $toolState -ceq 'completed') {
+                            if ($itemType -ceq 'web_search_call') {
+                                $action = $item.GetProperty('action')
+                                $actionType = $action.GetProperty('type').GetString()
+                                $valid = $actionType -cin 'open_page','search','find_in_page'
+                                if ($actionType -ceq 'find_in_page') { $valid = $action.GetProperty('pattern').GetString().Trim() -and $action.GetProperty('url').GetString() -match '^https?://' }
+                            } elseif ($itemType -ceq 'file_search_call') {
+                                $valid = $item.GetProperty('queries').ValueKind -eq 'Array'
+                                foreach ($query in $item.GetProperty('queries').EnumerateArray()) { if (!$query.GetString().Trim()) { $valid = $false } }
+                                if ($item.TryGetProperty('results',[ref]$element) -and $element.ValueKind -notin 'Null','Array') { $valid = $false }
+                            } elseif ($itemType -ceq 'mcp_call') {
+                                $valid = $item.GetProperty('output').GetString() -match '[^\s\p{Cf}\p{Cc}]'
+                                if ($item.TryGetProperty('arguments',[ref]$element)) {
+                                    $argumentsDocument = [System.Text.Json.JsonDocument]::Parse($element.GetString())
+                                    try {
+                                        Assert-OpenAiJsonMembers $argumentsDocument.RootElement -Recursive
+                                        $valid = $valid -and $argumentsDocument.RootElement.ValueKind -eq 'Object'
+                                    } finally { $argumentsDocument.Dispose() }
+                                }
+                            } elseif ($itemType -ceq 'code_interpreter_call') {
+                                $valid = $item.GetProperty('outputs').ValueKind -eq 'Array' -and
+                                    $item.GetProperty('container_id').GetString().Trim() -and $item.GetProperty('code').ValueKind -in 'Null','String'
+                            }
+                        }
+                    } catch { $valid = $false }
+                    if ($valid) { 'structured' } else { 'tool-unverified' }
+                }
+                elseif ($itemType.EndsWith('_output') -and (!$item.TryGetProperty('call_id',[ref]$element) -or
+                    (!$item.TryGetProperty('output',[ref]$element) -and !$item.TryGetProperty('tools',[ref]$element)))) { 'tool-unverified' }
                 else { 'structured' }
             if (!$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
         }

@@ -208,12 +208,9 @@ function bindings() {
     return { keys: new Map(), conflicts: new Set(), verified: new Set(), warnings: [], parameters: {}, usage: {} };
 }
 
-function checkBinding(index, row, endpoint, expected) {
-    const body = row.response.body;
+function recordIds(index, row, responseId) {
     const id = row.custom_id;
-    const completion = endpoint === '/v1/chat/completions' || endpoint === '/v1/completions';
-    for (const [kind, value] of [['line', row.id], ['request', row.response.request_id],
-        ['response', completion || endpoint === '/v1/responses' ? body?.id : null]]) {
+    for (const [kind, value] of [['line', row.id], ['request', row.response?.request_id], ['response', responseId]]) {
         if (!nonblank(value)) continue;
         const key = kind + ':' + value;
         const first = index.keys.get(key);
@@ -223,6 +220,12 @@ function checkBinding(index, row, endpoint, expected) {
             index.conflicts.add(id);
         } else if (index.warnings.length < 12) index.warnings.push({ kind, first, customId: id });
     }
+}
+
+function checkBinding(index, row, endpoint, expected) {
+    const body = row.response.body;
+    const completion = endpoint === '/v1/chat/completions' || endpoint === '/v1/completions';
+    recordIds(index, row, completion || endpoint === '/v1/responses' ? body?.id : null);
     if (endpoint !== '/v1/responses' && !completion) return;
     const raw = body?.usage;
     const usageRecord = completion && raw != null ? {
@@ -244,6 +247,12 @@ function checkBinding(index, row, endpoint, expected) {
         index.parameters[label] = (index.parameters[label] ?? 0) + 1;
         if (state === 'different-identifier' || state === 'not-reported' || key === 'model' && state === 'not-requested') review ??= label;
     }
+    if (endpoint === '/v1/responses' && expected.store !== undefined) {
+        const label = typeof expected.store !== 'boolean' ? 'store-invalid-request' :
+            body.store === undefined ? 'store-not-reported' : expected.store === body.store ? 'store-exact' : 'store-mismatch';
+        index.parameters[label] = (index.parameters[label] ?? 0) + 1;
+        if (label !== 'store-exact') review ??= label;
+    }
     return review;
 }
 
@@ -258,8 +267,11 @@ function finishBindings(index, checks, issues, rows) {
 
 // Minimum input check only. Never infer retry permission from a bad output.
 function retryShape(endpoint, body) {
-    const supplied = v => nonblank(v) || Array.isArray(v) && v.length > 0;
-    if (body.stream === true) return false;
+    const supplied = v => nonblank(v) || Array.isArray(v) && v.length > 0 && v.every(x => x != null);
+    if ((body.stream !== undefined && body.stream !== false) ||
+        (body.store !== undefined && typeof body.store !== 'boolean')) return false;
+    if (endpoint === '/v1/responses' && (body.background === true ||
+        (Array.isArray(body.input) && !body.input.every(object)))) return false;
     if (endpoint === '/v1/responses') return (nonblank(body.model) || nonblank(body.prompt?.id)) &&
         (supplied(body.input) || nonblank(body.prompt?.id) || nonblank(body.previous_response_id));
     if (endpoint === '/v1/moderations') return supplied(body.input);
@@ -303,13 +315,14 @@ async function batchInputs(artifact, endpoint, signal) {
             representation: ['url', 'b64_json'].includes(body.response_format) ? body.response_format : undefined,
             format: ['png', 'gif', 'webp', 'jpeg'].includes(body.output_format) ? body.output_format : undefined };
         else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = { count, model: body.model };
-        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort };
+        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store };
         original.set(row.custom_id, expected);
     }, signal);
     return original;
 }
 
 export async function verifyBatchArtifacts(batch, files, signal, input) {
+    if (conflictingRoles(batch)) return { state: 'invalid-results' };
     const expected = { returned: batch.request_counts?.completed, errors: batch.request_counts?.failed };
     const observed = { returned: 0, errors: 0, expiredUnexecuted: 0 };
     const outputIssues = [], index = bindings();
@@ -327,6 +340,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                 ids.add(row.custom_id);
                 const result = classifyArtifactRow(row, batch.status, file.type);
                 observed[result === 'reviewError' ? 'errors' : result]++;
+                if (result !== 'returned') recordIds(index, row);
                 if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row, original?.get(row.custom_id), index);
             }, signal);
         }
@@ -350,9 +364,14 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
         expected, observed, inputIdsCompared, outputIssues, binding: finishBindings(index, observed, outputIssues) };
 }
 
+function conflictingRoles(batch) {
+    const ids = [batch.input_file_id, batch.output_file_id, batch.error_file_id].filter(id => id != null);
+    return ids.some(id => !nonblank(id)) || new Set(ids).size !== ids.length;
+}
+
 function downloadFromResult(result) {
     if (result?.receipt?.action !== 'files.content') return null;
-    if (result.data?.fileId != null && result.data.fileId !== result.receipt.requestedId) {
+    if ([result.data?.fileId, result.receipt.resourceId].some(id => id != null && id !== result.receipt.requestedId)) {
         throw Error('The result File ID disagrees with the requested File ID.');
     }
     return { ...result.data, fileId: result.receipt.requestedId };
@@ -381,9 +400,13 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         (wait.receipt.resourceId != null && wait.receipt.resourceId !== batch.id) ||
         (wait.receipt.resourceStatus != null && wait.receipt.resourceStatus !== batch.status) ||
         typeof batch.endpoint !== 'string' || !/^\/v1(?:\/[A-Za-z0-9_-]+)+$/.test(batch.endpoint) ||
-        (batch.output_file_id && batch.output_file_id === batch.error_file_id) ||
+        conflictingRoles(batch) ||
         !terminalStates.has(batch.status)) {
         throw Error('A matching terminal Batch receipt with a valid endpoint and File identities is required.');
+    }
+    for (const file of wait.data.files ?? []) {
+        if (!['output', 'error'].includes(file.type) || file.fileId !== batch[file.type + '_file_id'] ||
+            (file.resourceId != null && file.resourceId !== file.fileId)) throw Error('Conflicting Batch artifact identity.');
     }
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
     const constraints = await batchInputs(original, batch.endpoint);
@@ -391,6 +414,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     const outputChecks = {}, outputIssues = [], index = bindings();
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
         const fileId = batch[kind + '_file_id'];
+        if (!fileId && supplied) throw Error('Missing Batch artifact identity.');
         if (!fileId) continue;
         const listed = wait.data.files?.filter(file => file.type === kind && file.fileId === fileId) ?? [];
         const successful = listed.filter(receipt => !receipt.error).map(receipt => requireDownload(receipt, fileId));
@@ -401,6 +425,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         await scanArtifact(artifact, row => {
             if (observed.has(row.custom_id)) throw Error('Duplicate or conflicting result custom_id.');
             const state = classifyArtifactRow(row, batch.status, kind);
+            if (state !== 'returned') recordIds(index, row);
             const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id), index);
             observed.set(row.custom_id, review ? 'reviewOutput' : state);
         });

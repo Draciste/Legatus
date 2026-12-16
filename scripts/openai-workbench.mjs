@@ -1,3 +1,4 @@
+import { visibleText } from './openai-stream-integrity.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseApiJson, exactZonedTime as zonedTime } from './openai-json.mjs';
 import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
 import { parseBatchJson, planBatchRecovery } from './openai-batch-recovery.mjs';
-import { fundingReview } from './openai-funding.mjs';
+import { reviewAtHostTime } from './openai-funding.mjs';
 
 const maxDocumentBytes = 16 * 1024 * 1024;
 
@@ -123,7 +124,7 @@ const localActions = {
     'audit.schema': { input: 'none', run: () => ({ type: 'json_schema', name: 'audit_findings', strict: true, schema: auditSchema }) },
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
     estimate: { input: 'estimate JSON path', run: async filename => estimateWork(await readJson(filename)) },
-    funding: { input: 'funding observations JSON path', run: async filename => fundingReview(await readJson(filename)) },
+    funding: { input: 'funding observations JSON path', run: async filename => reviewAtHostTime(await readJson(filename)) },
     benchmark: { input: 'benchmark JSON path', run: async filename => benchmark(await readJson(filename)) },
     'batch.plan': { input: 'plan JSON path', run: async filename => {
         const input = await readBatchJson(filename);
@@ -274,20 +275,19 @@ export function validDiscoveryQuery(query) {
     return typeof query === 'string' && query.length <= max * 2 && Boolean(query.trim()) && [...query].length <= max;
 }
 
-export function discover(query, limit = 5, { mcpTools } = {}) {
-    if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
-        throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
-    }
-    const words = tokensOf(query);
-    const catalogue = { ...operationCatalog(),
+function catalogueEntries() {
+    return { ...operationCatalog(),
         ...Object.fromEntries(['skip','snooze','remind'].map(command => ['update.' + command, {
             kind:'local', credential:'none', interface:'openai-agents.mjs update ' + command,
             usesNetwork:false, mutatesRemoteState:false, input:'CLI only. Supply --version, optionally --dependency. See update help before changing local reminders.'
         }])),
         'update.status': { kind:'local', credential:'none', interface:'openai-agents.mjs update status', input:'cached versions, per-offer notification decisions, installation receipt and reporting process identity. See CLI update help for skip, snooze and remind.', mcp:{tool:'update_status'} },
+        'update.check': { kind:'local', credential:'none', interface:'openai-agents.mjs update check --fresh', usesNetwork:true, input:'Refresh update information. Use update.status for cached observations.' },
         'update.verify': { kind:'local', credential:'none', interface:'openai-agents.mjs update verify', input:'fresh offline CLI and MCP verification; optional --to managed directory and --expect X.Y.Z' },
         ...Object.fromEntries(Object.entries(localActions).map(([name, { input }]) =>
             [name, { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs', input }])),
+        funding: { kind:'local', credential:'none', interface:'openai-workbench.mjs', input:localActions.funding.input,
+            mcp:{tool:'review_funding'} },
         discover: { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs',
             input: localActions.discover.input, mcp: { tool: 'find_action' } },
         jobs: { kind: 'local', credential: 'none', interface: 'openai-jobs.ps1', input: 'checkpoint directory, -WithNext',
@@ -303,7 +303,24 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             mutatesRemoteState: true, startsJob: true, cost: 'provider-dependent',
             input: 'Submit with background=true and store=true; Status with the same WorkId for provider state and execution settings' },
     };
-    const aliases = { 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
+}
+
+export function compactCatalog() {
+    return Object.keys(catalogueEntries()).sort().map(id => {
+        const match = discover(id, 1).matches[0];
+        if (match?.action !== id) throw Error('Unresolved catalog identity: ' + id);
+        const {action,interface:entry,credential,mcp,usesNetwork,mutatesRemoteState,startsRemoteWork} = match;
+        return {action,interface:entry,credential,mcp:mcp?.tool ?? null,usesNetwork,mutatesRemoteState,startsRemoteWork};
+    });
+}
+
+export function discover(query, limit = 5, { mcpTools } = {}) {
+    if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
+        throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
+    }
+    const words = tokensOf(query);
+    const catalogue = catalogueEntries();
+    const aliases = { review_funding:'funding', 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
         read_result: 'result.read', list_results: 'result.list', update_status: 'update.status',
         context_length_exceeded: 'estimate' };
     const literal = query.trim().toLowerCase();
@@ -335,13 +352,17 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         intents.splice(intents.indexOf('edit'), 1);
         if (!intents.length) intents.push('read');
     }
-    const metadataRequested = words.includes('metadata');
+    const metadataRequested = words.some(w => ['metadata','velikost','size'].includes(w) || (w === 'informace' && words.includes('souboru')));
     const contentRequested = words.some(word => ['content', 'contents', 'obsah', 'obsahu', 'bytes', 'bajty'].includes(word)) ||
         (!metadataRequested && words.some(word => ['download', 'stahni', 'stahnout'].includes(word)));
     const listRequested = words.some(word => ['list', 'seznam', 'vypis', 'vypsat'].includes(word));
     const contentActions = { files: 'files.content', 'sessions.artifacts': 'sessions.artifacts.content',
         'vectorstores.files': null, 'containers.files': 'containers.files.content.retrieve' };
-    const negated = words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
+    const normalized = query.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/[’‘ʼ`´']/g,'');
+    // A prohibition or quoted example should not be ranked as a command.
+    const hypothetical = /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|forbid(?:den)?|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
+        /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
+    const negated = hypothetical || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
@@ -349,7 +370,8 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             'bez', 'krome', 'mimo', 'nech', 'nechat', 'ponech', 'ponechat', 'zachovej', 'zachovat'].includes(word));
     const wantsBatchErrors = subjects.includes('batches') && subjects.includes('files') &&
         words.some(word => /^(?:errors?|chyb\p{L}*)$/u.test(word));
-    const excludesContent = /(?:\b(?:without|avoid|exclude|no)\s+(?:file\s+|the\s+)?(?:download\w*|content|bytes)\b|\bbez\s+(?:stahovani|stazeni|obsahu)\b|\b(?:nestahuj|nestahovat)\b)/u
+    const excludesContent = (metadataRequested && !words.some(w => ['content','contents','obsah','bytes','bajty'].includes(w))) ||
+        /\b(?:do not|dont|never)\s+(?:read|download|fetch)\b|\b(?:necti|necist|nechci obsah|nestahuj)\b/.test(normalized) || /(?:\b(?:without|avoid|exclude|no)\s+(?:file\s+|the\s+)?(?:download\w*|content|bytes)\b|\bbez\s+(?:stahovani|stazeni|obsahu)\b|\b(?:nestahuj|nestahovat)\b)/u
         .test(query.toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''));
     const wantsBatchOutput = subjects.includes('batches') && !excludesContent &&
         words.some(word => ['output', 'outputs', 'vystup', 'vystupy'].includes(word)) &&
@@ -379,7 +401,34 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     // Whole-phrase matches only. Do not route a qualified or negative
     // request to a remote action merely because one noun matches.
     const phrase = literal.normalize('NFD').replace(/\p{M}/gu, '').replace(/[\s-]+/g, ' ');
-    const choices = [
+    const safeRead = (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
+        /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
+        /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
+        /\b(?:files?|soubor\w*)\b/.test(normalized) && /\b(?:list|seznam|vypis|najdi)\b/.test(normalized) ? 'files.list' :
+        metadataRequested && /\b(?:file|souboru)\b/.test(normalized) && !/\b(?:upload|container|vector|session|kontejner|local|mistni)\w*/.test(normalized) ? 'files.retrieve' : null : null;
+    const choices = safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : [
+        [/^(?:spocitej|spocitat|pocet|calculate|count) (?:vstupni(?:ch)? |input )?(?:tokeny|tokenu|tokens)(?: without a model run)?$/, ['responses.inputtokens']],
+        [/^(?:get |list |show )?response input items$/, ['responses.inputitems.list']],
+        [/^(?:ukaz vsechny soubory|zobraz dokumenty v ulozisti|which files have i uploaded|bez obsahu vypis seznam souboru)$/, ['files.list']],
+        [/^(?:najdi soubor podle (?:id|identifikatoru)|zjisti velikost souboru|file size)$/, ['files.retrieve']],
+        [/^download metadata only$/, ['files.retrieve','models.retrieve']],
+        [/^(?:stav instalace|installation status)$/, ['update.status']],
+        [/^(?:zobraz cenu api|zkontroluj cenu odpovedi)$/, ['estimate']],
+        [/^(?:overit |over |zjisti )stav ulohy$/, ['jobs']],
+        [/^detail modelu$/, ['models.retrieve']],
+        [/^pockej na dokonceni davky$/, ['batches.wait']],
+        [/^priprav opakovani (?:expirovane )?davky$/, ['batch.plan']],
+        [/^(?:seznam uloh|co prave bezi|rozpracovane ulohy|list jobs|running jobs)$/, ['jobs']],
+        [/^(?:najdi soubory vysledku|find local results)$/, ['result.list']],
+        [/^(?:nacist vysledek ze souboru|get result by file name|read local result|show local result file)$/, ['result.read']],
+        [/^(?:zkontroluj aktualizace|(?:how to (?:manually )?)?check for updates|update check)$/, ['update.check','update.status']],
+        [/^(?:kolik jsme utratili|show spend)$/, ['admin.usage.costs']],
+        [/^vygeneruj obrazek$/, ['images.generate']],
+        [/^uprava obrazku$/, ['images.edit']],
+        [/^prepis zvuk$/, ['audio.transcriptions.create']],
+        [/^(?:preved text na rec|namluv text)$/, ['audio.speech.create']],
+        [/^(?:pozastav(?:it)? automatizaci|(?:pause|suspend) (?:the )?automation)$/, ['automations.pause']],
+        [/^(?:obnov(?:it)? automatizaci|(?:resume|unpause) (?:the )?automation)$/, ['automations.resume']],
         [/^(?:list results|show results|vypis vysledky|seznam vysledku)$/, ['result.list']],
         [/^(?:read result|read results|cist vysledky|precti vysledek)$/, ['result.read']],
         [/^(?:images?|image generation|obrazek|obrazky|generovani obrazku)$/, ['images.generate', 'images.edit']],
@@ -420,7 +469,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         const score = choices ? 100 - choices.indexOf(action) : (exactMatch ? 100 : 0) + (sameResource ? 24 : 0) + (sameIntent && subject ? 12 : 0) +
             (specificRead || listRequested && sameResource && action.endsWith('.list') ? 8 : 0) + words.reduce(
             (sum, word) => sum + (actionWords.includes(word) ? 4 : 0) + (recipeWords.includes(word) ? 3 : 0), 0);
-        return { action, score, summary, example: examples[action], interface: 'openai-agents.ps1',
+        return { action, score, matchReason: literal === action ? 'id' : safeRead ? 'restricted-read' : exactMatch ? 'intent' : 'related', summary, example: examples[action], interface: 'openai-agents.ps1',
             ...meta, credential: meta.credential ?? 'openai-project-api-key',
             ...(meta.mcp && mcpTools ? { mcp: { ...meta.mcp, available: mcpTools.includes(meta.mcp.tool) } } : {}),
             usesNetwork: meta.usesNetwork ?? false, mutatesRemoteState: meta.mutatesRemoteState ?? false,
@@ -439,7 +488,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         apiPricing ? 'Use current official OpenAI pricing for the selected model and tier as estimate input.' :
         matches[0]?.action === 'funding' ? words.includes('defense') && words.includes('factory')
             ? 'Use the connected Daybreak Defense Factory workspace for the current scan credit observation. Funding compares supplied observations.'
-            : 'For an actual current balance, use the connected OpenAI Platform plugin or the applicable dashboard. Funding compares supplied observations.' :
+            : 'Use the signed-in billing website for current API credit. The signed-in OpenAI Developers plugin in Codex is a partial alternative. Funding compares sanitized observations offline.' :
         matches[0]?.mcp?.available === false ? 'This MCP server did not register the matched tool. Check its configured directories and the management setup.' : undefined);
     return { query, matches: matches.slice(0, limit).map(({ score, ...match }) => match),
         otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog',
@@ -484,8 +533,8 @@ export function validateAudit(report) {
     for (const finding of report.findings) {
         if (!finding || Object.keys(finding).length !== requiredFindingFields.length ||
             typeof finding.id !== 'string' || !findingId.test(finding.id) ||
-            typeof finding.title !== 'string' || !finding.title.trim() ||
-            !Array.isArray(finding.evidence) || finding.evidence.some(value => typeof value !== 'string' || !value.trim()) ||
+            !visibleText(finding.title) ||
+            !Array.isArray(finding.evidence) || finding.evidence.some(value => !visibleText(value)) ||
             !findingProperties.status.enum.includes(finding.status) || typeof finding.uncertainty !== 'string' ||
             (finding.status === 'observed' && !finding.evidence.length) || ids.has(finding.id)) {
             throw Error('Invalid or duplicate audit finding. Observed findings require evidence references.');
@@ -581,10 +630,23 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         }
         return total;
     }
+    const badCapacity = !capacity || typeof capacity !== 'object' || Array.isArray(capacity);
+    if (badCapacity) capacity = {};
     const forecastSplit = forecast.cacheWriteTokensDetails;
+    const cacheIssues = Object.keys(forecast).filter(key => /cache/i.test(key) &&
+        !['cachedInputTokens','cacheWriteTokens','cacheWriteTokensDetails'].includes(key));
+    for (const key of ['cachedInputTokens','cacheWriteTokens']) {
+        if (key in forecast && !validCount(forecast[key])) cacheIssues.push(key);
+    }
+    if (forecastSplit !== undefined && (!forecastSplit ||
+        Object.keys(forecastSplit).some(k => !['ttl30mTokens','ttl12hTokens'].includes(k))))
+        cacheIssues.push('cacheWriteTokensDetails');
     const forecastWrites = forecastSplit == null ? cacheWriteCharges(forecast.cacheWriteTokens ?? 0) :
         cacheWriteCharges(forecast.cacheWriteTokens, [forecastSplit.ttl30mTokens, forecastSplit.ttl12hTokens]);
-    const estimatedAmount = tokenCost(forecast.inputTokens, forecast.outputTokens,
+    if (!forecastWrites) cacheIssues.push('cacheWriteTokensDetails');
+    else if (!cacheIssues.length && (forecast.cachedInputTokens ?? 0) +
+        forecastWrites.reduce((sum,[n]) => sum+n,0) > forecast.inputTokens) cacheIssues.push('cache-total');
+    const estimatedAmount = cacheIssues.length ? null : tokenCost(forecast.inputTokens, forecast.outputTokens,
         forecast.cachedInputTokens ?? 0, forecastWrites);
     const usageDetails = usage?.input_tokens_details;
     const nativeWrites = usageDetails?.cache_write_tokens;
@@ -615,7 +677,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
             !(forecast.minuteWindowsCoverPeak && windowPeak === 0)) &&
         (forecast.queueScope === undefined || mode === 'batch' && forecast.queueScope === 'partition' &&
             validCount(forecast.queuedInputTokens) && forecast.queuedInputTokens > 0);
-    const validPlan = modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
+    const validPlan = !cacheIssues.length && !badCapacity && modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
         (forecast.minuteWindowsCoverPeak === undefined || typeof forecast.minuteWindowsCoverPeak === 'boolean') &&
         (forecast.sameMinuteAdditionalInputTokens === undefined || validCount(forecast.sameMinuteAdditionalInputTokens));
     const singleRequest = mode !== 'batch' && forecast.multiStep !== true
@@ -656,7 +718,14 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const direct = (capacity.sourceAction == null && capacity.sourceMethod == null) ||
         (['responses', 'responses.create'].includes(sourceAction) && mode !== 'batch' &&
             (capacity.sourceMethod == null || method === 'POST'));
-    const sourceApplies = !billingRead && !unknownSource &&
+    // Check internal consistency separately from shared model or project scope.
+    const expectedMethod = ({ responses:'POST',retrieveresponse:'GET',models:'GET',inputtokens:'POST',
+        'responses.inputtokens':'POST','vectorstores.search':'POST' })[sourceAction] ??
+        (sourceAction.endsWith('.delete') ? 'DELETE' :
+        ['read','wait','watch','download'].includes(sourceMetadata?.kind) ? 'GET' :
+        ['write','transfer','render','voice'].includes(sourceMetadata?.kind) ? 'POST' : undefined);
+    const methodConflict = Boolean(sourceAction && capacity.sourceMethod != null && method !== expectedMethod);
+    const sourceApplies = !billingRead && !unknownSource && !methodConflict &&
         (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
         (direct || capacity.scopeConfirmed === true);
     const fresh = Boolean(sourceApplies && label(capacity.source) && checkedAt !== null && validUntil !== null &&
@@ -675,7 +744,9 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         return { kind, free, need: validCount(need) ? need : null, numericalFit,
             fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
     });
-    return { model, mode, planValidation: validPlan ? 'valid' : modeKnown ? 'invalid-forecast' : 'unknown-mode',
+    return { model, mode, ...(cacheIssues.length ? { invalidCacheFields:cacheIssues } : {}),
+        ...(badCapacity ? { capacityIssue:'invalid-capacity' } : {}),
+        planValidation: badCapacity ? 'invalid-capacity' : validPlan ? 'valid' : modeKnown ? 'invalid-forecast' : 'unknown-mode',
         sameMinuteAdditionalInputTokens: validCount(extra) ? extra : null,
         currency: matchingPrice ? pricing.currency : null,
         estimatedTokenCost: estimate, observedTokenCostAtGivenRates: observed,
@@ -692,7 +763,7 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
                  (explicit !== null || windowPeak !== null) && singleRequest > Math.max(explicit ?? 0, windowPeak ?? 0),
             headroom: validCount(tpmHeadroom) ? tpmHeadroom : null },
         capacityEvidence: Object.keys(capacity).length ? { source: capacity.source, sourceAction: capacity.sourceAction,
-            sourceMethod: capacity.sourceMethod,
+            sourceMethod: capacity.sourceMethod, ...(methodConflict ? { methodConflict, expectedMethod } : {}),
             checkedAt: capacity.checkedAt, validUntil: capacity.validUntil, organization: capacity.organization,
             project: capacity.project, model: capacity.model, limitGroup: capacity.limitGroup, mode: capacity.mode,
             scopeMatches, fresh, expired: capacityExpired,
@@ -724,7 +795,7 @@ export function benchmark({ cases, runs }) {
         validateAudit(run.report);
         const findings = run.report.findings;
         const matching = findings.filter(finding => truth.has(finding.id));
-        const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.length);
+        const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.some(e => !/^(?:n\/?a|none|null|unknown|[-.]+)$/i.test(e.trim())));
         const referenceMatches = matching.length;
         const accepted = supported.filter(finding => truth.has(finding.id)).length;
         const usageIssue = responseUsageIssue(run.usage, { partial: true });
@@ -734,7 +805,7 @@ export function benchmark({ cases, runs }) {
             unsubstantiated: findings.length - supported.length, falsePositives: findings.length - referenceMatches,
             missed: truth.size - accepted, elapsedMs: validCount(run.elapsedMs) ? run.elapsedMs : null,
             inputTokens: validCount(usage?.input_tokens) ? usage.input_tokens : null,
-            cachedInputTokens: validCount(usage?.input_tokens_details?.cached_tokens) ? usage.input_tokens_details.cached_tokens : null,
+            cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? usage?.cachedInputTokens ?? null,
             outputTokens: validCount(usage?.output_tokens) ? usage.output_tokens : null,
             billedUsd: validMoney(run.billedUsd) ? run.billedUsd : null };
         samples.push(row);
@@ -776,9 +847,10 @@ if (isMain) {
     try {
         const [action, value, filter] = process.argv.slice(2);
         let result;
-        if (action === 'discover') result = discover(value, filter === undefined ? undefined : Number(filter));
+        if (action === 'catalog' && value === undefined) result = compactCatalog();
+        else if (action === 'discover') result = discover(value, filter === undefined ? undefined : Number(filter));
         else if (Object.hasOwn(localActions, action)) result = await localActions[action].run(value, filter);
-        else throw Error('Choose one of ' + Object.keys(localActions).join(', ') + '.');
+        else throw Error('Choose one of catalog, ' + Object.keys(localActions).join(', ') + '.');
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } catch (error) {
         process.stderr.write(JSON.stringify({ error: error instanceof SyntaxError ? 'Invalid JSON or JSONL.' : error.message }) + '\n');

@@ -131,6 +131,13 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             }
             $states = @('resourceStatus','responseStatus','batchStatus','scanStatus' |
                 ForEach-Object { if ($row[$_]) { $row[$_] } } | Sort-Object -Unique -CaseSensitive)
+            if ($states.Count) {
+                if ($snapshot['remoteStatus'] -cin 'completed','failed','cancelled','expired','incomplete' -and
+                    $states[0] -cne $snapshot['remoteStatus']) { [void]$inconsistent.Add('remoteStatus') }
+                foreach ($old in 'responseCompletion','responseOutputKinds','responseOutputVerification','responseUsageVerification') {
+                    if ($snapshot['remoteStatus'] -cne $states[0]) { $snapshot.Remove($old) }
+                }
+            }
             if ($states.Count -gt 1) { [void]$inconsistent.Add('remoteStatus') }
             $seen = $true
             $snapshot.operation = $operation
@@ -283,10 +290,13 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             }
             $timestamp = if ($row['at']) { $row['at'] } else { $row['utc'] }
             if ($row['sourceBytes'] -is [long] -or $row['sourceBytes'] -is [int]) { $snapshot.localSourceBytes = $row['sourceBytes'] }
-            if ($timestamp -and $phase -in 'response_received','accepted','response_observed','batch_observed','terminal_event','workspace_run_observed') {
+            if ($states.Count -or $phase -in 'response_received','accepted','response_observed','batch_observed','terminal_event','workspace_run_observed') {
                 $parsed = [datetimeoffset]::MinValue
                 if ($timestamp -is [string] -and $timestamp -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z' -and
                     [datetimeoffset]::TryParse(($timestamp -replace '(\.\d{7})\d+', '$1'), [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+                    if ($snapshot['lastObservation'] -and $parsed -lt [datetimeoffset]::Parse(($snapshot.lastObservation -replace '(\.\d{7})\d+', '$1'),[cultureinfo]::InvariantCulture)) {
+                        [void]$inconsistent.Add('observationTime')
+                    }
                     $snapshot.lastObservation = $timestamp
                     $snapshot.observationTime = 'verified-format'
                 } else {
@@ -359,7 +369,9 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $snapshot.partialTail = $lastLf -ne ($offset - 1)
         $snapshot.recognizedCheckpoint = $seen
         $snapshot.state = if ($mixed) { 'mixed_attempts' }
-            elseif ($storeConflict -and !$conflicts.Count) { 'conflicting_recovery_evidence' }
+            elseif ($conflict -and !@($conflicts | Where-Object { $_ -notin 'observationTime','remoteStatus' }).Count) {
+                'conflicting_recovery_evidence'
+            }
             elseif ($conflict) { if ($conflicts.Count -eq 1 -and $conflicts[0] -eq 'responseId') {
                 'conflicting_response_ids'
             } else { 'conflicting_resource_ids' } } elseif ($invalid) { 'invalid_checkpoint_lines' }
@@ -548,7 +560,7 @@ if ($WithNext) {
             $field -and $field.Value.state -eq 'unverified'
         }).Count -gt 0
         $reviewTools = $job.PSObject.Properties['responseOutputKinds'] -and
-            @($job.responseOutputKinds | Where-Object { $_ -cin 'approval-required','tool-failed','tool-pending','tool-unverified' }).Count -gt 0
+            @($job.responseOutputKinds | Where-Object { $_ -cin 'approval-required','tool-failed','tool-pending','tool-unverified','tool-call' }).Count -gt 0
         if ($job.PSObject.Properties['storageVerification'] -and $job.storageVerification -eq 'conflicting') {
             $category = 'review_storage'
             $hint = 'Storage evidence conflicts with the original request. Inspect the same Response ID before considering any new work.'

@@ -1,3 +1,4 @@
+import { reviewAtHostTime } from './openai-funding.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lstat, open, opendir, realpath, stat } from 'node:fs/promises';
@@ -59,7 +60,15 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
     const base = { scope: 'configured_result_directory', trust: 'untrusted_local_filenames' };
     if (name !== undefined) {
         let item;
-        try { item = await resultMetadata(root, name, time, modifiedAfterName); }
+        try {
+            const selected = path.join(root, name);
+            if ((await lstat(selected)).isFile()) {
+                const exact = await realpath(selected);
+                if (path.dirname(exact) === root && validResultName(path.basename(exact))) {
+                    item = await resultMetadata(root, path.basename(exact), time, modifiedAfterName);
+                }
+            }
+        }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (await directoryIdentity(root) !== identity) {
             throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
@@ -96,7 +105,15 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
         if (await directoryIdentity(root) !== identity) {
             throw new LocalTextError('result_source_changed', 'The configured result directory changed during listing.');
         }
-        const items = scan.items.splice(0, limit);
+        const items = [];
+        for (const cached of scan.items.splice(0, limit)) {
+            try {
+                const current = await resultMetadata(root, cached.name, scan.time, scan.modifiedAfterName);
+                if (current) items.push(current);
+                else scan.unreadable++;
+            } catch { scan.unreadable++; }
+        }
+        if (await directoryIdentity(root) !== identity) throw new LocalTextError('result_source_changed', 'Restart the result scan.');
         const complete = scan.done && !scan.unreadable;
         const more = scan.items.length > 0 || !scan.done;
         const segmented = cursor !== undefined || !scan.done;
@@ -242,8 +259,24 @@ async function serve(checkpoints, results, powerShell) {
     });
     if (maintenance) tools.push({name:'update_status',description:'Read cached release and dependency versions and notification decisions.',
         inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
+    tools.push({name:'review_funding',
+        description:'Compare sanitized credit observations and a signed-in Developers panel field offline. Never send keys, sessions or full panel text.',
+        inputSchema:{type:'object',properties:{
+            workload:{type:'string'},scope:{type:'object'},unit:{type:'string'},estimatedAmount:{type:'number'},
+            observations:{type:'array',items:{type:'object'}},capabilities:{type:'array',items:{type:'object'}},
+            modelGroup:{type:'string'},sharingEligible:{type:'boolean'},panel:{type:'object',properties:{
+                label:{type:'string'}, value:{type:'string'},currency:{type:'string'},loaded:{type:'boolean'},
+                organization:{type:'string'},organizationAfter:{type:'string'},checkedAt:{type:'string'},
+                dataAsOf:{type:'string'},fields:{type:'array',maxItems:64,items:{type:'object',properties:{
+                    label:{type:'string'},value:{type:'string'},currency:{type:'string'}
+                },required:['label','value','currency'],additionalProperties:false}}
+            },additionalProperties:false}
+        },required:['workload','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     async function callTool({ name, arguments: args = {} }) {
         switch (name) {
+            case 'review_funding':
+                try { return await reviewAtHostTime(args); }
+                catch { throw new ToolInputError('Invalid funding scope, observation or capability descriptor.'); }
             case 'update_status':
                 if (Object.keys(args).length) throw new ToolInputError('No arguments expected.');
                 if (!maintenance) throw new ToolInputError(updateNotice);
@@ -319,10 +352,10 @@ async function serve(checkpoints, results, powerShell) {
                     const selectedFile = await lstat(selected, { bigint: true });
                     if (!selectedFile.isFile()) throw new LocalTextError('not_regular_file', 'Select a regular result file.');
                     const filename = await realpath(selected);
-                    if (path.dirname(filename) !== results) throw new LocalTextError('file_changed', 'The result no longer resolves within its directory.');
+                    if (path.dirname(filename) !== results || !validResultName(path.basename(filename))) throw new LocalTextError('file_changed', 'The result no longer resolves within its directory.');
                     const content = ranged ? await readResultPart(filename, selectedFile, args.offset, args.fileVersion) :
                         { text: await localText(filename, maxResultBytes, selectedFile) };
-                    return { name: args.name, ...content, trust: 'untrusted_local_result' };
+                    return { name: path.basename(filename), ...content, trust: 'untrusted_local_result' };
                 } catch (error) {
                     if (error.code === 'ENOENT') throw new LocalTextError('file_not_found', 'The named result file is unavailable.');
                     if (error.code === 'EACCES' || error.code === 'EPERM') {

@@ -12,8 +12,10 @@ uncertain or stale details when material to route choice. Preserve the user's
 requirements and ordinary cost authorization. Report uncertain coverage as
 unknown and use billing evidence to confirm credits actually applied.
 [Platform billing and diagnostics](platform-billing.md) explains how to use the
-connected OpenAI Platform app and signed-in billing views for account
-diagnostics, balance, grant expiry and incentive usage.
+signed-in OpenAI billing website for the current organization balance and
+grant details. The signed-in OpenAI Developers plugin in Codex is a partial
+alternative when the OpenAI Platform panel exposes the relevant field.
+Usage, costs and rate limits cannot establish remaining free credit.
 [API credit terms](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 
 ## Choose a route

@@ -21,7 +21,9 @@ export function responseUsageIssue(usage, { required = false, partial = false } 
     const cached = inputDetails?.cached_tokens === undefined ? aliasCached : inputDetails.cached_tokens;
     const writes = inputDetails?.cache_write_tokens === undefined ? aliasWrites : inputDetails.cache_write_tokens;
     const reasoning = outputDetails?.reasoning_tokens;
-    for (const [value, parent] of [[cached, input], [writes, input], [reasoning, output]]) {
+    for (const [value, parent] of [[cached, input], [writes, input], [reasoning, output],
+        [inputDetails?.audio_tokens, input], [outputDetails?.audio_tokens, output],
+        [outputDetails?.accepted_prediction_tokens, output], [outputDetails?.rejected_prediction_tokens, output]]) {
         if (value !== undefined && (!count(value) || (parent !== undefined && value > parent))) return 'token-detail-count';
     }
     if (cached !== undefined && writes !== undefined && (!count(cached + writes) ||

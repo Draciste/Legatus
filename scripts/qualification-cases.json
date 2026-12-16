@@ -79,6 +79,16 @@
     "Daybreak validation rejects invalid or misplaced selectors before dispatch",
     "provider access errors and uncertain dispatch receive distinct Daybreak classifications with no retry"
   ],
+  "scripts/tests/decision-boundaries.test.mjs": [
+    "panel selection preserves sign and rejects mixed accounts, stale data and ambiguous labels",
+    "credit failure evidence stays scoped and independent estimates never certify a grant",
+    "capability discovery handles upgrades and downgrades without granting permission or executing",
+    "terminal output distinguishes actionable, pending, verified and invisible responses",
+    "announced citations must belong to the same part and remain present at completion",
+    "rate evidence follows pinned HTTP operations and rejects impossible cache forecasts",
+    "localized discovery separates local inspection, remote work and prohibitions",
+    "cache timing, plist characters and extreme exponents preserve meaningful boundaries"
+  ],
   "scripts/tests/evidence-contracts.test.mjs": [
     "model list and detail share a single safe segment without widening resource IDs",
     "completed contradictions retain identity and cannot feed the next consumer over JSON or SSE",
@@ -279,6 +289,7 @@
     "benchmark rejects impossible IDs and impossible partial token observations",
     "discovery with negation or unsupported subjects cannot authorize an unrelated operation",
     "MCP filters count Unicode code points and discover long native names",
-    "recovery enforces resource roles, aliases and times before recommending a command"
+    "recovery enforces resource roles, aliases and times before recommending a command",
+    "MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints"
   ]
 }

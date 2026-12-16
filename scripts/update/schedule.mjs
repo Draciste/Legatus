@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { product } from './product.mjs';
 function xml(s) {
+  if (!s.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(s))
+    throw Error('A launchd plist argument contains a character not allowed in XML 1.0.');
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 function systemd(s) {

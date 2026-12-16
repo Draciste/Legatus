@@ -792,7 +792,7 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     ]);
     assert.equal(replies[0].protocolVersion, '2025-11-25');
     assert.equal(replies[0].serverInfo.name, 'legatus-mcp');
-    assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'list_results', 'update_status']);
+    assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'list_results', 'update_status', 'review_funding']);
     const jobs = JSON.parse(replies[2].content[0].text).jobs;
     const job = jobs.find(job => path.basename(job.checkpoint) === path.basename(checkpoint));
     assert.equal(path.basename(job.checkpoint), path.basename(checkpoint));
@@ -1186,4 +1186,30 @@ test('recovery enforces resource roles, aliases and times before recommending a 
         assert.equal(jobs[key].lastObservation,undefined);
         assert.equal(jobs[key].observationTime,'invalid');
     }
+}));
+
+test('MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints', () => fixture(async dir => {
+    const file = path.join(dir,'R.txt');
+    await writeFile(file,'case witness');
+    const status = {action:'responses.retrieve',clientRequestId:'fixture',phase:'response_received',
+        resourceId:'resp_fixture',resourceStatus:'completed',responseCompletion:'completed',at:'2026-03-29T03:00:00+02:00'};
+    await writeFile(path.join(dir,'contradiction.jsonl'),JSON.stringify(status)+'\n'+
+        JSON.stringify({...status,resourceStatus:'in_progress',at:undefined,responseCompletion:undefined})+'\n');
+    const panel = {loaded:true,organization:'demo',organizationAfter:'demo',checkedAt:new Date().toISOString(),
+        label:'Remaining credit',value:'$12.50',currency:'USD'};
+    const credit = organization => ['tools/call',{name:'review_funding',arguments:{workload:'platform',scope:{organization},panel}}];
+    const [,balance,unknown,meta,jobs] = mcpReplies(dir,[credit('demo'),credit('another'),
+        ['tools/call',{name:'list_results',arguments:{name:'r.txt'}}],
+        ['tools/call',{name:'list_jobs',arguments:{limit:5}}]]);
+    const parse = row => JSON.parse(row.content[0].text);
+    assert.equal(parse(balance).organizationBalance.remaining,12.5);
+    assert.equal(parse(unknown).organizationBalance.remaining,null);
+    const items = parse(meta).items;
+    if (items.length) assert.equal(items[0].name,'R.txt');
+    const job = parse(jobs).jobs[0];
+    assert.equal(job.state,'conflicting_recovery_evidence');
+    assert.equal(job.next.category,'reconcile');
+    assert.equal(job.lastObservation,undefined);
+    assert.equal(job.responseCompletion,undefined);
+    assert.ok(job.conflictFields.includes('remoteStatus'));
 }));

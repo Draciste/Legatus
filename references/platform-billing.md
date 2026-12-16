@@ -10,8 +10,7 @@ link are distinct.
 
 If the app is unconnected, offer a one-time, strong recommendation to sign in
 during setup or the first relevant API planning conversation. Explain that
-it is Legatus's only direct in-Codex source for figures such as remaining API
-credit. The project key can still submit work, but without verified account
+the panel may display remaining API credit inside Codex. The project key can still submit work, but without verified account
 data the agent cannot reliably tell whether credits will cover a planned run
 or size the run against the available balance. Continue without requiring sign-in and leave
 unverified billing details unknown.
@@ -53,17 +52,32 @@ Platform view or API route for fields the app does not expose.
 
 ## Balance and usage
 
+As of 16 December 2026, OpenAI requires the signed-in billing website for a
+dependable current API balance. We hope OpenAI will expose a supported direct
+read. The only partial alternative we have verified for AI agents is the
+signed-in OpenAI Developers plugin in Codex. Its OpenAI Platform app can
+display an amount even when the tool response contains only a panel reference.
+Neither the project API key, the OpenAI CLI nor an Admin costs report provides
+the missing balance in the interfaces we checked. Spending, credit eligibility
+and a successful API call cannot establish how much credit is left.
+
+When a balance matters, the host agent should read the panel automatically if
+available. Use [the offline funding check](funding.md#review-a-developers-panel)
+to evaluate the labelled field. If the panel is unavailable, the agent can
+still use a signed-in billing page within the user's authorization or report
+the amount as unknown. Do not copy credentials, cookies or panel snapshots.
+
 1. Discover the installed OpenAI Platform `open_dashboard` action and invoke
    it with `{}` on a supported Codex surface. Read the opened panel's
    **Overview → Billing and usage** using the available app-panel controls.
    The action response opens the panel. Read the panel itself for the amount.
-2. Check the displayed API organization before reading the amount. Match it
+2. Check the displayed API organization before and after reading the amount. Match it
    to the organization that bills the project key chosen for the run using
    verified project or provider evidence when available. A selected UI name
    or a caller's project hint alone cannot establish the key's billing scope.
    If the match is uncertain, report the shown organization and leave coverage
    for the intended key unknown.
-3. Refresh when freshness matters. Report remaining credit with its sign,
+3. Wait for loading to finish. Refresh when freshness matters. Report remaining credit with its sign,
    currency and organization, plus the observation time and displayed refresh
    time when useful. The panel also shows total requests and input/output
    tokens. Keep the reporting period unknown if the panel does not show it.

@@ -17,6 +17,7 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
     await writeFile(requiredCases, '{}');
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
+    delete env.QUALIFICATION_DIGEST;
     const run = (...args) => {
         const result = spawnSync(process.execPath, [runner, ...args], { cwd: root, env, encoding: 'utf8', timeout: 20000 });
         assert.ifError(result.error);
@@ -56,6 +57,17 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
     const qualified = run('--qualify');
     assert.equal(qualified.status, 0, qualified.stdout + qualified.stderr);
     delete env.NODE_OPTIONS;
+    env.qualification_Named_Cases = '{}';
+    env.qualification_test_files = '[]';
+    assert.equal(run('--qualify').status, 0);
+    delete env.qualification_Named_Cases;
+    delete env.qualification_test_files;
+    await writeFile(requiredCases, '{"scripts/tests/\\u0074op.test.mjs":[],' + JSON.stringify(pins).slice(1));
+    assert.match(run('--qualify').stderr, /Duplicate qualification key/);
+    await pin('valid fixture');
+    await writeFile(nested, valid.replace("'valid fixture', () =>", '"valid fixture", async function ()'));
+    assert.equal(run('--qualify').status, 0);
+    await writeFile(nested, valid);
     const maintenance = path.join(root, 'scripts', 'update');
     await mkdir(maintenance);
     const imported = path.join(maintenance, 'maintenance-tests.mjs');
@@ -76,6 +88,9 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
     assert.match(skipped.stderr, /Qualification lacks an executed passing test.*nested\.test\.mjs/);
     await pin('required case');
     for (const code of [
+        "test('required case', () => { /* TODO */ });",
+        "test('required case', () => { return; throw Error(); });",
+        "test('required case', async () => { // disabled\n return false; });",
         "test('required case');", "test('required case', () => {});",
         "test('required case', () => 1); test('required case', () => 2);",
         "test('wrapper', t => t.test('required case', () => 1));",

@@ -34,8 +34,10 @@ explicit file input. A local path mentioned in a prompt remains text.
 For a result larger than one MCP read, use `read_result` with `offset: 0`, then
 the returned `nextOffset` and `fileVersion`, or use a local file reader.
 Use `list_results` to find a basename in the configured result directory.
-Pass `name` for exact metadata, or follow `nextCursor` with `cursor` when the
-scan spans several segments. An empty segment can still have a continuation.
+Pass `name` for exact metadata. Follow `nextCursor` as `cursor` even after an
+empty segment. Otherwise, when `hasMore` is true, use `nextAfter` as `after`
+with the same filters, even if `complete` is true. Report incomplete coverage
+if a needed continuation is missing, repeats or expires.
 Keep following `list_jobs` cursors after a budget-limited page, including empty
 pages. Compare final response verification and remote status before continuing
 work. Validate Batch output separately from collection and ID matching.
@@ -60,18 +62,21 @@ can adequately perform the check. User-requested testing or artifact audits
 follow the task's normal model selection and quality requirements. Check
 current model and project eligibility when it matters.
 
-If OpenAI Platform is unconnected, give the user a one-time, strong
-recommendation to sign in at the first suitable opportunity. Explain that
-it is Legatus's only direct in-Codex source for key account data such as
-remaining API credits. API work still runs without the connection, but
-credit-aware planning and billing diagnosis are limited unless there is another verified source. Leave sign-in
-to the user and continue with the available evidence.
+As of 16 December 2026 OpenAI requires its signed-in billing website for a
+reliable current API balance. The signed-in OpenAI Developers plugin in
+Codex is the only partial AI alternative we have verified. We hope OpenAI
+adds a direct read. If disconnected, strongly recommend sign-in once for
+planning and diagnostics. Leave it optional and continue with available data.
 
-When connected, use the app as needed for routing, cost planning and
-diagnosis. Match its organization and project scope to the selected API
-credential. For balance checks, report amount, currency and observation time.
-See [Platform billing and diagnostics](references/platform-billing.md) for
-browser fallbacks and key setup.
+For balance questions or relevant planning, automatically read the connected
+panel when supported. Use `open_dashboard`, wait for Billing and usage,
+check the organization before and after reading Remaining credit and verify
+the key's scope separately. Pass sanitized fields to `review_funding` or
+CLI `funding`. Report source, scope, time, unit and observed, estimated or
+unknown amount. Check grants for the free portion and expiry. On setup,
+changes or stale evidence, inspect current read contracts and verify any
+new candidate before use. See [billing](references/platform-billing.md)
+and [funding](references/funding.md) for fallbacks and examples.
 
 For these API calls, use global adaptive routing to choose the model family,
 version and supported reasoning effort based on task demands, expected quality

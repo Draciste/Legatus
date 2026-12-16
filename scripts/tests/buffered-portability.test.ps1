@@ -43,6 +43,10 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $known = '{"object":"response","id":"resp_fixture","status":"completed","output":[]}'
     Assert-Equal (Write-LocalApiResult $known @{} 'application/json' $null).receipt.responseStatus 'completed' 'An empty output array is valid.'
     foreach ($fixture in @(
+        @('{"type":"mcp_list_tools","id":"mcp_a","server_label":"catalog","tools":[{"name":"search","input_schema":{}}]}','structured'),
+        @('{"type":"mcp_list_tools","id":"mcp_a","server_label":"catalog","status":"completed","tools":[{}]}','tool-unverified'),
+        @('{"type":"computer_call","status":"completed"}','tool-call'),
+        @('{"type":"computer_call","status":"completed","error":"bad"}','tool-failed'),
         @('{"type":"mcp_approval_request"}','approval-required'),
         @('{"type":"mcp_call","error":"failure"}','tool-failed'),
         @('{"type":"image_generation_call","status":"failed"}','tool-failed'),

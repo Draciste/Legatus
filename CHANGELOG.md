@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.25](https://github.com/Draciste/Legatus/releases/tag/v0.1.25) | 2026-12-16 | Check Batch recovery, tool results and stream evidence. Distinguish observed credit from estimates and unknown balances. Strengthen discovery, pagination and release tests. |
 | [0.1.24](https://github.com/Draciste/Legatus/releases/tag/v0.1.24) | 2026-12-16 | Detect hidden line-ending changes and check release paths and bytes against the tagged Git tree. |
 | [0.1.23](https://github.com/Draciste/Legatus/releases/tag/v0.1.23) | 2026-12-14 | Verify SDK capabilities and complete offline qualification before selecting a runtime. |
 | [0.1.22](https://github.com/Draciste/Legatus/releases/tag/v0.1.22) | 2026-12-13 | Check local update inventory file type and size. Verify why reminder decisions are rejected and preserve previous settings. |
@@ -36,6 +37,25 @@ before that tag.
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.25
+
+- Compare Batch input and output file identities, error rows and storage
+  choices before preparing a retry. Preserve the original material for review.
+- Check tool output, pending client work, citation changes, resumed streams,
+  conversation items and ordered file listings. Preserve output kinds in
+  PowerShell checkpoints and reconcile conflicting terminal observations.
+- Check current API credit through OpenAI's signed-in billing website. As of
+  16 December 2026 the signed-in OpenAI Developers plugin in Codex is the
+  only partial AI alternative we have verified. We hope OpenAI will support
+  direct reads. The offline `review_funding` MCP tool and `funding` command
+  separate observations, estimates and unknowns, and flag new read contracts.
+- Add a compact local catalog. Improve Czech and English action discovery,
+  restricted reads and result pagination across case-insensitive volumes.
+- Check quota sources, cached and predicted tokens, numeric transcripts,
+  WAVE frames, update timestamps and macOS scheduler arguments.
+- Strengthen release tests against inherited filters, duplicate inventory
+  keys, misplaced skips, empty callbacks and missing single-submission checks.
 
 ## Changes in 0.1.24
 

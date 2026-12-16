@@ -50,6 +50,7 @@ export async function verifyWave(file, size, signal) {
         if (offset > size) throw invalid();
         if (kind === 'fmt ') {
             if (alignment !== undefined || length < 16) throw invalid();
+            if (length === 17 || (length >= 18 && (await read(start+16,2)).readUInt16LE(0) > length - 18)) throw invalid();
             const format = await read(start, 16);
             channels = format.readUInt16LE(2);
             sampleRate = format.readUInt32LE(4);
@@ -75,7 +76,7 @@ export async function verifyWave(file, size, signal) {
                     alignment !== channels * bits / 8 || format.readUInt32LE(8) !== sampleRate * alignment) throw invalid();
                 if (encoding === ieeeFloat && ((bits !== 32 && bits !== 64) || validBits !== bits)) throw invalid();
             }
-        } else if (rf64 && kind === 'fact') {
+        } else if (kind === 'fact') {
             if (factFrames !== undefined || length < 4) throw invalid();
             factFrames = (await read(start, 4)).readUInt32LE(0);
         } else if (kind === 'data') {
@@ -85,9 +86,9 @@ export async function verifyWave(file, size, signal) {
         }
     }
     if (offset !== size || !sampleBytes) throw invalid();
-    if (rf64 && linear) {
+    if (linear) {
         const frames = BigInt(sampleBytes / alignment);
-        if ((extendedFrames !== 0n && extendedFrames !== frames) ||
+        if ((rf64 && extendedFrames !== 0n && extendedFrames !== frames) ||
             (factFrames === 0xffffffff && extendedFrames !== frames) ||
             (factFrames > 0 && factFrames !== 0xffffffff && BigInt(factFrames) !== frames)) throw invalid();
     }

@@ -371,6 +371,10 @@ function parseInvocation(invocation) {
     for (const name of operation.requiredArrays ?? []) {
         if (!Array.isArray(request[name])) throw Error('Supply an array for ' + name + '.');
     }
+    if (operation.method === 'list' && request.limit !== undefined &&
+        (!Number.isSafeInteger(request.limit) || request.limit < 1)) throw Error('List limit must be a positive integer.');
+    if (action === 'files.list' && request.order !== undefined && !['asc','desc'].includes(request.order))
+        throw Error('Use asc or desc for files.list order.');
     if (action === 'conversations.items.create' && request.items.length > 20) throw Error('Supply up to 20 conversation items.');
     if (action === 'containers.files.create') {
         const hasFileId = Object.hasOwn(request, 'file_id');
@@ -1096,6 +1100,10 @@ function attachmentSources(part) {
         const dataUrl = /^data:/i.test(value);
         if (key === 'file_data' || dataUrl) {
             const payload = dataUrl && comma >= 0 && /;base64$/i.test(value.slice(0, comma)) ? value.slice(comma + 1) : value;
+            if (dataUrl && comma > 5) {
+                const mime = value.slice(5,comma).split(';')[0].trim().toLowerCase();
+                if (mime) sources.set('mime',mime);
+            }
             if (base64Length(payload)) {
                 const canonical = payload.replace(/=+$/, '');
                 if (sources.has('inline') && sources.get('inline') !== canonical) return null;
@@ -1113,7 +1121,7 @@ function compareAttachment(input, output) {
     for (const [key, value] of sent) {
         if (!received.has(key)) continue;
         if (received.get(key) !== value) return 'mismatch';
-        if (!key.startsWith('unverified-')) shared = true;
+        if (key !== 'mime' && !key.startsWith('unverified-')) shared = true;
     }
     const fields = ['detail', 'filename'].filter(field => input[field] != null);
     if (fields.some(field => output[field] != null && input[field] !== output[field])) return 'mismatch';
@@ -1145,14 +1153,22 @@ function matchConversationItems(submitted, returned) {
 
 function compareConversationContent(input, output) {
     const text = conversationText(input);
-    if (text !== undefined) return text === conversationText(output) ? 'verified' : 'mismatch';
+    if (text !== undefined) {
+        if (text !== conversationText(output)) return 'mismatch';
+        if (Array.isArray(input) && Array.isArray(output)) {
+            const types = parts => [...new Set(parts.map(p => p.type).filter(Boolean))];
+            const before = types(input), after = types(output);
+            if (before.length && after.length && after.some(t => !before.includes(t))) return 'mismatch';
+        }
+        return 'verified';
+    }
     if (!Array.isArray(input) || !Array.isArray(output) || input.length !== output.length) return 'mismatch';
     let verification = 'verified';
     for (const [index, part] of input.entries()) {
         const received = output[index];
         if (!plainObject(part) || !plainObject(received)) return 'mismatch';
         if (isConversationText(part)) {
-            if (part.text !== received.text) return 'mismatch';
+            if (part.text !== received.text || (part.type && received.type && part.type !== received.type)) return 'mismatch';
         } else {
             if (part.type !== received.type) return 'mismatch';
             if (part.type === 'refusal') {
@@ -1173,6 +1189,8 @@ function compareConversationInput(input, output) {
         return identifier(input.id) && input.id === output.id ? 'verified' : 'mismatch';
     }
     const type = input.type ?? (typeof input.role === 'string' ? 'message' : undefined);
+    if (input.status != null && output.status != null && input.status !== output.status) return 'mismatch';
+    if (input.status != null && output.status == null) return 'partial';
     if (type !== output.type || (input.id != null && input.id !== output.id)) return 'mismatch';
     if (type === 'message') {
         if (input.role !== output.role || (input.phase != null && output.phase != null && output.phase !== input.phase)) {
@@ -1369,6 +1387,16 @@ function matchesVectorFilter(filter, attributes, depth = 0) {
     }
 }
 
+// Keep numeric runs, punctuation inside numbers, signs and distinct number boundaries.
+export function transcriptMatches(left,right) {
+    const normalize = value => {
+        const s = value.normalize('NFC').toLowerCase().replace(/−/g,'-');
+        const numeric = s.match(/[+\-]?\s*\p{N}+(?:[.,:/\-]\p{N}+)*/gu) ?? [];
+        return JSON.stringify([s.replace(/[\p{P}\p{Z}\s]/gu,''),numeric.map(x=>x.replace(/\s/g,''))]);
+    };
+    return normalize(left) === normalize(right);
+}
+
 function verifyListSelection(receipt, items, selectors) {
     const requested = Object.keys(selectors);
     if (!requested.length) return;
@@ -1533,9 +1561,10 @@ function verifyResult(action, id, params, result, operation, receipt) {
             (result.has_more !== undefined && typeof result.has_more !== 'boolean')) {
             throw Error('Expected well-formed API list data.');
         }
-        if (!createsConversationItems && action !== 'models.list') {
-            const limitConflict = pageLimitConflict(result, params.limit);
-            if (limitConflict) return limitConflict;
+        const limitConflict = !createsConversationItems && action !== 'models.list' && pageLimitConflict(result, params.limit);
+        if (limitConflict) {
+            receipt.pagination = limitConflict;
+            if (action !== 'files.list') return limitConflict;
         }
         if (action === 'models.list' && (result.object !== 'list' ||
             result.data.some(model => model?.object !== 'model' || !modelIdentifier(model.id)) ||
@@ -1586,8 +1615,22 @@ function verifyResult(action, id, params, result, operation, receipt) {
                     }
                 }
             }
+            if (action === 'files.list') {
+                const ids = result.data.map(item => item.id);
+                if (new Set(ids).size < ids.length) receipt.listIdentityVerification = {state:'mismatch',reason:'duplicate-id'};
+                if (params.order) {
+                    const times = result.data.map(item => item.created_at);
+                    const wrong = times.some((t,i) => i && (params.order === 'asc' ? t < times[i-1] : t > times[i-1]));
+                    const complete = times.every(t => Number.isSafeInteger(t) && t >= 0);
+                    receipt.listOrderVerification = {state: !complete ? 'unverified' : wrong ? 'mismatch' : 'verified'};
+                    if (!complete || wrong) process.exitCode = 1;
+                }
+            }
             verifyListSelection(receipt, result.data, selectors);
             const anchors = verifyAnchors(result, params);
+            if (limitConflict) return limitConflict;
+            if (receipt.listOrderVerification && receipt.listOrderVerification.state !== 'verified')
+                return {state:'unverified', reason:'page-order', hasMore:result.has_more};
             if (action === 'vectorstores.list') recordVectorStoreVerification(receipt, result.data);
             return anchors;
         }
@@ -1662,7 +1705,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 if (!timing.includes(kind)) continue;
                 const rows = result[kind + 's'];
                 if (!rows?.length) missing.push(kind);
-                else if (kind === 'word' ? rows.some(row => !row[field].trim()) : !rows.some(row => row[field].trim())) emptyText.push(kind);
+                else if (rows.some(row => !row[field].trim())) emptyText.push(kind);
             }
             if (missing.length || emptyText.length) {
                 receipt.transcriptTimingVerification = { state: 'partial', missing, ...(emptyText.length ? { emptyText } : {}) };
@@ -1670,10 +1713,20 @@ function verifyResult(action, id, params, result, operation, receipt) {
             }
         }
         if (result.segments?.length && result.segments.every(part => typeof part.text === 'string')) {
-            const normalized = text => text.normalize('NFC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
-            const same = normalized(result.text) === normalized(result.segments.map(part => part.text).join(''));
+            const same = transcriptMatches(result.text,result.segments.map(part => part.text).join(''));
             receipt.transcriptTextComparison = { state: same ? 'normalized-match' : 'review', advisoryOnly: true };
         }
+        const issues = [];
+        for (const layer of ['segments','words']) {
+            const rows = result[layer];
+            if (!Array.isArray(rows) || !rows.length) continue;
+            if (rows.some((r,i) => i && r.start < rows[i-1].start)) issues.push(layer+'-order');
+            if (rows.some(r => r.end > result.duration + 0.05)) issues.push(layer+'-duration');
+            if (layer === 'words' && !transcriptMatches(result.text,rows.map(r => r.word).join(' '))) issues.push('word-text');
+        }
+        if (issues.length) receipt.transcriptTimingVerification = {
+            ...receipt.transcriptTimingVerification, state:'review', issues, advisoryOnly:true
+        };
         const source = receipt.transcriptSourceAudio;
         if (source?.state === 'measured') {
             // Leave room for transcription frame rounding and whole-second usage rounding.
@@ -1920,7 +1973,7 @@ function recordNextStep(receipt, status, session) {
         ['mismatch', 'not-reported'].includes(budget?.verification) ||
         ['invalid', 'over-limit'].includes(budget?.consumptionState) ||
         receipt.modelIdentity?.state?.startsWith('invalid-') ||
-        receipt.responseOutputKinds?.some(kind => ['approval-required', 'tool-failed', 'tool-pending', 'tool-unverified'].includes(kind)) ||
+        receipt.responseOutputKinds?.some(kind => ['approval-required', 'tool-failed', 'tool-pending', 'tool-unverified', 'tool-call'].includes(kind)) ||
         receipt.requestedModel && receipt.requestedModel !== receipt.reportedModel ||
         receipt.requestedEffort && receipt.requestedEffort !== receipt.reportedEffort ||
         receipt.storeVerification === 'conflicting' || receipt.responseOutputVerification?.state === 'unverified' ||
