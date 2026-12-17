@@ -274,8 +274,8 @@ async function serve(checkpoints, results, powerShell) {
     const resultCursors = new Map();
     let monitorStarted=false, logLevel='info', stopMonitor;
     const tools = [{
-        name: 'find_action', description: 'Find a few local API operations by task intent.',
-        inputSchema: { type: 'object', properties: { query: discoveryQuerySchema, limit: { type: 'integer', minimum: 1, maximum: 12 } },
+        name: 'find_action', description: 'Find operations by task intent. Set readOnly to exclude operations that change state, run jobs or download files.',
+        inputSchema: { type: 'object', properties: { query: discoveryQuerySchema, readOnly: {type:'boolean'}, limit: { type: 'integer', minimum: 1, maximum: 12 } },
             required: ['query'], additionalProperties: false },
         annotations: { readOnlyHint: true, openWorldHint: false },
     }];
@@ -350,12 +350,13 @@ async function serve(checkpoints, results, powerShell) {
                 if (!maintenance) throw new ToolInputError(updateNotice);
                 return maintenance.cachedStatus(undefined, undefined, legatusVersion);
             case 'find_action': {
-                if (Object.keys(args).some(key => !['query', 'limit'].includes(key))) throw new ToolInputError('Use query and optional limit.');
+                if (Object.keys(args).some(key => !['query', 'limit', 'readOnly'].includes(key))) throw new ToolInputError('Use query and optional limit and readOnly.');
+                if (args.readOnly !== undefined && typeof args.readOnly !== 'boolean') throw new ToolInputError('readOnly must be a boolean.');
                 if (!validDiscoveryQuery(args.query) ||
                     (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 12))) {
                     throw new ToolInputError('Supply a nonempty query of at most 512 Unicode code points and optional integer limit from 1 to 12.');
                 }
-                return discover(args.query, args.limit, { mcpTools: tools.map(tool => tool.name) });
+                return discover(args.query, args.limit, { mcpTools: tools.map(tool => tool.name), readOnly:args.readOnly });
             }
             case 'list_jobs': {
                 if (Object.keys(args).some(key => !['limit','cursor'].includes(key))) throw new ToolInputError('Use optional limit and cursor.');

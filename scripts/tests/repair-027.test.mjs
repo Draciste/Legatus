@@ -1,16 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { benchmark, discover, estimateWork } from '../openai-workbench.mjs';
+import { benchmark, compactCatalog, discover, estimateWork } from '../openai-workbench.mjs';
 import { fundingReview } from '../openai-funding.mjs';
 import { responseOutputIssue, responseOutputKinds, trackResponseContent } from '../openai-stream-integrity.mjs';
 import { transcriptMatches, buildClient, runInvocation } from '../openai-agents.mjs';
 import { planBatchRecovery } from '../openai-batch-recovery.mjs';
 
 test('discovery preserves the exact child and the allowed read in mixed clauses', () => {
+    for (const {action} of compactCatalog()) {
+        for (const prefix of ['prosím','please','akce','action']) {
+            const query = prefix+' '+action;
+            assert.deepEqual(discover(query).matches.map(m => m.action),[action],query);
+        }
+        for (const prefix of ['nepřeji si','neprováděj','do not','never','nikdy','není povoleno']) {
+            const query = prefix+' '+action;
+            assert.deepEqual(discover(query).matches,[],query);
+        }
+    }
+    for (const q of ['only explain delete file','how can I delete file?','what happens if I delete file?']) {
+        assert.deepEqual(discover(q).matches,[],q);
+        assert.match(discover(q).guidance,/information/);
+    }
     for (const limit of [1,5,12]) {
         const ids = q => discover(q,limit).matches.map(m => m.action);
         for (const op of ['vaults.credentials.delete','conversations.items.delete','sessions.artifacts.delete','skills.versions.delete']) {
@@ -19,9 +35,12 @@ test('discovery preserves the exact child and the allowed read in mixed clauses'
             for (const q of ['nepřeji si '+op, op+'? Ne!', 'rather than '+op, 'preview '+op])
                 assert.deepEqual(ids(q),[],q);
         }
-        for (const q of ['files.list, nikoliv files.delete','vypiš soubory, ale nemaž je','list files but do not delete them'])
+        for (const q of ['files.list, nikoliv files.delete','vypiš soubory, ale nemaž je','list files but do not delete them',
+            'list files, it is forbidden to delete files','vypsat soubory','list files'])
             assert.deepEqual(ids(q),['files.list'],q);
-        for (const q of ['nikoliv files.list','files.list? Ne!','do not list files']) assert.deepEqual(ids(q),[],q);
+        for (const q of ['vypsat dávky','list batches','list batches, it is forbidden to cancel batch'])
+            assert.deepEqual(ids(q),['batches.list'],q);
+        for (const q of ['nikoliv files.list','files.list? Ne!','do not list files','it is forbidden to list files']) assert.deepEqual(ids(q),[],q);
     }
 });
 
@@ -113,13 +132,53 @@ test('retry publication needs coherent receipts and typed input on every line', 
         const retryPath=join(root,'new'+(run++)+'.jsonl');
         const options={wait,input:{receipt:{action:'files.content',requestedId:'file_in',resourceStatus},data},retryPath};
         try {
+            await assert.rejects(planBatchRecovery({...options,preview:true}),/omit retryPath/);
+            await assert.rejects(planBatchRecovery({...options,preview:'false'}),/boolean preview/);
+            const dry=await planBatchRecovery({...options,preview:true,retryPath:undefined});
+            assert.equal(existsSync(retryPath),false);
+            assert.equal(dry.retryPath,null);
+            assert.deepEqual(dry.decisions.map(row=>row.customId),['A',custom]);
+            assert.equal(dry.decisions[0].retryCandidate,true);
+            assert.equal(dry.decisions[0].reason,'expiredUnexecuted');
             const out=await planBatchRecovery(options);
+            assert.equal(out.decisions,undefined);
+            assert.equal(dry.canPublish,out.canPublish);
+            assert.equal(dry.decisions[1].retryCandidate,!out.invalidRetryIds.includes(custom));
+            if(out.invalidRetryIds.includes(custom)) assert.match(dry.decisions[1].reason,/^invalid-/);
+
             assert.equal(out.submitted,false);
             assert.equal(existsSync(retryPath),out.canPublish);
             if(out.canPublish) assert.deepEqual(readFileSync(retryPath),readFileSync(data.path));
             return out.canPublish;
         } catch(e) { assert.equal(existsSync(retryPath),false); throw e; }
     }
+    const rows = Array.from({length:15}, (_,i)=>({method:'POST',url,custom_id:'č-'+i,
+        body:i===0 ? req : {...req,temperature:'0'}}));
+    const data=file('file_preview',rows);
+    const errors=file('file_preview_errors',rows.map((r,i)=>({id:'line_'+i,custom_id:r.custom_id,response:null,
+        error:{code:'batch_expired',message:'expired'}})).reverse());
+    const batch={object:'batch',endpoint:url,id:'batch_f',input_file_id:data.fileId,status:'expired',
+        created_at:10,expires_at:100,expired_at:100,error_file_id:errors.fileId,request_counts:{total:15,failed:15,completed:0}};
+    const json=(name,value)=>{const path=join(root,name+'.json');writeFileSync(path,JSON.stringify(value));return path;};
+    const config={preview:true,
+        inputReceiptPath:json('input',{receipt:{action:'files.content',requestedId:data.fileId},data}),
+        waitReceiptPath:json('wait',{receipt:{action:'batches.wait',requestedId:'batch_f'},data:{batch,files:[{...errors,type:'error'}]}})};
+    const cli=opts=>spawnSync(process.execPath,[fileURLToPath(new URL('../openai-workbench.mjs',import.meta.url)),
+        'batch.plan',json('config',opts)],{encoding:'utf8'});
+    const dry=cli(config);
+    assert.equal(dry.status,0,dry.stderr);
+    const result=JSON.parse(dry.stdout);
+    assert.equal(result.canPublish,false);
+    assert.equal(result.invalidRetryIds.length,12);
+    assert.deepEqual(result.decisions.map(d=>d.customId),rows.map(r=>r.custom_id));
+    assert.equal(result.decisions[0].retryCandidate,true);
+    assert.equal(result.decisions.at(-1).retryCandidate,false);
+    assert.match(result.decisions.at(-1).reason,/^invalid-/);
+    const retryPath=join(root,'unwanted.jsonl');
+    const invalid=cli({...config,retryPath});
+    assert.equal(invalid.status,1);
+    assert.match(invalid.stderr,/omit retryPath/);
+    assert.equal(existsSync(retryPath),false);
     async function returned(endpoint,request,reported) {
         const input=file('file_in',[{custom_id:'key',body:request,method:'POST',url:endpoint}]);
         const out=file('file_out',[{id:'line_1',custom_id:'key',response:{request_id:'req_1',status_code:200,body:reported},error:null}]);

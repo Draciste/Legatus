@@ -173,6 +173,9 @@ qualified runtime and maintain versions through the [runtime guide](references/r
 Use the bundled [workbench](references/workbench.md) for targeted action
 discovery, job recovery, partial Batch reconciliation, audit schemas and
 benchmarks, advisory estimates, read-only MCP, or paired Responses transport tests.
+For inspection use `discover QUERY [LIMIT] --read-only` or MCP `find_action`
+with `readOnly: true`. For per-row Batch decisions use `preview: true` in
+the plan without `retryPath`. Check the whole plan before exporting.
 
 ## Buffered API calls
 

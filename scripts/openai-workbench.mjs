@@ -120,7 +120,7 @@ const examples = {
 };
 
 const localActions = {
-    discover: { input: 'query and optional limit', run: (query, limit) => discover(query, limit === undefined ? undefined : Number(limit)) },
+    discover: { input: 'query, optional limit and optional --read-only', run: (query, limit) => discover(query, limit === undefined ? undefined : Number(limit)) },
     'audit.schema': { input: 'none', run: () => ({ type: 'json_schema', name: 'audit_findings', strict: true, schema: auditSchema }) },
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
     estimate: { input: 'estimate JSON path', run: async filename => estimateWork(await readJson(filename)) },
@@ -131,7 +131,7 @@ const localActions = {
         return planBatchRecovery({ wait: await readBatchJson(input.waitReceiptPath),
             input: await readBatchJson(input.inputReceiptPath), inputSourcePath: input.inputSourcePath,
             output: input.outputReceiptPath ? await readBatchJson(input.outputReceiptPath) : undefined,
-            error: input.errorReceiptPath ? await readBatchJson(input.errorReceiptPath) : undefined, retryPath: input.retryPath });
+            error: input.errorReceiptPath ? await readBatchJson(input.errorReceiptPath) : undefined, retryPath: input.retryPath, preview: input.preview });
     } },
 };
 
@@ -314,7 +314,11 @@ export function compactCatalog() {
     });
 }
 
-export function discover(query, limit = 5, { mcpTools } = {}) {
+const localReads = new Set(['audit.schema','audit.validate','benchmark','discover','estimate','funding','jobs',
+    'result.list','result.read','update.status','update.verify']);
+
+export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) {
+    if (typeof readOnly !== 'boolean') throw Error('readOnly must be a boolean.');
     if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
         throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
     }
@@ -369,9 +373,10 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         'vectorstores.files': null, 'containers.files': 'containers.files.content.retrieve' };
     const normalized = query.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/[’‘ʼ`´']/g,'');
     // A prohibition or quoted example should not be ranked as a command.
-    const hypothetical = /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|forbid(?:den)?|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
+    const explanation = /\b(?:explain|what happens if|how (?:can|do|would) i|vysvetli|co se stane|jen popis|pouze popis)\b/.test(normalized);
+    const hypothetical = explanation || /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
-    const restriction = /\b(?:ne|nikoli[v]?|nepreji|nem[a]|nepovol\w*|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
+    const restriction = /\b(?:ne|nikoli[v]?|forbid(?:den)?|nepreji|nem[a]|nepovol\w*|neni (?:povoleno|dovoleno)|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
     const negated = hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
@@ -416,9 +421,12 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     const requestedIds = [...new Set((literal.match(/[\p{L}\d_]+(?:[.-][\p{L}\d_]+)*/gu) ?? [])
         .filter(x => /[._-]/.test(x)).map(x => Object.hasOwn(aliases,x) ? aliases[x] : ids.get(normalizeId(x))).filter(Boolean))];
     const clauses = normalized.split(/[,;!?]|\.(?:\s|$)|\b(?:but|ale|nikoli[v]?|misto toho|bez toho|without|instead of|rather than)\b/);
-    const positiveRead = part => !/\b(?:ne|nechci|nikdy|nevy\w*|neuk\w*|nezob\w*|not|no|dont|never|skip|avoid|prohibit\w*|zakaz\w*)\b/.test(part);
+    const positiveRead = part => !/\b(?:ne|nechci|forbid(?:den)?|neni (?:povoleno|dovoleno)|nepreji|neprovad\w*|nepouziv\w*|nepovol\w*|nesm\w*|nezadej|nespou\w*|nikdy|nevy\w*|neuk\w*|nezob\w*|not|no|dont|never|skip|avoid|prohibit\w*|zakaz\w*)\b/.test(part);
     const reads = clauses.filter(positiveRead).join(' ');
-    const readVeto = /\b(?:ne|nikoliv?|nechci|never|not|dont|no|skip|omit|without|avoid|instead of|rather than)\s+(?:(?:please|jen|to)\s+)?(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show)\b|\b(?:list|retrieve|read)\s*[,!?-]?\s*(?:ne|no)\s*$/u.test(normalized);
+    // A read exception requires affirmative evidence for that read. A veto
+    // naming a read must not fall through to a weaker noun-only match.
+    const readVeto = hypothetical || /\b(?:nepreji(?: si)?|forbid(?:den)?|neni (?:povoleno|dovoleno)|neprovad\w*|nepouziv\w*|nepovol\w*|nespou\w*|nesm\w*|nechci|zakaz\w*|never|not|dont|skip|omit|avoid|no|nikoliv?)\s+(?:(?:prosim|akci|krok|tuto|the|run|call|action|use|si|to)\s+)*(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show|najdi|seznam)\b/.test(normalized) ||
+        /\b(?:ne|without|instead of|rather than)\s+(?:(?:please|jen|to)\s+)?(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show)\b|\b(?:list|retrieve|read)\s*[,!?-]?\s*(?:ne|no)\s*$/u.test(normalized);
     const mixedRead = !readVeto && (negated || constrainedMutation || excludesContent) && !/["“”„«»]/.test(query) &&
         !/\b(?:ne|nechci|dont|not|never|no|nikdy|zakaz\w*|avoid|skip|nesmi\w*)\s+(?:(?:jen|please) )?(?:list|vypis|vypsat|ukaz|show|zobraz|read|retrieve)\b/.test(normalized) &&
         !/\b(?:files?|batches)\.list\s*\?\s*(?:ne|no)\b/.test(normalized) &&
@@ -426,13 +434,18 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             !normalized.match(/\b(?:nikoliv|nikoli|without|instead of|rather than)\s+\S+\.list\b/)) ||
         (/\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:files|soubory)\b/.test(reads) ? 'files.list' :
          /\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
-    const safeRead = mixedRead || (!readVeto && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
+    const safeRead = mixedRead || (!readVeto && !requestedIds.length && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
         /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
         /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
         /\b(?:files?|soubor\w*)\b/.test(normalized) && /\b(?:list|seznam|vypis|najdi)\b/.test(normalized) ? 'files.list' :
         metadataRequested && /\b(?:file|souboru)\b/.test(normalized) && !/\b(?:upload|container|vector|session|kontejner|local|mistni)\w*/.test(normalized) ? 'files.retrieve' : null : null);
     const named = !Object.hasOwn(catalogue,exact) && requestedIds.length === 1 && /^(?:(?:akce|run|spust|pouzij|use|action)\s+)*[\w.-]+$/.test(phrase) ? requestedIds[0] : null;
-    const choices = safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
+    // Strip affirmative prefixes only when the entire remainder is a literal
+    // catalog key. In particular, "skip" is part of the key update.skip.
+    const prefixedId = literal.normalize('NFC').replace(/^(?:(?:please|prosím|prosim|akce|action|run|spust|spusť|pouzij|použij|use)\s+)+/u, '');
+    const choices = prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
+        [/^(?:(?:list|show) (?:all |my |the )?files|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory)$/, ['files.list']],
+        [/^(?:(?:list|show) (?:all |my |the )?batches|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?davky)$/, ['batches.list']],
         [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
         [/^(?:(?:list|show|get|display|read|fetch|retrieve|inspect|view) (?:the |all )?input items (?:of|from|for) (?:the |a )?response(?: resp_\w+)?|zobraz vstupy (?:k )?odpovedi(?: resp_\w+)?)$/, ['responses.inputitems.list']],
         [/^(?:list|show|display) (?:all )?versions of (?:this |the |a )?skill$|^ktere verze skillu mam$/, ['skills.versions.list']],
@@ -503,6 +516,8 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         const subject = subjects[0];
         const startsRemoteWork = meta.startsRemoteWork ?? meta.startsJob ?? false;
         const affectsRemote = startsRemoteWork || meta.mutatesRemoteState || meta.startsJob;
+        if (readOnly && (affectsRemote || !(meta.kind === 'read' || action === 'defense-factory.status' ||
+            (meta.kind === 'local' && localReads.has(action))))) return [];
         const sameIntent = Boolean(intent && intent === routeIntent);
         const sameResource = subject === resource || subject === action;
         const compatible = !intent || sameIntent ||
@@ -541,11 +556,14 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             : 'Use the signed-in billing website for current API credit. The signed-in OpenAI Developers plugin in Codex is a partial alternative. Funding compares sanitized observations offline.' :
         matches[0]?.mcp?.available === false ? 'This MCP server did not register the matched tool. Check its configured directories and the management setup.' : undefined);
     return { query, matches: matches.slice(0, limit).map(({ score, ...match }) => match),
+        ...(readOnly ? { readOnly: true } : {}),
         otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog',
         version: legatusVersion, catalogueRevision: operationCatalogueRevision(),
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
-        ...(targetedGuidance ? { guidance: targetedGuidance } : !matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
+        ...(explanation && !matches.length ? {guidance:'This is a request for information. Look up the exact operation in the local catalog without executing it.'} :
+            readOnly && !matches.length ? {guidance:'No matching read-only operation. Check the exact catalog key and the intended scope.'} :
+            targetedGuidance ? { guidance: targetedGuidance } : !matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
             : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
             : 'No action matched this intent and subject. Try an exact action name, the full catalog or openai explore.' } : {}) };
@@ -941,7 +959,13 @@ if (isMain) {
         const [action, value, filter] = process.argv.slice(2);
         let result;
         if (action === 'catalog' && value === undefined) result = compactCatalog();
-        else if (action === 'discover') result = discover(value, filter === undefined ? undefined : Number(filter));
+        else if (action === 'discover') {
+            const options = process.argv.slice(4);
+            const readOnly = options.at(-1) === '--read-only';
+            if (readOnly) options.pop();
+            if (options.length > 1) throw Error('Use discover QUERY [LIMIT] [--read-only].');
+            result = discover(value, options.length ? Number(options[0]) : undefined, { readOnly });
+        }
         else if (Object.hasOwn(localActions, action)) result = await localActions[action].run(value, filter);
         else throw Error('Choose one of catalog, ' + Object.keys(localActions).join(', ') + '.');
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');

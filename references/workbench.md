@@ -22,6 +22,13 @@ $delegate = Join-Path $scripts 'openai-delegate.ps1'
 
 ## Discover and resume
 
+For inspection, use `node scripts/openai-workbench.mjs discover "list files" 5 --read-only`
+or pass `readOnly: true` to MCP `find_action`. This filters suggestions before
+ranking. It includes catalog reads, the external scan status and selected
+local checks. It excludes submissions, state changes, downloads, streams,
+waits and retry file creation. The filter does not grant permission, block
+separate commands, or promise offline or free access to suggested operations.
+
 Try `job status` or `obnov výsledek` for local recovery, `text to speech` for
 speech synthesis and `image generation` for images. Discovery suggests actions
 without running them. Check the action, object and side effects before use.
@@ -93,6 +100,15 @@ attempts. Open the raw checkpoint to inspect their individual IDs.
 ```powershell
 & $node $workbench batch.plan $planJsonPath
 ```
+
+For an explicit preview, put `"preview": true` in the plan and omit
+`retryPath`. The two options conflict. After verifying the input and receipts,
+the planner returns `decisions` in original order with the exact `customId`,
+state, reason and `retryCandidate` for every row, including those beyond the
+first twelve examples. A row can qualify while `canPublish` is false for the
+whole batch. A malformed receipt or unreadable input can prevent a preview.
+To export, recheck the same inputs with preview omitted and a fresh path.
+Neither step submits the job. Keep the preview private if IDs are sensitive.
 
 The planner checks artifact File IDs, byte counts, SHA-256, a matching
 nonempty `/v1/...` endpoint and case-sensitive `custom_id` values. It rejects duplicate JSON
@@ -507,7 +523,9 @@ server outcome separately when they differ.
 ## Interpret uncertain results
 
 Discovery handles exact action names, selected Czech and English phrases and
-common prohibitions. Treat a suggested action as a search result. Confirm the
+common prohibitions. For example, `files.list, nikoliv files.delete` can
+suggest listing only. A recognized request to explain an operation instead
+points to the catalog. Treat a suggested action as a search result. Confirm the
 intent and scope separately, especially with quotations or multiple commands.
 A result listing with unreadable names is incomplete. On Unix an invalid UTF-8
 name is skipped to avoid aliasing a real name containing U+FFFD. On Windows,

@@ -381,11 +381,12 @@ function retryShape(endpoint, body) {
     return endpoint === '/v1/embeddings' && promptCount(body.input)>0 && (typeof body.input!=='string' || visibleText(body.input));
 }
 
-function addOutputEvidence(observed, issues, endpoint, row, expected, index) {
+function addOutputEvidence(observed, issues, endpoint, row, expected, index, reasons) {
     const mismatch = checkBinding(index, row, endpoint, expected);
     let state = batchOutput(endpoint, row.response, expected);
     if (mismatch && state === 'verifiedResponseOutputs') {
         state = 'unverifiedResponseBindings';
+        reasons?.set(row.custom_id, mismatch);
         if (issues.length < 12) issues.push({ customId: row.custom_id, issue: mismatch });
         observed[state] = (observed[state] ?? 0) + 1;
         return true;
@@ -394,6 +395,7 @@ function addOutputEvidence(observed, issues, endpoint, row, expected, index) {
     observed[state] = (observed[state] ?? 0) + 1;
     if (state !== 'verifiedResponseOutputs' && state !== 'unassessedResponseOutputs' && state !== 'referenceResponseOutputs' &&
         (state !== 'unboundResponseOutputs' || expected !== undefined)) {
+        reasons?.set(row.custom_id, state);
         if (issues.length < 12) issues.push({ customId: row.custom_id, issue: state });
         return true;
     }
@@ -511,7 +513,11 @@ export function parseBatchJson(text) {
     return parseApiJson(text, { preserveNumbers: true });
 }
 
-export async function planBatchRecovery({ wait, input, inputSourcePath, output, error, retryPath }) {
+export async function planBatchRecovery({ wait, input, inputSourcePath, output, error, retryPath, preview = false }) {
+    if (typeof preview !== 'boolean' || (preview && retryPath !== undefined)) {
+        throw Error('Use a boolean preview and omit retryPath when preview is true.');
+    }
+    const decisions = preview ? [] : null;
     const target = retryPath && await pinPublicationTarget(retryPath);
     assertReceipt(wait);
     const batch = wait?.data?.batch;
@@ -544,6 +550,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     }
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
     const constraints = await batchInputs(original, batch.endpoint);
+    const reasons = preview ? new Map() : null;
     const observed = new Map(), invalidTrace = new Set();
     const outputChecks = {}, outputIssues = [], index = bindings();
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
@@ -560,7 +567,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             if (observed.has(row.custom_id)) throw Error('Duplicate or conflicting result custom_id.');
             const state = classifyArtifactRow(row, batch.status, kind);
             if (state !== 'returned') recordIds(index, row);
-            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id), index);
+            const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id), index, reasons);
             if (state === 'expiredUnexecuted' && Object.hasOwn(row,'id') && !nonblank(row.id)) invalidTrace.add(row.custom_id);
             observed.set(row.custom_id, review ? 'reviewOutput' : state);
         });
@@ -587,14 +594,19 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             tally[state]++;
             if (examples[state]?.length < 12) examples[state].push(row.custom_id);
             const field = state==='expiredUnexecuted' && retryField(batch.endpoint,row.body);
-            if (state === 'expiredUnexecuted' && (field || invalidTrace.has(row.custom_id) || (row.id != null && !nonblank(row.id)))) {
+            const badId = invalidTrace.has(row.custom_id) || row.id != null && !nonblank(row.id);
+            if (state === 'expiredUnexecuted' && (field || badId)) {
+                const problem = {customId:row.custom_id,...(field?{field:'body.'+field}:{}),
+                    reason:badId ? 'invalid-line-id' : 'invalid-'+batch.endpoint.slice(4).replaceAll('/','-')+'-fields'};
+                decisions?.push({...problem, state, retryCandidate:false});
                 if (invalidRetryIds.length < 12) {
                     invalidRetryIds.push(row.custom_id);
-                    invalidRetryReasons.push({customId:row.custom_id,...(field?{field:'body.'+field}:{}),reason:invalidTrace.has(row.custom_id) || row.id != null && !nonblank(row.id) ?
-                        'invalid-line-id' : 'invalid-'+batch.endpoint.slice(4).replaceAll('/','-')+'-fields'});
+                    invalidRetryReasons.push(problem);
                 }
                 return;
             }
+            if (preview) decisions.push({customId:row.custom_id,state,retryCandidate:state==='expiredUnexecuted',
+                reason:index.conflicts.has(row.custom_id) ? 'duplicate-response-id' : reasons.get(row.custom_id) ?? state});
             if (state === 'expiredUnexecuted' && writer) {
                 const bytes = Buffer.from(text + '\n');
                 await writer.writeFile(bytes);
@@ -613,6 +625,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
+            ...(preview ? {preview:true,decisions} : {}),
             binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds, invalidRetryReasons,
             tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };

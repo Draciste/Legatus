@@ -370,6 +370,23 @@ test('MCP discovery agrees with Czech and English intent and declines incompatib
         assert.equal(actual.matches[0]?.action, expected, query);
         if (!expected) assert.match(actual.guidance, /exact action name/);
     }
+    const [, denied, allowed, invalid] = mcpReplies(dir, [
+        ['tools/call', {name:'find_action',arguments:{query:'delete file',readOnly:true}}],
+        ['tools/call', {name:'find_action',arguments:{query:'files.list',readOnly:true}}],
+        ['tools/call', {name:'find_action',arguments:{query:'delete file',readOnly:'true'}}],
+    ]);
+    assert.deepEqual(JSON.parse(denied.content[0].text).matches, []);
+    assert.equal(JSON.parse(allowed.content[0].text).matches[0].action,'files.list');
+    assert.equal(invalid.isError, true);
+    for (const [q,expected] of [['files.delete',[]],['files.content',[]],['batch.plan',[]],['update.skip',[]],
+        ['files.list',['files.list']],['result.read',['result.read']]]) {
+        const run=spawnSync(process.execPath,[fileURLToPath(new URL('../openai-workbench.mjs',import.meta.url)),
+            'discover',q,'1','--read-only'],{encoding:'utf8'});
+        assert.equal(run.status,0,run.stderr);
+        const result=JSON.parse(run.stdout);
+        assert.equal(result.readOnly,true);
+        assert.deepEqual(result.matches.map(m=>m.action),expected,q);
+    }
     const [, constrained, exact] = mcpReplies(dir, [
         ['tools/call', { name: 'find_action', arguments: { query: 'delete the session but leave its artifacts' } }],
         ['tools/call', { name: 'find_action', arguments: { query: 'responses.multiagent.retrieve' } }],
