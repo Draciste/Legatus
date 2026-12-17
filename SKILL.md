@@ -270,7 +270,11 @@ alone cannot confirm that an action took effect or that replay is safe.
 Reconcile contradictory checkpoints against the original attempt. Preserve
 usable text separately from questionable citations or tool evidence. The first
 terminal stream event ends observation. Check the stored result if the prefix
-or any observed field disagrees. Refresh uncertain balances, limits and
+or any observed field disagrees. Review the affected index and field in
+`outputReview` for inconclusive tools. Treat commentary as progress. Compare
+citations, caller identity and prior response IDs before continuing a chain.
+Use `eligibleEstimateFits` only for the corresponding funding row. Refresh
+uncertain balances, limits and
 update timestamps before using them to decide what to do next.
 
 Use the [decision table](references/api-workflows.md#decide-what-to-use).

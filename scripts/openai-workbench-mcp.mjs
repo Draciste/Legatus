@@ -34,29 +34,49 @@ async function directoryIdentity(root) {
     return [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':');
 }
 
-// Some Windows runtimes expose negative seconds as unsigned. Do not guess
-// by subtracting an epoch: a future timestamp may be completely genuine.
+// The Windows stat bridge can wrap by 2^32 seconds in either direction.
+// Batch all selected names, not just apparent future dates. Send paths as data on
+// stdin. Require the same file version on each side of the native observation.
+async function observeDates(root,names,scan) {
+    if (process.platform!=='win32' || !names.length) return;
+    const pending=[];
+    for(const name of names) {
+        try {
+            const file=path.join(root,name),info=await lstat(file,{bigint:true});
+            if (info.isFile()) pending.push([file,versionOf(info),name]);
+        } catch { /* Missing evidence is handled as unreadable below. */ }
+    }
+    const system=process.env.SystemRoot;
+    if (!pending.length || !system) return;
+    const command = '$ErrorActionPreference="Stop"; while ($null -ne ($line=[Console]::ReadLine())) { '+
+        'try { $path=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)); '+
+        '$f=[IO.FileInfo]::new($path); if (!$f.Exists -or ($f.Attributes -band 1024)) {throw "unavailable"}; '+
+        '[Console]::WriteLine($f.LastWriteTimeUtc.Ticks.ToString([Globalization.CultureInfo]::InvariantCulture)) } '+
+        'catch { [Console]::WriteLine("-") } }';
+    const proc=exec(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+        ['-NoLogo','-NoProfile','-NonInteractive','-Command',command],
+        {env:{SystemRoot:system},windowsHide:true,timeout:10000,maxBuffer:256*1024});
+    proc.child.stdin.on('error',()=>{}); // Early exit leaves no usable timestamp.
+    proc.child.stdin.end(pending.map(([file])=>Buffer.from(file).toString('base64')+'\n').join(''));
+    const {stdout}=await proc;
+    const dates=stdout.trim().split(/\r?\n/);
+    if (dates.length!==pending.length) return;
+    dates.forEach((value,i)=>{
+        const [,version,name]=pending[i];
+        if (/^\d+$/.test(value)) scan.dates.set(name+':'+version,(BigInt(value)-621355968000000000n)*100n);
+    });
+}
+
 async function resultMetadata(root, name, time, tieName, scan) {
-    const file = path.join(root,name);
-    const info = await lstat(file, { bigint: true });
-    let stamp = info.mtimeNs;
-    if (info.isFile() && process.platform === 'win32' && stamp > BigInt(Date.now()+86400000)*1000000n) {
-        const key = name + ':' + versionOf(info);
-        const prior = scan?.dates.get(key);
-        if (prior !== undefined) stamp = prior;
-        else {
-            if (scan && scan.attempts++ >= 8) throw new LocalTextError('timestamp_unverified','Too many uncertain file dates.');
-            const system = process.env.SystemRoot;
-            if (!system) throw new LocalTextError('timestamp_unverified','Cannot verify the Windows file date.');
-            const {stdout} = await exec(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),
-                ['-NoLogo','-NoProfile','-NonInteractive','-Command',
-                 '$ErrorActionPreference="Stop"; $f=[IO.FileInfo]::new($env:LEGATUS_DATE_FILE); if (!$f.Exists) {exit 1}; $f.LastWriteTimeUtc.Ticks'],
-                {env:{SystemRoot:system,LEGATUS_DATE_FILE:file},windowsHide:true,timeout:3500,maxBuffer:2048});
-            if (!/^\d+$/.test(stdout.trim()) || versionOf(await lstat(file,{bigint:true})) !== versionOf(info))
-                throw new LocalTextError('timestamp_unverified','The Windows file date could not be verified.');
-            stamp = (BigInt(stdout.trim())-621355968000000000n)*100n;
-            scan?.dates.set(key,stamp);
-        }
+    if (!scan && process.platform==='win32') {
+        scan={dates:new Map()};
+        await observeDates(root,[name],scan);
+    }
+    const info=await lstat(path.join(root,name),{bigint:true});
+    let stamp=info.mtimeNs;
+    if (info.isFile() && process.platform==='win32') {
+        stamp=scan.dates.get(name+':'+versionOf(info));
+        if (stamp===undefined) throw new LocalTextError('timestamp_unverified','Cannot bind the native Windows timestamp.');
     }
     if (info.isFile() && (time === null || stamp > time ||
         tieName !== undefined && stamp === time && name > tieName)) {
@@ -103,7 +123,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
         cursors.delete(cursor);
         clearTimeout(scan.timer);
     } else {
-        scan = { identity, contains, after, time, modifiedAfterName, directory: await opendir(root, {encoding:'buffer'}), dates:new Map(), attempts:0, items: [], unreadable: 0, done: false };
+        scan = { identity, contains, after, time, modifiedAfterName, directory: await opendir(root, {encoding:'buffer'}), dates:new Map(), items: [], unreadable: 0, done: false };
     }
     let retained = false;
     try {
@@ -111,6 +131,8 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
         const deadline = performance.now() + 2000;
         let scanned = 0;
         if (!scan.items.length) {
+            scan.dates.clear();
+            const names=[];
             while (!scan.done && scanned < 5000 && performance.now() <= deadline) {
                 const entry = await scan.directory.read();
                 if (!entry) { scan.done = true; break; }
@@ -120,6 +142,12 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
                     const filename = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(entry.name);
                     if (!validResultName(filename) || scan.after !== undefined && filename <= scan.after ||
                         scan.contains !== undefined && !filename.includes(scan.contains)) continue;
+                    names.push(filename);
+                } catch { scan.unreadable++; }
+            }
+            await observeDates(root,names,scan);
+            for (const filename of names) {
+                try {
                     const metadata = await resultMetadata(root, filename, scan.time, scan.modifiedAfterName, scan);
                     if (metadata) scan.items.push(metadata);
                 } catch { scan.unreadable++; }
@@ -140,7 +168,7 @@ async function listResults(root, cursors, { name, contains, modifiedAfter, modif
         if (await directoryIdentity(root) !== identity) throw new LocalTextError('result_source_changed', 'Restart the result scan.');
         const complete = scan.done && !scan.unreadable;
         const more = scan.items.length > 0 || !scan.done;
-        const segmented = cursor !== undefined || !scan.done;
+        const segmented = cursor !== undefined || !complete || process.platform === 'win32' && scan.dates.size > 128;
         let nextCursor;
         if (segmented && more) {
             if (cursors.size >= 8) {

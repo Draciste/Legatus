@@ -59,12 +59,16 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal ((Write-LocalApiResult $body @{} 'application/json' $null).receipt.responseOutputKinds -join ',') $fixture[1] "Tool classification $($fixture[1])"
     }
     $sharedCases = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'output-contracts.json') | ConvertFrom-Json -AsHashtable
-    Assert-Equal $sharedCases.Count 17 'Shared output corpus size'
+    Assert-Equal $sharedCases.Count 62 'Shared output corpus size'
     foreach ($case in $sharedCases) {
         $raw = ConvertTo-Json -InputObject $case[0] -Depth 10 -Compress
         $body = $known.Replace('[]', '[' + $raw + ']')
         $received = (Write-LocalApiResult $body @{} 'application/json' $null).receipt
         Assert-Equal ($received.responseOutputKinds -join ',') $case[1] "Shared $($case[0].type) $($case[1])"
+        if ($case[1] -eq 'tool-unverified') {
+            Assert-Equal $received.outputReview[0].index 0 'Unverified output needs a review index'
+            Assert-Equal $received.outputReview[0].type $case[0].type 'Review preserves the item type'
+        }
     }
     foreach ($suffix in '', ',"output":1', ',"output":[{"type":"message","content":[{"type":"output_text","text":false}]}]') {
         $body = '{"object":"response","id":"resp_fixture","status":"completed"' + $suffix + '}'

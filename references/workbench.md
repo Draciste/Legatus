@@ -32,6 +32,12 @@ suggests `result.read`. A negated request like `nechci smazat soubor`
 can return no suggestion. Try an exact action name for its description.
 `update.skip`, `update.snooze` and `update.remind` point to local
 [CLI help](updates.md#respond-to-one-offer). Discovery leaves decisions intact.
+Prefer a full operation ID for a nested resource. For example, try
+`skills.versions.delete` for an individual version or
+`files.list, nikoliv files.delete` for a read with an explicit exclusion.
+Aliases and Czech or English suggestions are advisory. Resolve ambiguous
+requests before taking action. The local `funding` command compares supplied
+observations and cannot fetch a balance by itself.
 For checkpoint recovery, conflicting resource IDs or invalid times can
 prevent a proposed command. Reconcile the original job before proceeding.
 
@@ -117,6 +123,12 @@ with a complete key set. A different model identifier can also reflect an
 alias resolving to a specific snapshot. Review it before drawing conclusions.
 `invalidRetryIds` marks rows missing the minimum endpoint fields. Resolve these
 before writing a retry file. This check covers a subset of the API schema.
+A conflicting transfer status or impossible terminal chronology stops the
+plan. Inspect every rejected row before preparing a new file. Preserve the
+developer role on `additional_tools`, the original `previous_response_id`
+and any requested effort, including `reasoning_effort` in Chat Completions.
+A custom ID alone cannot establish that the answer belongs to that context.
+Use distinct visible keys and keep their original spelling.
 
 ## Structured audit findings and benchmark
 
@@ -147,6 +159,9 @@ measures misses, false positives, runtime, measured usage when supplied,
 and billed USD per mechanically matched candidate when a comparable actual cost is known. The historical field name is retained for compatibility. To claim cost per substantiated finding, review that the evidence supports this claim on this revision and use the number that pass that review as the denominator.
 `profile` can encode the model, effort and mode. Billing and elapsed time
 are supplied by the caller. The benchmark reads local results and sends no jobs.
+Distinct labels that become identical after Unicode normalization, removal
+of invisible formatting or whitespace folding are rejected. Inspect each
+sample's `references`. Placeholder text such as `None.` supplies no evidence.
 
 Use 1–128 ASCII letters, digits, underscores, dots or hyphens for finding
 IDs, including expected IDs. Inspect `repetitionsByCase`. The `comparable`
@@ -381,6 +396,10 @@ include later filenames at the same instant. This tie-breaker does not turn a
 filename scan into a chronological feed. Keep the same filters and
 pass `nextAfter` as `after` to continue in filename order. For a large scan, pass
 the returned `nextCursor` as `cursor` without repeating the original filters.
+This also applies to scans with unreadable entries. A final null continuation
+with incomplete coverage requires review. Windows checks native UTC file
+times in batches, including dates outside the usual Unix range. Large
+Windows pages may retain a cursor even after the directory was scanned.
 Continue even if that segment has no matches. When no cursor is present
 and `hasMore` is true, follow `nextAfter` even on a complete scan. A missing
 or repeated continuation leaves coverage incomplete. Refresh metadata with

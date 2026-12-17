@@ -29,8 +29,14 @@ export function implemented(code, name) {
   // Reject empty callbacks and immediate no-op returns. This guard only
   // covers our declaration style. Paired behaviour tests check the results.
   const body = registration[3].replace(/^\s*\{?(\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$)|;)*/, '');
-  if (/^(?:if\s*\(\s*(?:false|0)\s*\)|(?:[\w$]+\.)+[\w$]+\s*\)|(?:await\s+)?\w+\.test\(\s*(['"]).*?\1\s*\))/.test(body)) return false;
-  if (/^(?:return\b\s*(?:[;\n}]|undefined\b)|assert\.(?:deepE|e)qual\(\s*(\d+|true|false|null)\s*,\s*\1\s*[,)]|(?:const|let|var)\s+[^;\n]+;\s*return\s*[;}])/.test(body)) return false;
+  // Limited to our registration syntax. A passing result is also required
+  // from the runner. Do not drop a later assertion after a harmless prefix.
+  const statements=body.split(/^\}\s*\);/m,1)[0].trim();
+  if (/^(?:if\s*\(\s*(?:false|0)\s*\)|(?:[\w$]+\.)+[\w$]+\s*\)|(?:await\s+)?\w+\.test\(\s*(['"])[^'"\n]*\1\s*\))/.test(body)) return false;
+  if (/^(?:return\s+)?(?:await\s+)?Promise\.resolve\([^()]*\)\s*;?\s*[})]/.test(body)) return false;
+  if (/^(?:(?:const|let|var)\s+[^;\n]+;|\w+\+\+;|\s)*return\s*(?:[;\n}]|undefined\b)/.test(body)) return false;
+  if (/^assert\.(?:deepE|e|strictE)qual\(\s*(\d+|true|false|null|['"][^'"]*['"])\s*,\s*\1\s*[,)]/.test(body) &&
+      !/\b(?:assert\b|throw\b)/.test(statements.slice(statements.indexOf(')')+1))) return false;
   return !!body && !/^(?:\}|return(?:[ \t]*(?:(?:true|false|null|undefined|[-+]?\d+)\b[ \t]*)?(?:;|\n|\}))|(?:true|false|null|undefined|[-+]?\d+)\s*\))/.test(body);
 }
 
@@ -70,7 +76,14 @@ export default async function* qualify(events) {
       violations.push({name, issue:'unexpected skip or todo'});
       continue;
     }
-    if (data.nesting !== 0) continue;
+    if (data.nesting !== 0) {
+      // Subtests include computed names. Use their actual event location.
+      if (!texts.has(source)) texts.set(source, readFileSync(source,'utf8').split(/\r?\n/));
+      const body=texts.get(source).slice(data.line-1,data.line+8).join('\n').slice(data.column-1);
+      const child=body.replace(/^(?:\w+\.)?test\(\s*(?:['"][^'"]+['"]|[\w$]+)\s*,/, "test('child',");
+      if (child===body || !implemented(child,'child')) violations.push({name,issue:'unrecognized or empty executed subtest'});
+      continue;
+    }
     if (source !== (entry === adapter ? maintenance : entry) || !required.get(entry)?.has(name)) {
       violations.push({name, issue:'unexpected source, name or duplicate'});
       continue;

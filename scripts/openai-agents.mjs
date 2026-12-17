@@ -20,6 +20,7 @@ import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinP
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { visibleText, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
@@ -600,6 +601,11 @@ function modelIdentifier(value) {
     return typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/.test(value);
 }
 
+function modelMetadata(model) {
+    return model?.object==='model' && modelIdentifier(model.id) &&
+        (model.created===undefined || Number.isSafeInteger(model.created) && model.created>=0) &&
+        (model.owned_by===undefined || visibleText(model.owned_by));
+}
 function safeModel(value) { return modelIdentifier(value) ? value : undefined; }
 
 function identifier(value) {
@@ -803,6 +809,7 @@ function assertRepresentation(response, statuses = [200]) {
 
 function recordResponseStorage(receipt, response) {
     if (typeof receipt.storeRequested !== 'boolean') return;
+    if (receipt.storeVerification==='conflicting' || typeof response.store!=='boolean' && receipt.storeVerification) return;
     if (typeof response.store === 'boolean') receipt.storeObserved = response.store;
     receipt.storeVerification = typeof response.store !== 'boolean' ? 'not-reported'
       : receipt.storeRequested === response.store ? 'matching' : 'conflicting';
@@ -1126,7 +1133,7 @@ function compareAttachment(input, output) {
         if (key !== 'mime' && !key.startsWith('unverified-')) shared = true;
     }
     const fields = ['detail', 'filename'].filter(field => input[field] != null);
-    if (fields.some(field => output[field] != null && input[field] !== output[field])) return 'mismatch';
+    if (fields.some(field => output[field] != null && !isDeepStrictEqual(input[field], output[field]))) return 'mismatch';
     return shared && fields.every(field => output[field] != null) ? 'verified' : 'partial';
 }
 
@@ -1153,11 +1160,33 @@ function matchConversationItems(submitted, returned) {
     return canMatch(true) ? 'partial' : 'mismatch';
 }
 
+function citationLocations(parts) {
+    let offset=0;
+    const locations=[];
+    for (const p of parts) {
+        if (p.annotations!=null && !Array.isArray(p.annotations)) return null;
+        for (const a of p.annotations ?? []) {
+            if (!plainObject(a)) return null;
+            const loc={...a};
+            for (const k of ['index','start_index','end_index']) {
+                if (!Object.hasOwn(a,k)) continue;
+                if (!Number.isSafeInteger(a[k]) || a[k]<0 || a[k]>p.text.length ||
+                    /[\uDC00-\uDFFF]/u.test(p.text[a[k]]??'')) return null;
+                loc[k]+=offset;
+            }
+            locations.push(loc);
+        }
+        offset+=p.text.length;
+    }
+    return locations;
+}
 function compareConversationContent(input, output) {
     const text = conversationText(input);
     if (text !== undefined) {
         if (text !== conversationText(output)) return 'mismatch';
         if (Array.isArray(input) && Array.isArray(output)) {
+            const left=citationLocations(input), right=citationLocations(output);
+            if (!left || !right || !isDeepStrictEqual(left, right)) return 'mismatch';
             const runs = parts => {
                 const groups = [];
                 for (const p of parts) {
@@ -1181,6 +1210,7 @@ function compareConversationContent(input, output) {
         const received = output[index];
         if (!plainObject(part) || !plainObject(received)) return 'mismatch';
         if (isConversationText(part)) {
+            if (!isDeepStrictEqual(part.annotations??[], received.annotations??[])) return 'mismatch';
             if (part.text !== received.text || (part.type && received.type && part.type !== received.type)) return 'mismatch';
         } else {
             if (part.type !== received.type) return 'mismatch';
@@ -1203,23 +1233,23 @@ function compareConversationInput(input, output) {
     }
     const type = input.type ?? (typeof input.role === 'string' ? 'message' : undefined);
     if (input.status != null && output.status != null && input.status !== output.status) return 'mismatch';
-    if (input.status != null && output.status == null) return 'partial';
+    const missingStatus = input.status != null && output.status == null;
     if (type !== output.type || (input.id != null && input.id !== output.id)) return 'mismatch';
     if (type === 'message') {
         if (input.role !== output.role || (input.phase != null && output.phase != null && output.phase !== input.phase)) {
             return 'mismatch';
         }
         const content = compareConversationContent(input.content, output.content);
-        return content === 'verified' && input.phase != null && output.phase == null ? 'partial' : content;
+        return content === 'verified' && (missingStatus || input.phase != null && output.phase == null) ? 'partial' : content;
     }
     if (input.call_id != null && input.call_id !== output.call_id) return 'mismatch';
     if (!['function_call', 'function_call_output'].includes(type)) return 'partial';
-    const fields = ['name', 'namespace'].filter(field => input[field] != null);
-    if (fields.some(field => output[field] != null && input[field] !== output[field])) return 'mismatch';
+    const fields = ['name', 'namespace','caller','async'].filter(field => input[field] != null);
+    if (fields.some(field => output[field] != null && !isDeepStrictEqual(input[field], output[field]))) return 'mismatch';
     const content = type === 'function_call'
         ? compareJsonArguments(input.arguments, output.arguments)
         : compareConversationContent(input.output, output.output);
-    return content === 'verified' && fields.some(field => output[field] == null) ? 'partial' : content;
+    return content === 'verified' && (missingStatus || fields.some(field => output[field] == null)) ? 'partial' : content;
 }
 
 function describeConversationVerification(receipt, items, partial = false) {
@@ -1409,6 +1439,9 @@ function matchesVectorFilter(filter, attributes, depth = 0) {
 
 // Keep numeric runs, punctuation inside numbers, signs and distinct number boundaries.
 export function transcriptMatches(left,right) {
+    // Preserve case in unit symbols and keep prefix/logical operators.
+    const symbols = v => Array.from(v.normalize('NFC').matchAll(/(?<!\p{L})(?:[kKMmGgTµμnu][BbWVAJ](?:ps|h)?|[kKMmGgTµμnu]?Hz|(?<=\d\s?)[BbWVAJ])(?!\p{L})|!(?=[=\p{L}\d_])/gu),m=>m[0]);
+    if (JSON.stringify(symbols(left))!==JSON.stringify(symbols(right))) return false;
     const normalize = value => {
         const s = value.normalize('NFC').toLowerCase().replace(/−/g,'-');
         // Keep word boundaries and semantic punctuation even if captions
@@ -1575,7 +1608,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
         return;
     }
     if (action === 'models.retrieve') {
-        if (result?.object !== 'model' || result.id !== id) throw Error('API result does not identify the requested Model.');
+        if (!modelMetadata(result) || result.id !== id) throw Error('API result does not identify the requested Model.');
         return;
     }
     const createsConversationItems = action === 'conversations.items.create';
@@ -1593,13 +1626,15 @@ function verifyResult(action, id, params, result, operation, receipt) {
             const parents = { 'conversations.items.list':'conversation_id','containers.files.list':'container_id',
                 'vectorstores.files.list':'vector_store_id','responses.inputitems.list':'response_id',
                 'sessions.artifacts.list':'session_id','uploads.parts.list':'upload_id' };
-            const parent = parents[action];
-            if (parent && id && result.data.some(row => row?.[parent] != null && row[parent] !== id))
+            const owner=listOwners[action];
+            const parent = owner?.[1] ?? (action.includes('.turns.') ? 'turn_id' : parents[action]);
+            if (parent && id && result.data.some(row => (owner || row?.[parent] != null) && row?.[parent] !== id ||
+                owner?.[2] && row?.[owner[2]]!==params[owner[2]]))
                 (limitConflict.also ??= []).push('parent-mismatch');
             if (action !== 'files.list') return limitConflict;
         }
         if (action === 'models.list' && (result.object !== 'list' ||
-            result.data.some(model => model?.object !== 'model' || !modelIdentifier(model.id)) ||
+            result.data.some(model => !modelMetadata(model)) ||
             new Set(result.data.map(model => model.id)).size !== result.data.length)) {
             throw Error('Expected a list of Model objects.');
         }
@@ -1745,8 +1780,9 @@ function verifyResult(action, id, params, result, operation, receipt) {
             }
         }
         if (result.segments?.length && result.segments.every(part => typeof part.text === 'string')) {
-            const same = transcriptMatches(result.text,result.segments.map(part => part.text).join(''));
-            receipt.transcriptTextComparison = { state: same ? 'normalized-match' : 'review', advisoryOnly: true };
+            const joined=result.segments.map(part=>part.text).join('');
+            const same = transcriptMatches(result.text,joined);
+            receipt.transcriptTextComparison = { state: same ? 'normalized-match' : 'review', exact:joined===result.text, advisoryOnly: true };
         }
         const issues = [];
         for (const layer of ['segments','words']) {
@@ -1954,7 +1990,18 @@ function recordResponseOutputVerification(receipt, reason) {
 function recordResponseOutput(receipt, response) {
     const reason = responseOutputIssue(response);
     if (reason || response.status === 'completed') recordResponseOutputVerification(receipt, reason);
-    if (!reason && response.status === 'completed') receipt.responseOutputKinds = responseOutputKinds(response);
+    if (!reason && response.status === 'completed') {
+        receipt.responseOutputKinds = responseOutputKinds(response);
+        if (receipt.responseOutputKinds.includes('tool-unverified')) {
+            receipt.outputReview = [];
+            for (let i=0;i<response.output.length && receipt.outputReview.length<12;i++) {
+                const item=response.output[i];
+                if (responseOutputKinds({output:[item]}).includes('tool-unverified'))
+                    receipt.outputReview.push({index:i, type:item.type, field:item.type.endsWith('_output') && !['local_shell_call_output','tool_search_output'].includes(item.type) && !item.call_id ?
+                        'call_id' : item.type==='mcp_call' && item.status!=='completed' ? 'status' : 'payload', verifier:'local-contract'});
+            }
+        }
+    }
 }
 
 function recordResponseModel(receipt, reportedModel) {
@@ -2014,7 +2061,7 @@ function recordNextStep(receipt, status, session) {
         ['mismatch', 'not-reported'].includes(budget?.verification) ||
         ['invalid', 'over-limit'].includes(budget?.consumptionState) ||
         receipt.modelIdentity?.state?.startsWith('invalid-') ||
-        receipt.responseOutputKinds?.some(kind => ['approval-required', 'tool-failed', 'tool-pending', 'tool-unverified', 'tool-call'].includes(kind)) ||
+        receipt.responseOutputKinds?.some(kind => ['empty','approval-required', 'tool-failed', 'tool-pending', 'tool-unverified', 'tool-call'].includes(kind)) ||
         receipt.requestedModel && receipt.requestedModel !== receipt.reportedModel ||
         receipt.requestedEffort && receipt.requestedEffort !== receipt.reportedEffort ||
         receipt.storeVerification === 'conflicting' || receipt.responseOutputVerification?.state === 'unverified' ||
@@ -2156,7 +2203,14 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         if (triggers) {
             if (!/^apirun_[A-Za-z0-9_-]{1,235}$/.test(data?.agent_trigger_run_id ?? '')) throw Error('Accepted trigger has no valid run ID.');
             receipt.workspaceRunId = data.agent_trigger_run_id;
-            receipt.resourceStatus = 'accepted';
+            const conflict = data.api_trigger_id!=null && data.api_trigger_id!==id ||
+                data.error!=null || ['failed','cancelled','expired','incomplete'].includes(data.status);
+            if (conflict) {
+                receipt.resourceStatusClassification='unverified';
+                receipt.workspaceStatusIssue='trigger-receipt-conflict';
+                receipt.observedResourceStatus=safeToken(data.status);
+                process.exitCode=1;
+            } else receipt.resourceStatus = 'accepted';
             try { await record('workspace_run_observed'); }
             catch (error) { warnings.push({ resource: 'checkpoint', phase: 'workspace_run_observed', ...errorDetails(error) }); }
             receipt.conversationLinkVerification = workspaceConversationLink(data.conversation_url);
@@ -2836,6 +2890,7 @@ async function runApiInvocation(client, invocation, emit) {
                 }
                 if (state.resourceStatus) receipt.resourceStatus = state.resourceStatus;
                 streamContent.observe(event);
+                if (typeof event.response?.store==='boolean') recordResponseStorage(receipt,event.response);
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
                     recordResponseOutput(receipt, event.response);
                     receipt.streamContentVerification = streamContent.verify(event.response,

@@ -24,6 +24,9 @@ export function checkUploadMetadata(value, expected = {}) {
 }
 
 export function checkFileMetadata(file) {
+    if (file.status!==undefined && !['uploaded','processed','error'].includes(file.status) ||
+        file.expires_at!=null && (!Number.isSafeInteger(file.expires_at) || file.expires_at<file.created_at) ||
+        file.status_details!=null && typeof file.status_details!=='string') throw Error('Unverified File metadata or status.');
     if (file.bytes !== null && (!Number.isSafeInteger(file.bytes) || file.bytes < 0)) {
         throw Error('File metadata does not contain a valid byte count.');
     }

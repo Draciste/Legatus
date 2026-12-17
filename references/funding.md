@@ -73,7 +73,8 @@ Unknown amounts are `null`. A confirmed zero or negative amount keeps its sign.
 `freePortion` remains unknown even for a visible total. For separately
 supplied observations use `evidence` (`observed`, `estimated` or `unknown`),
 `platform-balance` for an organization total and `platform-grant` with an
-optional `grantId` for a specific grant. Legacy positive reports without an
+a stable grant identifier (`grantId`) for a specific grant. The input
+format still accepts rows lacking this ID for historical comparisons. Legacy positive reports without an
 evidence type can still be compared numerically as `reported`. They cannot
 verify the total. Keep an estimate's basis, movements and uncertainty with
 the task. Never treat a token allowance or a workspace balance as API dollars.
@@ -173,7 +174,15 @@ time someone opened the panel. Keep that time with the corresponding row.
 If simultaneous observations disagree or a relevant rejection invalidates a
 positive estimate, reconcile the account before submission. A zero balance
 can be a valid observation without covering any work. A separate grant
-requires its own identity. Do not treat an unlabelled rejection as proof
+requires its own identity. A newer confirmed expiration supersedes an older
+positive row for the same grant, even if the positive row appears last.
+An observed extension with a later effective time can restore eligibility.
+The field `estimateFits` compares one row numerically. Use
+`eligibleEstimateFits` to see whether a current, identified, observed
+row supports that comparison. A null result means the comparison cannot
+establish coverage. Review `warnings`, especially when an apparent grant
+exceeds the organization total. Never add overlapping rows together.
+A daily observation from the previous UTC day remains stale when reopened. Do not treat an unlabelled rejection as proof
 that a particular grant is usable.
 
 An advertised reader may have only declared output fields. Check

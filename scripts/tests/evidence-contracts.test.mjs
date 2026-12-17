@@ -295,7 +295,7 @@ test('WAV structure and transcript agreement remain independent of successful de
             { task: 'transcribe', language: 'czech', duration: 0.004167, text, segments: [segment] });
         assert.equal(exit, 0);
         assert.equal(last.receipt.transcriptSourceAudio?.state, 'measured');
-        assert.deepEqual(last.receipt.transcriptTextComparison, { state, advisoryOnly: true });
+        assert.deepEqual(last.receipt.transcriptTextComparison, { state, exact:false, advisoryOnly: true });
     }
 });
 
@@ -347,5 +347,32 @@ test('model identity and tool outcomes survive the JSON and streaming paths', as
             assert.deepEqual(r.responseOutputKinds,['text',kind]);
             assert.equal(r.nextStep,kind==='structured'?'inspect-output':'review');
         }
+    }
+});
+
+test('file and model metadata agree across routes and over-limit pages retain a parent conflict', async () => {
+    const file = {object:'file',id:'file_a',created_at:80,filename:'a.txt',bytes:4,purpose:'user_data'};
+    const model = {object:'model',id:'fixture',created:123,owned_by:'fixture'};
+    for (const [kind,item,changes] of [
+        ['files',file,[{status:'completed'},{bytes:true},{status_details:{}},{expires_at:79}]],
+        ['models',model,[{created:false},{created:-1},{owned_by:' '},{owned_by:3}]]
+    ]) {
+        for (const fields of [null,...changes]) {
+            const row = {...item,...fields};
+            const list = await send(kind+'.list',{}, {object:'list',has_more:false,data:[row]});
+            const detail = await send(kind+'.retrieve',{id:item.id},row);
+            for (const result of [list,detail]) {
+                assert.equal(result.calls.length,1);
+                assert.equal(result.exit,fields ? 1 : 0,kind+' '+JSON.stringify(fields));
+            }
+        }
+    }
+    const a = {object:'skill.version',id:'a',skill_id:'skill_A'};
+    for(const skill_id of [a.skill_id,'other']) {
+        const res = await send('skills.versions.list',{id:a.skill_id,request:{limit:1}},
+            {object:'list',has_more:false,data:[a,{...a,id:'b',skill_id}]});
+        assert.equal(res.exit,1);
+        assert.equal(res.last.receipt.pagination.reason,'page-limit');
+        assert.deepEqual(res.last.receipt.pagination.also ?? [],skill_id===a.skill_id?[]:['parent-mismatch']);
     }
 });

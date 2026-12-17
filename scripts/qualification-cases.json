@@ -107,7 +107,8 @@
     "image size conflicts retain canvas evidence without publishing the wrong bytes",
     "WAV structure and transcript agreement remain independent of successful decoding",
     "missing cost evidence and unconfirmed requested access do not imply readiness",
-    "model identity and tool outcomes survive the JSON and streaming paths"
+    "model identity and tool outcomes survive the JSON and streaming paths",
+    "file and model metadata agree across routes and over-limit pages retain a parent conflict"
   ],
   "scripts/tests/funding-and-provider.test.mjs": [
     "funding review keeps evidence with its own scope, time, unit and availability",
@@ -227,6 +228,14 @@
     "damaged observations report the cause and rebuild through an explicit refresh",
     "malformed nested dependency cache preserves a valid release observation",
     "external copies compare local inventory bytes even when version numbers agree"
+  ],
+  "scripts/tests/repair-027.test.mjs": [
+    "discovery preserves the exact child and the allowed read in mixed clauses",
+    "value time wins over reread time, daily credit and grant expiry have distinct boundaries",
+    "tool and stream evidence stays bound to its original payload and decision",
+    "a conversation verifies the returned annotation offsets and structural caller identity",
+    "retry publication needs coherent receipts and typed input on every line",
+    "transcript and benchmark comparisons preserve meaningful distinctions"
   ],
   "scripts/tests/result-contract-matrix.test.mjs": [
     "cursor checks cover all item routes, including compatible nullable item IDs",

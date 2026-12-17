@@ -178,6 +178,17 @@ Handle refusals, tool calls and incomplete results before schema validation.
 
 ## Streams, deferred work and recovery
 
+For a completed response, distinguish final text, a structured result and
+an unresolved tool operation. Progress text alone leaves no usable answer.
+A tool timeout overrides a zero exit code. Check the index, field and
+verifier in `outputReview` for an unverified result. PowerShell can refer
+PNG verification to the Node reader. Media URL and Base64 syntax checks
+do not establish content identity. The bounded schema check does not fetch
+references or validate arbitrary instances. Check the returned annotations
+and function caller when replaying conversation items. If an observed
+stream prefix or storage claim conflicts with the final response, reconcile
+that attempt using its ID before considering any new write.
+
 ```powershell
 $request = @{ model = $model; input = $brief; stream = $true; store = $false }
 & $api responses.create -Request $request -CheckpointPath $newReceipt -EventFile $newEvents

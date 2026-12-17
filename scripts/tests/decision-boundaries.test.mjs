@@ -164,7 +164,7 @@ test('credit decisions use the time of the balance and not the time the panel wa
 
 test('confirmed text cannot clear malformed tool output or an unresolved call', () => {
     const corpus = JSON.parse(readFileSync(new URL('./output-contracts.json',import.meta.url),'utf8'));
-    assert.equal(corpus.length,17);
+    assert.equal(corpus.length,62);
     for (const [item,expected] of corpus) {
         const response = {status:'completed',output:[item]};
         assert.equal(responseOutputIssue(response),undefined,item.type);

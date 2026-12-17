@@ -154,6 +154,10 @@ test('SSE envelope and completed parts bind to terminal output and checkpoint re
     const jobsEntry = fileURLToPath(new URL('../openai-jobs.ps1', import.meta.url));
     const jobs = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', jobsEntry, dir, '-WithNext'],
         { timeout: 30000, encoding: 'utf8', windowsHide: true });
+    if (jobs.error?.code==='ENOENT') {
+        t.diagnostic('Skipped checkpoint recovery only. PowerShell 7 is unavailable.');
+        return;
+    }
     assert.equal(jobs.status, 0, jobs.stderr);
     const job = JSON.parse(jobs.stdout).find(row => path.basename(row.checkpoint) === 'part.jsonl');
     assert.equal(job.outcome, 'response-output-unverified');

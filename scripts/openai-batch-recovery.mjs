@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
-import { responseOutputIssue, responseOutputKinds, visibleText } from './openai-stream-integrity.mjs';
+import { responseOutputIssue, responseOutputKinds, visibleText, replayTool, mediaUrl, inputPart } from './openai-stream-integrity.mjs';
 import { embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
 import { verifyImageStructure, rasterFormat, imageSizeEvidence } from './openai-image-structure.mjs';
 
@@ -58,8 +58,10 @@ async function scanArtifact(artifact, onRow, signal) {
         if (!text.trim()) return;
         if (++rows > maxRows) throw Error('JSONL exceeds 50,000 data rows.');
         const row = parseBatchJson(text);
-        if (typeof row?.custom_id !== 'string' || !row.custom_id.length || row.custom_id.length > 1024) {
-            throw Error('JSONL contains an invalid custom_id.');
+        if (typeof row?.custom_id !== 'string' || !visibleText(row.custom_id) || row.custom_id.length > 1024) {
+            const codes = typeof row?.custom_id === 'string' && !visibleText(row.custom_id) ?
+                [...row.custom_id.slice(0,12)].map(c=>'U+'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')) : [];
+            throw Error('JSONL contains an invalid custom_id.' + (codes.length ? ' ' + codes.join(' ') : ''));
         }
         await onRow(row, text.trimEnd());
     }
@@ -123,8 +125,17 @@ function functionCall(call) {
     if (!object(call) || !nonblank(call.name) || typeof call.arguments !== 'string') return false;
     try { return object(parseApiJson(call.arguments, { preserveNumbers: true })); } catch { return false; }
 }
+function validChatCalls(calls) {
+    const ids = new Set();
+    return nonemptyRows(calls, call => {
+        if (!visibleText(call?.id) || ids.has(call.id)) return false;
+        ids.add(call.id);
+        return call.type === 'function' ? functionCall(call.function) :
+            call.type === 'custom' && visibleText(call.custom?.name) && typeof call.custom?.input === 'string';
+    });
+}
 function promptCount(prompt) {
-    if (typeof prompt === 'string') return 1;
+    if (typeof prompt === 'string') return visibleText(prompt) ? 1 : -1;
     if (!Array.isArray(prompt) || !prompt.length) return -1;
     const tokens = a => Array.isArray(a) && a.length && a.every(t => Number.isSafeInteger(t) && t >= 0);
     if (tokens(prompt)) return 1;
@@ -148,14 +159,7 @@ function completionOutput(body, expected, chat) {
         if (reason === 'length' || reason === 'content_filter') kinds.add('nonfinalResponses');
         else if (chat && nonblank(message.refusal)) kinds.add('refusalResponses');
         else if (chat && ['tool_calls', 'function_call'].includes(reason)) {
-            const ids = new Set();
-            const valid = reason === 'function_call' ? functionCall(message.function_call) :
-                nonemptyRows(message.tool_calls, call => {
-                    if (!nonblank(call?.id) || ids.has(call.id)) return false;
-                    ids.add(call.id);
-                    return call.type === 'function' ? functionCall(call.function) :
-                        call.type === 'custom' && nonblank(call.custom?.name) && typeof call.custom?.input === 'string';
-                });
+            const valid = reason === 'function_call' ? functionCall(message.function_call) : validChatCalls(message.tool_calls);
             if (!valid) return 'invalidResponseOutputs';
             kinds.add('toolActionResponses');
         } else if (reason === 'stop') {
@@ -252,12 +256,18 @@ function checkBinding(index, row, endpoint, expected) {
         : usage === 'invalid' ? 'invalid-response-usage' : undefined;
     if (!expected || !body) return review;
     for (const [key, requested, reported] of [['model', expected.model, body.model],
-        ['effort', expected.effort, body.reasoning?.effort]]) {
+        ['effort', expected.effort, completion ? body.reasoning_effort : body.reasoning?.effort]]) {
         const state = !nonblank(requested) ? 'not-requested' : !nonblank(reported) ? 'not-reported'
             : reported === requested ? 'exact' : 'different-identifier';
         const label = key + '-' + state;
         index.parameters[label] = (index.parameters[label] ?? 0) + 1;
         if (state === 'different-identifier' || state === 'not-reported' || key === 'model' && state === 'not-requested') review ??= label;
+    }
+    if (endpoint === '/v1/responses' && expected.previous != null) {
+        const label = body.previous_response_id === undefined ? 'previous-not-reported' :
+            nonblank(expected.previous) && body.previous_response_id === expected.previous ? 'previous-exact' : 'previous-mismatch';
+        index.parameters[label] = (index.parameters[label] ?? 0)+1;
+        if (label!=='previous-exact') review ??= label;
     }
     if (endpoint === '/v1/responses' && expected.store !== undefined) {
         const label = typeof expected.store !== 'boolean' ? 'store-invalid-request' :
@@ -278,12 +288,69 @@ function finishBindings(index, checks, issues, rows) {
 }
 
 // Minimum input check only. Never infer retry permission from a bad output.
+function retryInput(x) {
+    if (!object(x) || !visibleText(x.type)) return false;
+    if (x.type==='additional_tools') return x.role==='developer' && Array.isArray(x.tools) && x.tools.every(replayTool);
+    if (Object.hasOwn(x,'role')) return false;
+    switch(x.type) {
+        case 'program_output': return [x.id,x.call_id].every(visibleText) && typeof x.result==='string' && ['completed','incomplete'].includes(x.status);
+        case 'program': return [x.code,x.call_id,x.fingerprint,x.id].every(visibleText);
+        case 'function_call_output': case 'custom_tool_call_output':
+            return (x.call_id==null && x.type==='function_call_output'||visibleText(x.call_id)) &&
+                (typeof x.output==='string'||nonemptyRows(x.output,inputPart));
+        case 'item_reference': return visibleText(x.id);
+        case 'function_call': return visibleText(x.name) && visibleText(x.call_id) && typeof x.arguments==='string';
+        case 'custom_tool_call': return visibleText(x.name) && visibleText(x.call_id) && typeof x.input==='string';
+        case 'computer_call_output': return visibleText(x.call_id) && x.output?.type==='computer_screenshot' &&
+            (visibleText(x.output.file_id)||mediaUrl(x.output.image_url));
+        case 'mcp_approval_response': return visibleText(x.approval_request_id) && typeof x.approve==='boolean';
+        default: return Object.keys(x).length>1 && (x.id==null || visibleText(x.id)) && ['reasoning','compaction',
+            'computer_call','code_interpreter_call','web_search_call','file_search_call','image_generation_call','shell_call',
+            'local_shell_call','shell_call_output','local_shell_call_output','mcp_call','mcp_list_tools','mcp_approval_request',
+            'apply_patch_call','apply_patch_call_output','tool_search_call','tool_search_output','clock_call','clock_call_output',
+            'current_time_reminder','reasoning_deadline','video_read_call','video_read_call_output','video_metadata_call','video_metadata_call_output'].includes(x.type);
+    }
+}
+function retryField(endpoint,body) {
+    for (const [k,min,max] of [['temperature',0,2],['top_p',0,1]]) {
+        if (body[k]==null) continue;
+        // parseBatchJson preserves unrepresentable numeric literals. Keep the original line untouched.
+        const raw=JSON.isRawJSON(body[k]) ? body[k].rawJSON : undefined;
+        const v=raw===undefined?body[k]:Number(raw);
+        if (!Number.isFinite(v) || v < min || v > max) return k;
+        if (raw) {
+            // At a rounded integer boundary, compare the significant digits before accepting.
+            const digits = raw.split(/e/i)[0].replace(/[-.]/g,'').replace(/^0+|0+$/g,'');
+            if (raw.startsWith('-') && digits || v === max && digits[0] === String(max) && digits.length > 1) return k;
+        }
+    }
+    if (body.parallel_tool_calls!=null && typeof body.parallel_tool_calls!=='boolean') return 'parallel_tool_calls';
+    if (body.include!=null && (!Array.isArray(body.include)|| !body.include.every(visibleText))) return 'include';
+    if (body.tools!=null) {
+        if (!Array.isArray(body.tools)) return 'tools';
+        const i=body.tools.findIndex(t=>endpoint==='/v1/chat/completions' && ['function','custom'].includes(t?.type)
+            ? !replayTool({...t[t.type],type:t.type}) : !replayTool(t));
+        if (i>=0) return 'tools['+i+']';
+    }
+    if (endpoint==='/v1/responses' && Array.isArray(body.input)) {
+        const i=body.input.findIndex(x=>x?.type && x.type!=='message' && !retryInput(x));
+        if (i>=0) return 'input['+i+']';
+    }
+    if (!retryShape(endpoint,body)) return endpoint.includes('chat/') ? 'messages' : endpoint.includes('completions') ? 'prompt' : 'input';
+}
 function retryShape(endpoint, body) {
-    const message = x => object(x) && ['user','developer','system','assistant','tool','function'].includes(x.role) &&
+    const chat = endpoint === '/v1/chat/completions';
+    const message = x => object(x) && (['user','developer','system','assistant'].includes(x.role) ||
+        chat && (x.role === 'tool' && visibleText(x.tool_call_id) || x.role === 'function' && visibleText(x.name))) &&
+        (x.tool_calls == null || chat && x.role === 'assistant' && validChatCalls(x.tool_calls)) &&
+        (x.function_call == null || chat && x.role === 'assistant' && functionCall(x.function_call)) &&
         (visibleText(x.content) || Array.isArray(x.content) && x.content.length > 0 &&
             x.content.every(v => object(v) && nonblank(v.type) &&
-                (!['text','input_text','output_text'].includes(v.type) || visibleText(v.text))) ||
-            x.role === 'assistant' && Array.isArray(x.tool_calls) && x.tool_calls.length > 0);
+                (v.type.startsWith('input_') && v.type!=='input_audio' ? inputPart(v) :
+                    v.type==='image_url' ? mediaUrl(v.image_url?.url) :
+                    v.type==='input_audio' ? visibleText(v.input_audio?.data) && visibleText(v.input_audio?.format) :
+                    ['text','output_text'].includes(v.type) && visibleText(v.text))) ||
+            x.role === 'assistant' && x.content == null && (x.tool_calls != null || x.function_call != null));
     if (['max_output_tokens','max_tokens','max_completion_tokens','n'].some(key =>
         Object.hasOwn(body,key) && (!Number.isSafeInteger(body[key]) || body[key] <= 0)) ||
         (body.model !== undefined && !nonblank(body.model)) ||
@@ -300,17 +367,18 @@ function retryShape(endpoint, body) {
                 !['none','minimal','low','medium','high','xhigh','max'].includes(body.reasoning.effort))) return false;
         const valid = visibleText(body.input) || Array.isArray(body.input) && body.input.length &&
             body.input.every(x => object(x) && (x.type === 'message' || !x.type ? message(x) :
-                nonblank(x.type) && !Object.hasOwn(x,'role') && Object.keys(x).length > 1));
+                retryInput(x)));
         return (nonblank(body.model) || nonblank(body.prompt?.id)) &&
             (valid || body.input == null && (nonblank(body.prompt?.id) || nonblank(body.previous_response_id)));
     }
-    if (endpoint === '/v1/moderations') return supplied(body.input);
+    if (endpoint === '/v1/moderations') return visibleText(body.input) || nonemptyRows(body.input,
+        v=>visibleText(v) || v?.type==='text' && visibleText(v.text) || v?.type==='image_url' && mediaUrl(v.image_url?.url));
     if (imageEndpoints.has(endpoint)) return nonblank(body.prompt) &&
         (endpoint.endsWith('/generations') || supplied(body.images) || supplied(body.image));
     if (!nonblank(body.model)) return false;
-    if (endpoint === '/v1/chat/completions') return Array.isArray(body.messages) && body.messages.length > 0 && body.messages.every(message);
+    if (chat) return (body.reasoning_effort == null || ['none','minimal','low','medium','high','xhigh','max'].includes(body.reasoning_effort)) && Array.isArray(body.messages) && body.messages.length > 0 && body.messages.every(message);
     if (endpoint === '/v1/completions') return promptCount(body.prompt) > 0;
-    return endpoint === '/v1/embeddings' && supplied(body.input);
+    return endpoint === '/v1/embeddings' && promptCount(body.input)>0 && (typeof body.input!=='string' || visibleText(body.input));
 }
 
 function addOutputEvidence(observed, issues, endpoint, row, expected, index) {
@@ -346,8 +414,8 @@ async function batchInputs(artifact, endpoint, signal) {
             format: ['png', 'gif', 'webp', 'jpeg'].includes(body.output_format) ? body.output_format : undefined };
         else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = {
             count: endpoint === '/v1/completions' ? (count < 1 ? -1 : count * promptCount(body.prompt)) : count,
-            model: body.model };
-        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store };
+            model: body.model, effort: body.reasoning_effort };
+        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store, previous: body.previous_response_id };
         original.set(row.custom_id, expected);
     }, signal);
     return original;
@@ -402,11 +470,14 @@ function conflictingRoles(batch) {
 }
 
 function assertReceipt(result) {
+    if (result?.kind != null && result.kind!=='result' || result?.ok===false || result?.success===false)
+        throw Error('Batch transfer did not return a successful result envelope.');
     for (const part of [result,result?.receipt,result?.data]) {
         if (part == null) continue;
-        if (part.error != null || part.outcomeUnconfirmed === true ||
+        if (part.error != null || part.ok === false || part.success === false ||
+            [part.status,part.phase].some(v => ['failed','cancelled','incomplete','error'].includes(v)) || part.outcomeUnconfirmed === true ||
             part.httpStatus != null && (!Number.isInteger(part.httpStatus) || part.httpStatus < 200 || part.httpStatus >= 300) ||
-            ['failed','cancelled','incomplete'].includes(part.resourceStatus))
+            ['failed','cancelled','incomplete','error'].includes(part.resourceStatus))
             throw Error('Batch transfer evidence is inconsistent. Reconcile the original receipt before retrying.');
     }
 }
@@ -453,6 +524,19 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         !terminalStates.has(batch.status)) {
         throw Error('A matching terminal Batch receipt with a valid endpoint and File identities is required.');
     }
+    const stamps = ['created_at','in_progress_at','finalizing_at','cancelling_at','expires_at','expired_at','completed_at','failed_at','cancelled_at'];
+    const terminal = {expired_at:'expired', completed_at:'completed',failed_at:'failed',cancelled_at:'cancelled'};
+    const end = Object.keys(terminal).find(k=>terminal[k]===batch.status);
+    for (const key of stamps) {
+        const v=batch[key];
+        if (v==null) continue;
+        if (!Number.isSafeInteger(v) || v<0 || v<batch.created_at || terminal[key] && terminal[key]!==batch.status ||
+            end && batch[end]!=null && key!=='expires_at' && v>batch[end] ||
+            key==='expired_at' && v<batch.expires_at || key==='finalizing_at' && v<batch.in_progress_at)
+            throw Error('Conflicting Batch timeline at '+key+'.');
+    }
+    if (batch.status==='expired' && (batch.error!=null || batch.errors?.data?.length))
+        throw Error('Inspect Batch errors before retrying.');
     for (const file of wait.data.files ?? []) {
         if (!file.error || !(file.type === 'error' ? error : output)) assertReceipt(file);
         if (!['output', 'error'].includes(file.type) || file.fileId !== batch[file.type + '_file_id'] ||
@@ -502,10 +586,11 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             const state = observed.get(row.custom_id) ?? 'unresolved';
             tally[state]++;
             if (examples[state]?.length < 12) examples[state].push(row.custom_id);
-            if (state === 'expiredUnexecuted' && (!retryShape(batch.endpoint, row.body) || invalidTrace.has(row.custom_id) || (row.id != null && !nonblank(row.id)))) {
+            const field = state==='expiredUnexecuted' && retryField(batch.endpoint,row.body);
+            if (state === 'expiredUnexecuted' && (field || invalidTrace.has(row.custom_id) || (row.id != null && !nonblank(row.id)))) {
                 if (invalidRetryIds.length < 12) {
                     invalidRetryIds.push(row.custom_id);
-                    invalidRetryReasons.push({customId:row.custom_id,reason:invalidTrace.has(row.custom_id) || row.id != null && !nonblank(row.id) ?
+                    invalidRetryReasons.push({customId:row.custom_id,...(field?{field:'body.'+field}:{}),reason:invalidTrace.has(row.custom_id) || row.id != null && !nonblank(row.id) ?
                         'invalid-line-id' : 'invalid-'+batch.endpoint.slice(4).replaceAll('/','-')+'-fields'});
                 }
                 return;

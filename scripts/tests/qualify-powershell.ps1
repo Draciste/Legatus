@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 foreach ($suite in 'delegation','buffered-portability') {
     $platform = if ($suite -eq 'delegation') { 'delegation' } elseif ($IsWindows) { 'windows' } else { 'unix' }
-    $minimum = @{delegation=139; windows=60; unix=69}[$platform]
+    $minimum = @{delegation=139; windows=78; unix=87}[$platform]
     $scriptFile = Join-Path $PSScriptRoot "$suite.test.ps1"
     $output = @(& (Join-Path $PSHOME 'pwsh') -NoProfile -NonInteractive -File $scriptFile)
     if ($LASTEXITCODE) { throw "$suite failed with exit code $LASTEXITCODE" }
@@ -17,6 +17,8 @@ foreach ($suite in 'delegation','buffered-portability') {
     } else {
         @('An empty output array is valid.', 'Batch Cancel did not classify the effect.', 'Tool classification approval-required',
             'Tool classification tool-failed', 'Tool classification tool-pending', 'Tool classification tool-unverified',
+            'Unverified output needs a review index', 'Review preserves the item type',
+            'Shared shell_call_output tool-failed', 'Shared program_output structured', 'Shared program_output tool-unverified',
             'Shared output corpus size', 'Shared mcp_call tool-unverified', 'Shared mcp_call structured',
             'Tool classification structured', 'Tool classification tool-call', 'The Batch recovery ID was lost.')
         if ($IsWindows) { 'Windows Doctor changed its output fields.' } else { 'Native count lost its count.'; 'The buffered helper lost the Batch ID.' }

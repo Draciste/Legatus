@@ -41,7 +41,13 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
         ? '--test-name-pattern=never_in_fixture' : '--test-only';
     await writeFile(nested, "import test from 'node:test'; test('nested assertion', () => { throw Error('decisive assertion executed'); });");
     assert.equal(run().status, 0, 'ordinary development runs can use a filter');
-    assert.notEqual(run('--qualify').status, 0, 'empty pin file');
+    const prerequisites=run('--qualify');
+    assert.notEqual(prerequisites.status,0,'empty pin file');
+    if (spawnSync('pwsh',['-NoProfile','-Command','exit 0'],{timeout:15000}).error?.code==='ENOENT') {
+        assert.match(prerequisites.stderr,/Qualification requires PowerShell 7/);
+        t.diagnostic('Remaining qualification checks require pwsh. Ordinary runner tested.');
+        return;
+    }
     const pins = { 'scripts/tests/top.test.mjs': ['valid fixture'],
         'scripts/tests/nested/nested.test.mjs': ['nested assertion'] };
     const pin = async name => {
@@ -87,7 +93,20 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
     assert.notEqual(skipped.status, 0);
     assert.match(skipped.stderr, /Qualification lacks an executed passing test.*nested\.test\.mjs/);
     await pin('required case');
+    for (const [body,expected] of [
+        ["assert.equal(1,1);",1],
+        ["assert.equal(1,1); assert.equal(Number('5'),5);",0],
+        ["await t.test('nested', () => { assert.equal(Number('5'),5); });",0],
+        ["await t.test('nested', () => { assert.equal(Number('5'),6); });",1]
+    ]) {
+        await writeFile(nested, "import test from 'node:test'; import assert from 'node:assert/strict'; test('required case', async t => { "+body+" });");
+        const result = run('--qualify');
+        assert.equal(result.status,expected,body+' '+result.stdout+result.stderr);
+    }
     for (const code of [
+        "test('required case', async () => Promise.resolve());",
+        "test('required case', t => t.test('empty subtest', () => {}));",
+        "test('required case', () => { let x=0; x++; return; throw Error('lost'); });",
         "test('required case', () => { /* TODO */ });",
         "test('required case', () => { return; throw Error(); });",
         "test('required case', async () => { // disabled\n return false; });",

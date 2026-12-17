@@ -58,7 +58,9 @@ function mcpReplies(dir, requests, { isolatedPath = false, powerShell = '', enve
     });
 }
 
-test('MCP inventories real checkpoints with legacy names and ignores unrelated files', () => fixture(async dir => {
+const pwshTest = { skip: spawnSync('pwsh',['-NoProfile','-NonInteractive','-Command','exit 0'],
+    {windowsHide:true,timeout:15000}).error?.code==='ENOENT' && 'This case requires PowerShell 7 (pwsh on PATH)' };
+test('MCP inventories real checkpoints with legacy names and ignores unrelated files', {skip:pwshTest.skip}, () => fixture(async dir => {
     const client = { responses: { create: () => ({ asResponse: async () => Response.json({ object: 'response',
         id: 'resp_fixture', status: 'completed', store: false, output: [] }) }) } };
     const receipt = path.join(dir, 'obnova 日本 bez přípony');
@@ -69,7 +71,7 @@ test('MCP inventories real checkpoints with legacy names and ignores unrelated f
     assert.deepEqual(JSON.parse(result.content[0].text).jobs.map(row => path.basename(row.checkpoint)), [path.basename(receipt)]);
 }));
 
-test('checkpoint pages preserve corrupted legacy evidence and can advance past foreign logs', () => fixture(async dir => {
+test('checkpoint pages preserve corrupted legacy evidence and can advance past foreign logs', {skip:pwshTest.skip}, () => fixture(async dir => {
     const write = (name, value) => writeFile(path.join(dir, name), value);
     const witness = JSON.stringify({ action: 'responses.create', phase: 'result', clientRequestId: 'legacy',
         resourceId: 'resp_fixture', resourceStatus: 'completed', outcome: 'response.completed',
@@ -225,7 +227,7 @@ test('MCP paged result reading preserves UTF-8 boundaries and expires changed fi
     assert.equal(call({}).structuredContent.code, 'file_too_large');
 }));
 
-test('Workspace keeps admitted runs and distinguishes status and link evidence through MCP', () => fixture(async dir => {
+test('Workspace keeps admitted runs and distinguishes status and link evidence through MCP', {skip:pwshTest.skip}, () => fixture(async dir => {
     const id = 'agtch_fixture';
     const runId = 'apirun_fixture';
     const status = { object: 'workspace_agent.trigger_run', id: runId, api_trigger_id: id, status: 'completed', error: null };
@@ -255,6 +257,12 @@ test('Workspace keeps admitted runs and distinguishes status and link evidence t
         return receipt;
     }
     try {
+        for (const [name,extra] of Object.entries({wrong:{api_trigger_id:'agtch_other'},error:{error:{code:'failure'}},declined:{status:'failed'}})) {
+            const receipt = await call('contradiction-'+name,true,{agent_trigger_run_id:runId,
+                conversation_url:'https://chatgpt.com/c/fixture',...extra},1);
+            assert.equal(receipt.workspaceStatusIssue,'trigger-receipt-conflict');
+            assert.notEqual(receipt.resourceStatus,'accepted');
+        }
         for (const [name, body, exitCode] of statusCases) await call(name, false, body, exitCode);
         for (const [name, link, classification, exitCode] of linkCases) {
             const receipt = await call(name, true, { agent_trigger_run_id: runId, conversation_url: link }, exitCode);
@@ -1064,7 +1072,7 @@ test('recorded Response counts do not become observed costs or benchmark measure
     assert.equal(measured.profiles[0].inputTokens, null);
 });
 
-test('MCP paginates equal-time checkpoints while newer files arrive', () => fixture(async dir => {
+test('MCP paginates equal-time checkpoints while newer files arrive', {skip:pwshTest.skip}, () => fixture(async dir => {
     const stamp = new Date('2025-01-01T00:00:00Z');
     async function add(name, time) {
         const file = path.join(dir, name + '.jsonl');
@@ -1162,7 +1170,7 @@ test('MCP filters count Unicode code points and discover long native names', () 
     }
 }));
 
-test('recovery enforces resource roles, aliases and times before recommending a command', () => fixture(async dir => {
+test('recovery enforces resource roles, aliases and times before recommending a command', {skip:pwshTest.skip}, () => fixture(async dir => {
     const common = {action:'responses.retrieve',clientRequestId:'inv1',phase:'response_received',requestedId:'resp_2',resourceId:'resp_2'};
     const batch = {action:'batches.wait',requestedId:'batch_1',resourceId:'batch_1'};
     const model = 'ft:gpt-4.1:org::id';
@@ -1190,7 +1198,7 @@ test('recovery enforces resource roles, aliases and times before recommending a 
     }
 }));
 
-test('MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints', () => fixture(async dir => {
+test('MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints', {skip:pwshTest.skip}, () => fixture(async dir => {
     const file = path.join(dir,'R.txt');
     await writeFile(file,'case witness');
     const status = {action:'responses.retrieve',clientRequestId:'fixture',phase:'response_received',
@@ -1214,6 +1222,13 @@ test('MCP compares credit observations, preserves file spelling and isolates con
     assert.equal(job.lastObservation,undefined);
     assert.equal(job.responseCompletion,undefined);
     assert.ok(job.conflictFields.includes('remoteStatus'));
+    const changes=[{responseCompletion:'in_progress'}, {storeRequested:true,storeObserved:false,storeVerification:'matching'}];
+    for (const [i,change] of changes.entries())
+        await writeFile(path.join(dir,'mixed'+i+'.jsonl'),JSON.stringify({...status,...change})+'\n');
+    const [,mixed]=mcpReplies(dir,[['tools/call',{name:'list_jobs',arguments:{limit:5}}]]);
+    const all=parse(mixed).jobs;
+    assert.equal(all.length,3);
+    for(const entry of all) assert.equal(entry.state,'conflicting_recovery_evidence');
 }));
 
 test('MCP inventory separates invalid Unix bytes and historical Windows times from ordinary results', () => fixture(async dir => {
@@ -1230,6 +1245,22 @@ test('MCP inventory separates invalid Unix bytes and historical Windows times fr
             assert.equal(result.unreadable,1);
             assert.deepEqual(result.items.map(item => item.name),[name]);
         } finally { await unlink(invalid); }
+    }
+    if (process.platform === 'win32') {
+        // Set the times independently of libuv. These four years can alias in Node stat.
+        const years = [1752,1888,2025,2161,...Array(9).fill(2161)];
+        const set = spawnSync(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
+            ['-NoProfile','-NonInteractive','-Command',
+             '$ErrorActionPreference="Stop";$i=0;foreach($y in '+years.join(',')+'){'+
+             '$f="era-$i.txt";[IO.File]::WriteAllText($f,"test");[IO.File]::SetLastWriteTimeUtc($f,[DateTime]::new($y,1,1,0,0,0,[DateTimeKind]::Utc));$i++}'],
+            {cwd:dir,windowsHide:true,encoding:'utf8'});
+        assert.equal(set.status,0,set.stderr);
+        const all = list({contains:'era-',limit:30});
+        assert.equal(all.items.length,years.length);
+        for (const [i,y] of years.entries())
+            assert.equal(all.items.find(x=>x.name==='era-'+i+'.txt').modifiedAt.slice(0,4),String(y));
+        assert.equal(list({contains:'era-',modifiedAfter:'2100-01-01T00:00:00Z',limit:30}).items.length,10);
+        for (const i of years.keys()) await unlink(path.join(dir,'era-'+i+'.txt'));
     }
     const past = new Date('1969-12-31T23:59:59Z');
     await utimes(file,past,past);

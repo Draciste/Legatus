@@ -325,7 +325,15 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         read_result: 'result.read', list_results: 'result.list', update_status: 'update.status',
         context_length_exceeded: 'estimate' };
     const literal = query.trim().toLowerCase();
-    const exact = Object.hasOwn(aliases, literal) ? aliases[literal] : literal;
+    // Resolve only whole, unambiguous aliases. Never treat a child as a command on its parent.
+    const normalizeId = id => id.replace(/[._\s-]+/g, '.');
+    const ids = new Map();
+    for (const id of Object.keys(catalogue)) {
+        const key = normalizeId(id);
+        ids.set(key, ids.has(key) ? null : id);
+    }
+    const exact = Object.hasOwn(aliases, literal) ? aliases[literal] :
+        Object.hasOwn(catalogue,literal) ? literal : ids.get(normalizeId(literal)) ?? literal;
     const contextPlanning = words.some(word => ['context', 'kontext', 'kontextu', 'kontextove'].includes(word)) &&
         words.some(word => ['window', 'headroom', 'reserve', 'rezerva', 'rezervu', 'okno', 'okna'].includes(word));
     const estimation = contextPlanning || (words.some(word => ['cost','price','cena','cenu','naklady','stat'].includes(word)) &&
@@ -363,7 +371,8 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
     // A prohibition or quoted example should not be ranked as a command.
     const hypothetical = /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|forbid(?:den)?|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
-    const negated = hypothetical || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
+    const restriction = /\b(?:ne|nikoli[v]?|nepreji|nem[a]|nepovol\w*|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
+    const negated = hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
@@ -401,20 +410,52 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
         : exact;
     // Whole-phrase matches only. Do not route a qualified or negative
     // request to a remote action merely because one noun matches.
-    const phrase = literal.normalize('NFD').replace(/\p{M}/gu, '').replace(/[\s-]+/g, ' ');
-    const safeRead = !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
+    const phrase = literal.normalize('NFD').replace(/\p{M}/gu,'').replace(/[\s-]+/g,' ')
+        .replace(/\b(?:please|prosim)\b|(?: for me| pro me)$|(?:…|\p{Extended_Pictographic}\uFE0F?)+$/gu,' ')
+        .trim().replace(/\s+/g,' ');
+    const requestedIds = [...new Set((literal.match(/[\p{L}\d_]+(?:[.-][\p{L}\d_]+)*/gu) ?? [])
+        .filter(x => /[._-]/.test(x)).map(x => Object.hasOwn(aliases,x) ? aliases[x] : ids.get(normalizeId(x))).filter(Boolean))];
+    const clauses = normalized.split(/[,;!?]|\.(?:\s|$)|\b(?:but|ale|nikoli[v]?|misto toho|bez toho|without|instead of|rather than)\b/);
+    const positiveRead = part => !/\b(?:ne|nechci|nikdy|nevy\w*|neuk\w*|nezob\w*|not|no|dont|never|skip|avoid|prohibit\w*|zakaz\w*)\b/.test(part);
+    const reads = clauses.filter(positiveRead).join(' ');
+    const readVeto = /\b(?:ne|nikoliv?|nechci|never|not|dont|no|skip|omit|without|avoid|instead of|rather than)\s+(?:(?:please|jen|to)\s+)?(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show)\b|\b(?:list|retrieve|read)\s*[,!?-]?\s*(?:ne|no)\s*$/u.test(normalized);
+    const mixedRead = !readVeto && (negated || constrainedMutation || excludesContent) && !/["“”„«»]/.test(query) &&
+        !/\b(?:ne|nechci|dont|not|never|no|nikdy|zakaz\w*|avoid|skip|nesmi\w*)\s+(?:(?:jen|please) )?(?:list|vypis|vypsat|ukaz|show|zobraz|read|retrieve)\b/.test(normalized) &&
+        !/\b(?:files?|batches)\.list\s*\?\s*(?:ne|no)\b/.test(normalized) &&
+        (requestedIds.find(id => id.endsWith('.list') && reads.includes(id) &&
+            !normalized.match(/\b(?:nikoliv|nikoli|without|instead of|rather than)\s+\S+\.list\b/)) ||
+        (/\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:files|soubory)\b/.test(reads) ? 'files.list' :
+         /\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
+    const safeRead = mixedRead || (!readVeto && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
         /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
         /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
         /\b(?:files?|soubor\w*)\b/.test(normalized) && /\b(?:list|seznam|vypis|najdi)\b/.test(normalized) ? 'files.list' :
-        metadataRequested && /\b(?:file|souboru)\b/.test(normalized) && !/\b(?:upload|container|vector|session|kontejner|local|mistni)\w*/.test(normalized) ? 'files.retrieve' : null : null;
-    const choices = safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : [
+        metadataRequested && /\b(?:file|souboru)\b/.test(normalized) && !/\b(?:upload|container|vector|session|kontejner|local|mistni)\w*/.test(normalized) ? 'files.retrieve' : null : null);
+    const named = !Object.hasOwn(catalogue,exact) && requestedIds.length === 1 && /^(?:(?:akce|run|spust|pouzij|use|action)\s+)*[\w.-]+$/.test(phrase) ? requestedIds[0] : null;
+    const choices = safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
+        [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
+        [/^(?:(?:list|show|get|display|read|fetch|retrieve|inspect|view) (?:the |all )?input items (?:of|from|for) (?:the |a )?response(?: resp_\w+)?|zobraz vstupy (?:k )?odpovedi(?: resp_\w+)?)$/, ['responses.inputitems.list']],
+        [/^(?:list|show|display) (?:all )?versions of (?:this |the |a )?skill$|^ktere verze skillu mam$/, ['skills.versions.list']],
+        [/^(?:list|show|display) (?:all )?runs of (?:this |the |an )?automation$|^jaka spusteni ma (?:tahle |tato )?automatizace$/, ['automations.invocations.list']],
+        [/^(?:(?:list|show|read) (?:the )?conversation items|(?:vypis|zobraz) polozky konverzace)$/, ['conversations.items.list']],
+        [/^(?:cancel (?:the )?multipart upload|zrus nahravani po castech)$/, ['uploads.cancel']],
+        [/^(?:stornuj|zrus) davku(?: batch_\w+)?$/, ['batches.cancel']],
+        [/^(?:stahni nahravku zive relace|download (?:the )?live session recording)$/, ['live.sessions.downloadrecording']],
+        [/^(?:opet spust|obnov) pozastavenou automatizaci$/, ['automations.resume']],
+        [/^(?:preved (?:tento )?text na mluvene slovo|namluv (?:mi )?text)$/, ['audio.speech.create']],
+        [/^(?:get |show |display |list |read |fetch |retrieve |view |inspect )?(?:the |a |my |all )?(?:responses?['’]?s? )?input items(?: list| only| for (?:a |the )?response)?$|^(?:nacti|zobraz|vypis) (?:vstupy|vstupni polozky|vstupne polozky) odpoved[ie]$/, ['responses.inputitems.list']],
+        [/^(?:(?:kolik|jaky|jak|mam|zbyva|mi|je|mame|stav|zjisti|over|aktualni|volneho|volnych|zustatek|api|kreditu|kredit|kredity|kreditech|na|uctu|openai|dostupneho) +)*kredit(?:u|y|ech)?(?: (?:mam|mame|mi|zbyva|zbyvaji|na uctu|api|openai))*$/, ['funding']],
+        [/^(?:read|show|open) (?:a |the |my )?local result(?: file)?$|^(?:precti|precitaj) (?:mistni|lokalni|lokalny) vysled(?:ek|ok)$/, ['result.read']],
+        [/^(?:get|retrieve|read|show) (?:the |a )?stored response$|^nacti ulozenou odpoved$/, ['responses.retrieve']],
+        [/^(?:zjisti|zisti|ukaz|over|vypis) (?:mi )?stav (?:davky|batche)$/, ['batches.retrieve']],
+        [/^(?:convert|turn|synthesize|generate|read) (?:this |my |the )?text (?:into|to|as) (?:audio|speech|voice)$/, ['audio.speech.create']],
         [/^(?:spocit(?:as|ejte|ej)(?: mi)? (?:vstupni )?tokeny|zmer delku vstupu v tokenech|(?:check )?token count)$/, ['responses.inputtokens']],
         [/^(?:ukaz (?:rozbehnute|bezici|aktivni) ulohy|co jeste bezi|what jobs are running|show active jobs)$/, ['jobs']],
         [/^(?:(?:kde jsou )?lokalni vysledky|zobraz seznam vysledku|jake mam soubory s vysledky|show local result files|list (?:my |the )?results|what local outputs do i have)$/, ['result.list']],
         [/^(?:otevri vysledek ze souboru|ukaz obsah vysledku|precti soubor s vysledkem|show output file contents|read my result file)$/, ['result.read']],
-        [/^(?:(?:prepis|prepsat|preved) (?:mi )?(?:nahravku|zvuk|rec|audio)(?: do textu| na text)?|udelej prepis audia|transcribe (?:a |my |this )?(?:recording|audio(?: file)?)|(?:turn|convert) (?:speech|audio) (?:in)?to text)$/, ['audio.transcriptions.create']],
+        [/^(?:(?:prepis|prepsat|preved) (?:mi )?(?:nahravku|zvuk|rec|audio)(?: do textu| na text)?|udelej prepis audia|transcribe (?:a |my |this )?(?:recording|audio(?: file)?)|(?:turn|convert) (?:my |the )?(?:speech|audio(?: recording)?) (?:in)?to text)$/, ['audio.transcriptions.create']],
         [/^(?:(?:vygeneruj|vytvor|nakresli)(?:te)? (?:mi )?obrazek|(?:draw|create|make) (?:me )?(?:a picture|an image))$/, ['images.generate']],
-        [/^(?:(?:docasne )?(?:pozastav|prerus) (?:tu |prosim )?automatizaci|(?:temporarily )?pause (?:my |an |the )?automation|put automation on hold)$/, ['automations.pause']],
+        [/^(?:(?:docasne )?(?:pozastav|prerus) (?:tu |mi )?automatizaci|(?:temporarily )?pause (?:my |an |the )?automation|put automation on hold)$/, ['automations.pause']],
         [/^(?:(?:obnov|pokracuj|znovu povol) (?:tu |prosim |v )?automatizaci|(?:resume|reactivate) (?:my |an |the )?(?:paused )?automation)$/, ['automations.resume']],
         [/^(?:spocitej|spocitat|pocet|calculate|count) (?:vstupni(?:ch)? |input )?(?:tokeny|tokenu|tokens)(?: without a model run)?$/, ['responses.inputtokens']],
         [/^(?:get |list |show )?response input items$/, ['responses.inputitems.list']],
@@ -448,7 +489,7 @@ export function discover(query, limit = 5, { mcpTools } = {}) {
             ['jobs', 'responses.retrieve', 'batches.retrieve', 'batch.plan']],
         [/^(?:delayed processing|deferred processing|odlozene zpracovani)$/, ['estimate', 'batches.create', 'responses.create']],
     ].find(([pattern]) => pattern.test(phrase))?.[1];
-    const candidates = choices ? choices.map(action => [action, catalogue[action]]) : Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
+    const candidates = requestedIds.length && !choices && !Object.hasOwn(catalogue,lookup) ? [] : choices ? choices.filter(action=>Object.hasOwn(catalogue,action)).map(action => [action, catalogue[action]]) : Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
         combined ? [combined, subjects[0] + '.retrieve'].map(action => [action, catalogue[action]]) :
             Object.entries(catalogue);
     const matches = candidates.flatMap(([action, meta]) => {
@@ -613,6 +654,26 @@ function estimateContext(context, forecast) {
 }
 
 export function estimateWork({ model, mode, pricing, scope, capacity = {}, forecast, usage, context }) {
+    // Preserve extension metadata. Misspelt planning fields must not produce a positive fit.
+    for (const [section,data,known] of [
+        ['forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens'],
+        ['capacity',capacity,'tpm rpm tpmUsed rpmUsed sharedQueueInputTokens sharedQueueUsed'],
+        ['context',context,'windowTokens partitioning additionalInputTokens outputAllowanceTokens headroomTokens usesTools']
+    ]) {
+        const fields = known.split(' ');
+        for (const key of Object.keys(data ?? {})) {
+            if (fields.includes(key) || /^cache/i.test(key)) continue;
+            const candidate = fields.find(f => {
+                const a=f.toLowerCase(), b=key.toLowerCase();
+                if (Math.abs(a.length-b.length)>1 || b.length<3) return false;
+                for(let i=0;i<Math.max(a.length,b.length);i++)
+                    if (a[i]!==b[i]) return a.slice(i+Number(a.length>=b.length))===b.slice(i+Number(b.length>=a.length)) ||
+                        a[i]===b[i+1] && a[i+1]===b[i] && a.slice(i+2)===b.slice(i+2);
+                return true;
+            });
+            if (candidate) throw Error('Unknown planning field '+section+'.'+key+'. Check '+section+'.'+candidate+'.');
+        }
+    }
     const usageIssue = responseUsageIssue(usage, { partial: true });
     if (usageIssue) usage = undefined;
     if (typeof model !== 'string' || !model.trim() || typeof mode !== 'string' || !mode.trim() || !forecast ||
@@ -807,15 +868,22 @@ export function benchmark({ cases, runs }) {
         expected.set(fixture.id, new Set(fixture.expected));
     }
     const groups = new Map();
+    const profileKeys = new Map();
     const samples = [];
     for (const run of runs) {
         const truth = expected.get(run?.caseId);
         if (!truth || typeof run.profile !== 'string' || !run.profile.trim()) throw Error('Benchmark run needs a known caseId and profile.');
+        const profileKey = run.profile.normalize('NFC').replace(/\p{Default_Ignorable_Code_Point}/gu,'').trim().replace(/\s+/gu,' ');
+        if (!visibleText(profileKey)) throw Error('Benchmark profile has no visible identity.');
+        if (profileKeys.has(profileKey) && profileKeys.get(profileKey) !== run.profile)
+            throw Error('Ambiguous benchmark profile identity. Use distinct visible names.');
+        profileKeys.set(profileKey,run.profile);
         validateAudit(run.report);
         const findings = run.report.findings;
         const matching = findings.filter(finding => truth.has(finding.id));
         const placeholder = value => {
-            const key = value.normalize('NFKC').toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu,'').trim();
+            const key = value.normalize('NFKC').toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu,'')
+                .trim().replace(/[\s.!?…:;,]+$/gu,'').replace(/\s+/gu,' ');
             return !/[\p{L}\p{N}]/u.test(key) ||
                 /^(?:n\/?a|none|null|unknown|tbd|no evidence|not (?:available|tested|applicable)|žádn[ýáé]|bez důkazu|neověřeno|nedostupné)$/u.test(key);
         };
@@ -825,6 +893,7 @@ export function benchmark({ cases, runs }) {
         const usageIssue = responseUsageIssue(run.usage, { partial: true });
         const usage = usageIssue ? undefined : run.usage;
         const row = { profile: run.profile, caseId: run.caseId, referenceMatches, accepted, evidenceAssessment:'reference-only',
+            references:supported.map(f => ({id:f.id,kind:'supplied-reference',locations:f.evidence.filter(e=>!placeholder(e))})),
             ...(usageIssue ? { usageVerification: { state: 'unverified', reason: usageIssue } } : {}),
             unsubstantiated: findings.length - supported.length, falsePositives: findings.length - referenceMatches,
             missed: truth.size - accepted, elapsedMs: validCount(run.elapsedMs) ? run.elapsedMs : null,

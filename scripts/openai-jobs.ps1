@@ -102,7 +102,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $inconsistent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($field in 'responseId','batchId','sessionId','fileId','observedFileId','scanId','inputFileId','containerId',
             'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId',
-            'automationId','outputFileId','errorFileId','projectHint','requestedModel','requestedEffort') {
+            'automationId','outputFileId','errorFileId','projectHint','requestedModel','requestedEffort','reportedModel','reportedEffort','idempotencyKey','storeObserved') {
             $identityClaims[$field] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         }
         foreach ($line in $lines) {
@@ -129,6 +129,16 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                     [void]$inconsistent.Add($pair[0])
                 }
             }
+            if ($row['storeObserved'] -is [bool]) {
+                [void]$identityClaims.storeObserved.Add($row['storeObserved'].ToString())
+                $snapshot.storeObserved=$row['storeObserved']
+            }
+            if ($row['storeRequested'] -is [bool] -and $row['storeObserved'] -is [bool]) {
+                $computed = if ($row['storeRequested'] -eq $row['storeObserved']) { 'matching' } else { 'conflicting' }
+                foreach ($claim in 'storageVerification','storeVerification') {
+                    if ($row[$claim] -and $row[$claim] -cne $computed) { [void]$inconsistent.Add('storageVerification') }
+                }
+            }
             $states = @('resourceStatus','responseStatus','batchStatus','scanStatus' |
                 ForEach-Object { if ($row[$_]) { $row[$_] } } | Sort-Object -Unique -CaseSensitive)
             if ($states.Count) {
@@ -142,7 +152,8 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $terminal = @('completed','failed','cancelled','incomplete','expired')
             $completion = $row['responseCompletion']
             $currentState = if ($states.Count) { $states[0] } else { $snapshot['remoteStatus'] }
-            if ($completion -cin $terminal -and $currentState -and $currentState -cne $completion) {
+            if ($completion -and $currentState -and $currentState -cne $completion -and
+                ($completion -cin $terminal -or ($currentState -cin $terminal -and $completion -cin 'in_progress','queued','pending','running'))) {
                 [void]$inconsistent.Add('responseCompletion')
             }
             if ($currentState -cin $terminal -and $completion -and $snapshot['responseCompletion'] -and
@@ -311,6 +322,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 if ($observedFile -cmatch $fileIdPattern) { $snapshot.observedFileId = $observedFile }
             }
             foreach ($field in $identityClaims.Keys) {
+                if ($field -eq 'storeObserved') { continue }
                 if ($field -eq 'fileId' -and $requestedIdentity -ne 'fileId' -and $operation -cne 'files.create' -and !$isUploadCompletion) { continue }
                 if ($field -eq 'observedFileId' -and !$isUploadCompletion) { continue }
                 if ($snapshot[$field]) { [void]$identityClaims[$field].Add($snapshot[$field]) }
@@ -387,6 +399,12 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 }
             }
         }
+        if ($storeClaims.Count -eq 1 -and $identityClaims.storeObserved.Count -eq 1) {
+            $matchesRequest = $storeClaims.Contains($snapshot.storeObserved)
+            if (($matchesRequest -and $snapshot['storageVerification'] -eq 'conflicting') -or
+                (!$matchesRequest -and $snapshot['storageVerification'] -eq 'matching')) { [void]$inconsistent.Add('storageVerification') }
+            if (!$matchesRequest) { $snapshot.storageVerification='conflicting' }
+        }
         $mixed = $attempts.Count -gt 1 -or $operations.Count -gt 1
         $conflicts = @($identityClaims.Keys | Where-Object { $identityClaims[$_].Count -gt 1 } | Sort-Object)
         if ($inconsistent.Count) { $conflicts = @($conflicts + @($inconsistent) | Sort-Object -Unique) }
@@ -400,7 +418,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $snapshot.partialTail = $lastLf -ne ($offset - 1)
         $snapshot.recognizedCheckpoint = $seen
         $snapshot.state = if ($mixed) { 'mixed_attempts' }
-            elseif ($conflict -and !@($conflicts | Where-Object { $_ -notin 'observationTime','remoteStatus','responseCompletion','responseOutputKinds','responseOutputVerification','responseUsageVerification','storageVerification','projectHint','requestedModel','requestedEffort' }).Count) {
+            elseif ($conflict -and !@($conflicts | Where-Object { $_ -notin 'observationTime','remoteStatus','responseCompletion','responseOutputKinds','responseOutputVerification','responseUsageVerification','storageVerification','projectHint','requestedModel','requestedEffort','reportedModel','reportedEffort','idempotencyKey','storeObserved' }).Count) {
                 'conflicting_recovery_evidence'
             }
             elseif ($conflict) { if ($conflicts.Count -eq 1 -and $conflicts[0] -eq 'responseId') {

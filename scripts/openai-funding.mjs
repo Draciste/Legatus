@@ -126,9 +126,11 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         }
         const scopeMatches = identifier(scope[source.scope]) && scope[source.scope] === row.scopeId;
         const applicable = source.workloads.includes(workload) && scopeMatches;
+        const asOf = row.dataAsOf === undefined ? checkedAt : exactZonedTime(row.dataAsOf);
+        const invalidAsOf = asOf === null || asOf > checkedAt;
         const dailyWindowChanged = row.kind === 'daily-sharing' &&
-            Math.floor(parseZonedTime(row.checkedAt) / 86400000) !== Math.floor(now / 86400000);
-        const fresh = checkedAt <= nowNs && nowNs <= validUntil && !dailyWindowChanged;
+            Math.floor(parseZonedTime(invalidAsOf ? row.checkedAt : row.dataAsOf ?? row.checkedAt) / 86400000) !== Math.floor(now / 86400000);
+        const fresh = !invalidAsOf && checkedAt <= nowNs && nowNs <= validUntil && !dailyWindowChanged;
         const expired = expiresAt !== null && expiresAt <= nowNs;
         const failure = billingFailure(row.outcome?.toLowerCase());
         if (failure?.reason === 'credit-balance' && failure.scope !== source.scope)
@@ -146,19 +148,21 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         // Legacy records retain an arithmetic comparison, never a verified observation.
         const estimateFits = ['estimated','unknown'].includes(balanceState) || !applicable || !fresh || expired || unavailable || !eligible || unit !== row.unit ||
             estimatedAmount == null || row.remaining == null ? null : estimatedAmount <= row.remaining;
-        return { kind: row.kind, balanceState, ...(row.grantId && row.kind === 'platform-grant' ? {grantId:row.grantId} : {}),
+        return { kind: row.kind, balanceState, balanceEvidence:row.evidence ?? 'reported', ...(row.grantId && row.kind === 'platform-grant' ? {grantId:row.grantId} : {}),
             ...(row.grantId && row.kind !== 'platform-grant' ? {ignoredGrantId:true} : {}),
-            ...(row === dashboard?.row && row.dataAsOf ? {dataAsOf:row.dataAsOf} : {}),
+            ...(!invalidAsOf && row.dataAsOf ? {dataAsOf:row.dataAsOf} : {}),
             ...(row.kind === 'daily-sharing' ? {modelGroup:row.modelGroup} : {}),
             ...(failure ? {billingFailure:failure} : {}), scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
             validUntil: row.validUntil, expiresAt: row.expiresAt ?? null, unit: row.unit, remaining: row.remaining ?? null,
             availability: !applicable || !eligible || expired || !fresh ? 'unknown' : contradictory ? 'conflicting' : unavailable ? 'blocked' : balanceState === 'estimated' || row.evidence === 'unknown' ? 'unknown' : row.available === true ? 'available' : 'unknown',
             outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits,
-            ...(dailyWindowChanged ? { freshnessReason: 'daily-utc-window-changed' } : {}) };
+            ...(invalidAsOf ? {freshnessReason:'invalid-data-as-of'} : dailyWindowChanged ? { freshnessReason: 'daily-utc-window-changed' } : {}) };
     });
     const warnings = new Set();
     const active = records.filter(r => r.fresh && r.applicable && r.eligible && !r.expired);
     const moment = r => exactZonedTime(r.dataAsOf ?? r.checkedAt);
+    const expiredGrants = records.filter(r=>r.applicable && r.kind==='platform-grant' && r.grantId && r.expired &&
+        r.fresh && r.balanceEvidence !== 'estimated' && r.balanceEvidence !== 'unknown' && !/^(?:estimated?|projection|forecast)$/i.test(r.source));
     const blocks = new Set(active.filter(r => ['blocked','conflicting'].includes(r.availability)));
     const same = (p,r) => p.kind === r.kind && p.scopeId === r.scopeId && p.modelGroup === r.modelGroup &&
         (p === r || r.kind !== 'platform-grant' || p.grantId === r.grantId || (!p.grantId && blocks.has(p)));
@@ -173,7 +177,9 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
             ['observed','estimated','reported'].includes(r.balanceState) &&
             p.remaining !== r.remaining && moment(p) === moment(r));
         const blocked = peers.some(p => blocks.has(p) && moment(p) >= moment(r));
-        if (newer || (!strong(r) && peers.some(strong))) {
+        const lapsed = expiredGrants.some(p => same(p,r) && moment(p)>=moment(r));
+        if (lapsed) warnings.add('superseded-by-expired-grant');
+        if (lapsed || newer || (!strong(r) && peers.some(strong))) {
             r.superseded = true;
             r.estimateFits = null;
         }
@@ -200,6 +206,19 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         (a.source < b.source ? -1 : a.source > b.source ? 1 : Number(Boolean(b.dataAsOf))-Number(Boolean(a.dataAsOf))));
     const latest = totals.find(r => r.balanceState === 'observed') ?? totals.find(r => r.balanceState === 'estimated');
     const current = latest && latest.availability !== 'conflicting' ? latest : undefined;
+    for (const row of records) {
+        delete row.balanceEvidence;
+        row.eligibleEstimateFits = row.balanceState==='observed' && row.availability==='available' &&
+            !row.superseded && (row.kind!=='platform-grant'||row.grantId) ? row.estimateFits : null;
+        if (row.superseded) row.availability='unknown';
+        if (current && row.kind==='platform-grant' && currentRows.includes(row) && row.unit===current.unit &&
+            current.remaining != null && row.remaining>current.remaining && moment(current)>=moment(row)) {
+            warnings.add('grant-exceeds-organization-balance');
+            row.eligibleEstimateFits=null;
+        }
+        if (row.balanceState==='reported' && current && row.kind==='platform-balance' && row.remaining!==current.remaining)
+            warnings.add('legacy-balance-disagrees');
+    }
     return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
         ...(workload === 'platform' ? { organizationBalance: {
             state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',

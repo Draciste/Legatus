@@ -106,7 +106,9 @@ available results later. For a partly completed Batch, Legatus can reconcile
 completed, failed, and missing entries before preparing a selective retry.
 Conflicting transfer receipts block retry preparation. Legatus flags mismatched
 streamed content, incomplete tool evidence and contradictory checkpoints so
-you can review them before relying on the result.
+you can review them before relying on the result. It checks the prior response
+ID and requested reasoning effort where applicable. A progress message alone
+does not count as a final answer. Preparing a retry never submits it.
 [Checkpoints](references/agents-api.md#watch-continue-and-recover) ·
 [Batch recovery](references/workbench.md#recover-a-partly-completed-batch)
 

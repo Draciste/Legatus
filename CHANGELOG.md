@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Published (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.27](https://github.com/Draciste/Legatus/releases/tag/v0.1.27) | 2026-12-17 | Preserve scoped actions and credit evidence. Detect conflicting tool results, citations, stream events and checkpoints. Check context and reasoning effort before preparing Batch retries. Correct Windows result dates and pagination. Expand cross-platform regression tests. |
 | [0.1.26](https://github.com/Draciste/Legatus/releases/tag/v0.1.26) | 2026-12-16 | Reconcile conflicting credit and job records, verify streamed and tool results, guard Batch retries, and improve multilingual discovery, result listing and update diagnostics. |
 | [0.1.25](https://github.com/Draciste/Legatus/releases/tag/v0.1.25) | 2026-12-16 | Check Batch recovery, tool results and stream evidence. Distinguish observed credit from estimates and unknown balances. Strengthen discovery, pagination and release tests. |
 | [0.1.24](https://github.com/Draciste/Legatus/releases/tag/v0.1.24) | 2026-12-16 | Detect hidden line-ending changes and check release paths and bytes against the tagged Git tree. |
