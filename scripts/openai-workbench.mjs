@@ -1,3 +1,4 @@
+import { lifecycle } from './openai-observations.mjs';
 import { visibleText } from './openai-stream-integrity.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
@@ -71,11 +72,17 @@ const recipes = {
     'responses.steer': ['Change the direction of an active Responses WebSocket and track the continuation.', 'steering direction live mid-turn websocket průběžná změna zadání'],
     'responses.multiagent.create': ['Start a remote Responses run with eligible subagents.', 'multiagent parallel delegation server-side remote rozdělení práce'],
     'responses.multiagent.retrieve': ['Read the stored result of a Multi-agent Responses run.', 'multiagent recovery retrieve remote obnovit'],
+    ...Object.fromEntries(['audio_speeches','audio_transcriptions','code_interpreter_sessions','decisions','embeddings',
+        'file_search_calls','images','moderations','vector_stores','web_search_calls'].map(name=>[
+        'admin.usage.'+name,['Read metered '+name.replaceAll('_',' ')+' usage with a separate Admin API key.','usage organization project admin využití']])),
     'admin.usage.costs': ['Read recorded costs with a separate Admin API key.', 'billing costs charges organization project admin útrata náklady'],
     'admin.usage.completions': ['Read metered completion usage grouped by project, model or API source.', 'usage tokens organization project admin využití'],
     'sessions.update': ['Update an existing Agents session, including an explicitly requested spend limit.', 'agent budget spending limit USD cents rozpočet relace'],
     'images.edit': ['Edit an image, optionally guided by a local PNG overlay.', 'image edit markup gif svg obrázek'],
-    'audio.speech.create': ['Synthesize speech from text to a new local file.', 'voice speech tts řeč hlas'],
+    'realtime.speech': ['Generate speech from text via Realtime to a new raw PCM file. Check wording.', 'voice speech tts řeč hlas'],
+    'audio.speech.create': ['Legacy Speech API. Listed TTS models retire January 6, 2027.', 'legacy speech'],
+    'sessions.outcomeevaluations.list': ['List evaluations for an outcome with its session_id.', 'goals outcomes evaluations hodnocení'],
+    'sessions.outcomeevaluations.retrieve': ['Read one evaluation with session_id and outcome_id.', 'goals verdict posudek'],
     'audio.transcriptions.create': ['Transcribe a local recording.', 'stt transcribe speech přepis nahrávky'],
     'images.generate': ['Generate images, including supported SVG and GIF outputs.', 'image generation GIF SVG obrázek'],
     'live.create': ['Negotiate a Live WebRTC session, with optional standby.', 'voice Live WebRTC speech standby audio'],
@@ -128,6 +135,10 @@ const localActions = {
     benchmark: { input: 'benchmark JSON path', run: async filename => benchmark(await readJson(filename)) },
     'batch.plan': { input: 'plan JSON path', run: async filename => {
         const input = await readBatchJson(filename);
+        for (const key of Object.keys(input)) if (!['waitReceiptPath','inputReceiptPath','inputSourcePath',
+            'outputReceiptPath','errorReceiptPath','retryPath','preview'].includes(key)) throw Error('Unknown batch.plan field: '+key);
+        if ('preview' in input && (typeof input.preview!=='boolean'||input.preview && 'retryPath' in input))
+            throw Error('Use boolean preview and omit retryPath for a preview.');
         return planBatchRecovery({ wait: await readBatchJson(input.waitReceiptPath),
             input: await readBatchJson(input.inputReceiptPath), inputSourcePath: input.inputSourcePath,
             output: input.outputReceiptPath ? await readBatchJson(input.outputReceiptPath) : undefined,
@@ -322,6 +333,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
         throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
     }
+    const queryAsQuestion=/^[\w.-]+\?+$/u.test(query.trim());
     query = query.trim().replace(/[?!.]+$/u,'').trimEnd();
     const words = tokensOf(query);
     const catalogue = catalogueEntries();
@@ -377,7 +389,8 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const hypothetical = explanation || /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
     const restriction = /\b(?:ne|nikoli[v]?|forbid(?:den)?|nepreji|nem[a]|nepovol\w*|neni (?:povoleno|dovoleno)|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
-    const negated = hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
+    const denied = /\b(?:nevykon\w*|nevyzad\w*|nepovol\w*|v zadnem pripade|bez opravneni|neukaz\w*|nevypis\w*|lack(?:s|ing)? (?:the )?permission|not authorized|unauthori[sz]ed|permission denied|must not|no permission)\b/;
+    const negated = denied.test(normalized) || hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
@@ -421,11 +434,16 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const requestedIds = [...new Set((literal.match(/[\p{L}\d_]+(?:[.-][\p{L}\d_]+)*/gu) ?? [])
         .filter(x => /[._-]/.test(x)).map(x => Object.hasOwn(aliases,x) ? aliases[x] : ids.get(normalizeId(x))).filter(Boolean))];
     const clauses = normalized.split(/[,;!?]|\.(?:\s|$)|\b(?:but|ale|nikoli[v]?|misto toho|bez toho|without|instead of|rather than)\b/);
-    const positiveRead = part => !/\b(?:ne|nechci|forbid(?:den)?|neni (?:povoleno|dovoleno)|nepreji|neprovad\w*|nepouziv\w*|nepovol\w*|nesm\w*|nezadej|nespou\w*|nikdy|nevy\w*|neuk\w*|nezob\w*|not|no|dont|never|skip|avoid|prohibit\w*|zakaz\w*)\b/.test(part);
+    const positiveRead = part => !denied.test(part) && !/\b(?:ne|nechci|forbid(?:den)?|neni (?:povoleno|dovoleno)|nepreji|neprovad\w*|nepouziv\w*|nepovol\w*|nesm\w*|nezadej|nespou\w*|nikdy|nevy\w*|neuk\w*|nezob\w*|not|no|dont|never|skip|avoid|prohibit\w*|zakaz\w*)\b/.test(part);
     const reads = clauses.filter(positiveRead).join(' ');
     // A read exception requires affirmative evidence for that read. A veto
     // naming a read must not fall through to a weaker noun-only match.
-    const readVeto = hypothetical || /\b(?:nepreji(?: si)?|forbid(?:den)?|neni (?:povoleno|dovoleno)|neprovad\w*|nepouziv\w*|nepovol\w*|nespou\w*|nesm\w*|nechci|zakaz\w*|never|not|dont|skip|omit|avoid|no|nikoliv?)\s+(?:(?:prosim|akci|krok|tuto|the|run|call|action|use|si|to)\s+)*(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show|najdi|seznam)\b/.test(normalized) ||
+    // An affirmative list request can be disjoint from a veto of a
+    // different action, including another read. Never widen a naked veto.
+    const distinctList = requestedIds.length===2 && !hypothetical && (
+        /^(?:list )?([\w.]+\.list)(?:,? (?:not|nikoliv?|ne|bez|instead of|(?:but )?do not)) [\w.]+$/.exec(normalized.trim())?.[1] ??
+        /^(?:do not|nikdy) [\w.]+, (?:just|pouze) ([\w.]+\.list)$/.exec(normalized.trim())?.[1]);
+    const readVeto = /\bnikdy\s+(?:[\w.-]+\.)?(?:list|retrieve|read)\b/u.test(normalized) || /\b(?:vynech\w*|stop before)\b|\bnikoliv?\s*$/u.test(normalized) || clauses.some(part=>denied.test(part) && /\b(list|show|vypis|ukaz|retrieve|read)\b/.test(part)) || hypothetical || /\b(?:nepreji(?: si)?|forbid(?:den)?|neni (?:povoleno|dovoleno)|neprovad\w*|nepouziv\w*|nepovol\w*|nespou\w*|nesm\w*|nechci|zakaz\w*|never|not|dont|skip|omit|avoid|no|nikoliv?)\s+(?:(?:prosim|akci|krok|tuto|the|run|call|action|use|si|to)\s+)*(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show|najdi|seznam)\b/.test(normalized) ||
         /\b(?:ne|without|instead of|rather than)\s+(?:(?:please|jen|to)\s+)?(?:[\w.-]+[._-])?(?:list|retrieve|read|ukaz|zobraz|vypis|vypsat|show)\b|\b(?:list|retrieve|read)\s*[,!?-]?\s*(?:ne|no)\s*$/u.test(normalized);
     const mixedRead = !readVeto && (negated || constrainedMutation || excludesContent) && !/["“”„«»]/.test(query) &&
         !/\b(?:ne|nechci|dont|not|never|no|nikdy|zakaz\w*|avoid|skip|nesmi\w*)\s+(?:(?:jen|please) )?(?:list|vypis|vypsat|ukaz|show|zobraz|read|retrieve)\b/.test(normalized) &&
@@ -434,7 +452,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             !normalized.match(/\b(?:nikoliv|nikoli|without|instead of|rather than)\s+\S+\.list\b/)) ||
         (/\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:files|soubory)\b/.test(reads) ? 'files.list' :
          /\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
-    const safeRead = mixedRead || (!readVeto && !requestedIds.length && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
+    const safeRead = distinctList && requestedIds.includes(distinctList) && catalogue[distinctList]?.kind==='read' ? distinctList : mixedRead || (!readVeto && !requestedIds.length && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
         /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
         /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
         /\b(?:files?|soubor\w*)\b/.test(normalized) && /\b(?:list|seznam|vypis|najdi)\b/.test(normalized) ? 'files.list' :
@@ -443,7 +461,30 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     // Strip affirmative prefixes only when the entire remainder is a literal
     // catalog key. In particular, "skip" is part of the key update.skip.
     const prefixedId = literal.normalize('NFC').replace(/^(?:(?:please|prosím|prosim|akce|action|run|spust|spusť|pouzij|použij|use)\s+)+/u, '');
-    const choices = prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
+    const outsideCatalog = /^(?:list (?:all |my |the )?(?:conversations|responses)|ukonci konverzaci|end (?:a |the )?conversation)$/.test(phrase);
+    const targeted = [
+        [/^(?:list (?:all |my )?results|find local results)$/, 'result.list'],
+        [/^(?:precti vysledek ulohy|pokracuj ve cteni vysledku)$/, 'result.read'],
+        [/^(?:ukaz stav ulohy|obnov nedokoncenou ulohu)$/, 'jobs'],
+        [/^(?:naplanuj opakovani davky|priprav opakovani neuspesnych radku davky)$/, 'batch.plan'],
+        [/^(?:vymaz nahrany soubor)$/, 'files.delete'],
+        [/^(?:find file by name|vypis subory)$/, 'files.list'],
+        [/^(?:retrieve latest release|latest legatus release)$/, 'update.check'],
+        [/^(?:find vector stores|list vector stores)$/, 'vectorstores.list'],
+        [/^(?:odhadni cenu|estimate the cost)$/, 'estimate'],
+        [/^(?:ukaz|vyhledej|najdi|zobraz|vypis|show|find|list) (?:(?:mi|moje|me|my|all|vsechny|the|existing|existujici|uploaded|nahrane) )*(?:soubory|files)(?: by (?:name|purpose))?$/, 'files.list'],
+        [/^(?:najdi (?:ulozene )?vysledky|seznam ulozenych vysledku|find (?:saved )?results)$/, 'result.list'],
+        [/^(?:list |show |ukaz |vypis |zobraz |seznam )?(?:(?:all |my )?session items|items (?:in|of) (?:a |the )?session|polozky relace|polozek relace)$/, 'sessions.items.list'],
+        [/^(?:list |show |ukaz |vypis |zobraz |seznam )?(?:skill versions|verze skillu|verzi skillu)$/, 'skills.versions.list'],
+        [/^(?:estimated price of this request|cena (?:dotazu|pozadavku)|kolik to stoji|estimate price|token price|prices?)$/, 'estimate'],
+        [/^(?:zjisti stav ulohy|stav uloh|show local jobs|jobs status)$/, 'jobs'],
+        [/^(?:preview batch retry|batch retry preview|nahled opakovani davky)$/, 'batch.plan'],
+        [/^(?:kolik mam kreditu)$/, 'funding'],
+        [/^(?:spocitej tokeny|count tokens)$/, 'responses.inputtokens'],
+        [/^(?:get usage costs)$/, 'admin.usage.costs'],
+        [/^(?:zobraz stav aktualizace)$/, 'update.status'],
+    ].find(([re])=>re.test(phrase))?.[1];
+    const choices = targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
         [/^(?:(?:list|show) (?:all |my |the )?files|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory)$/, ['files.list']],
         [/^(?:(?:list|show) (?:all |my |the )?batches|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?davky)$/, ['batches.list']],
         [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
@@ -455,13 +496,13 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         [/^(?:stornuj|zrus) davku(?: batch_\w+)?$/, ['batches.cancel']],
         [/^(?:stahni nahravku zive relace|download (?:the )?live session recording)$/, ['live.sessions.downloadrecording']],
         [/^(?:opet spust|obnov) pozastavenou automatizaci$/, ['automations.resume']],
-        [/^(?:preved (?:tento )?text na mluvene slovo|namluv (?:mi )?text)$/, ['audio.speech.create']],
+        [/^(?:preved (?:tento )?text na mluvene slovo|namluv (?:mi )?text)$/, ['realtime.speech']],
         [/^(?:get |show |display |list |read |fetch |retrieve |view |inspect )?(?:the |a |my |all )?(?:responses?['’]?s? )?input items(?: list| only| for (?:a |the )?response)?$|^(?:nacti|zobraz|vypis) (?:vstupy|vstupni polozky|vstupne polozky) odpoved[ie]$/, ['responses.inputitems.list']],
         [/^(?:(?:kolik|jaky|jak|mam|zbyva|mi|je|mame|stav|zjisti|over|aktualni|volneho|volnych|zustatek|api|kreditu|kredit|kredity|kreditech|na|uctu|openai|dostupneho) +)*kredit(?:u|y|ech)?(?: (?:mam|mame|mi|zbyva|zbyvaji|na uctu|api|openai))*$/, ['funding']],
         [/^(?:read|show|open) (?:a |the |my )?local result(?: file)?$|^(?:precti|precitaj) (?:mistni|lokalni|lokalny) vysled(?:ek|ok)$/, ['result.read']],
         [/^(?:get|retrieve|read|show) (?:the |a )?stored response$|^nacti ulozenou odpoved$/, ['responses.retrieve']],
         [/^(?:zjisti|zisti|ukaz|over|vypis) (?:mi )?stav (?:davky|batche)$/, ['batches.retrieve']],
-        [/^(?:convert|turn|synthesize|generate|read) (?:this |my |the )?text (?:into|to|as) (?:audio|speech|voice)$/, ['audio.speech.create']],
+        [/^(?:convert|turn|synthesize|generate|read) (?:this |my |the )?text (?:into|to|as) (?:audio|speech|voice)$/, ['realtime.speech']],
         [/^(?:spocit(?:as|ejte|ej)(?: mi)? (?:vstupni )?tokeny|zmer delku vstupu v tokenech|(?:check )?token count)$/, ['responses.inputtokens']],
         [/^(?:ukaz (?:rozbehnute|bezici|aktivni) ulohy|co jeste bezi|what jobs are running|show active jobs)$/, ['jobs']],
         [/^(?:(?:kde jsou )?lokalni vysledky|zobraz seznam vysledku|jake mam soubory s vysledky|show local result files|list (?:my |the )?results|what local outputs do i have)$/, ['result.list']],
@@ -489,20 +530,23 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         [/^vygeneruj obrazek$/, ['images.generate']],
         [/^uprava obrazku$/, ['images.edit']],
         [/^prepis zvuk$/, ['audio.transcriptions.create']],
-        [/^(?:preved text na rec|namluv text)$/, ['audio.speech.create']],
+        [/^(?:preved text na rec|namluv text)$/, ['realtime.speech']],
         [/^(?:pozastav(?:it)? automatizaci|(?:pause|suspend) (?:the )?automation)$/, ['automations.pause']],
         [/^(?:obnov(?:it)? automatizaci|(?:resume|unpause) (?:the )?automation)$/, ['automations.resume']],
         [/^(?:list results|show results|vypis vysledky|seznam vysledku)$/, ['result.list']],
         [/^(?:read result|read results|cist vysledky|precti vysledek)$/, ['result.read']],
         [/^(?:images?|image generation|obrazek|obrazky|generovani obrazku)$/, ['images.generate', 'images.edit']],
-        [/^(?:text to speech|tts|prevod textu na rec|syntetizuj rec)$/, ['audio.speech.create']],
+        [/^(?:text to speech|tts|prevod textu na rec|syntetizuj rec)$/, ['realtime.speech']],
         [/^(?:stt|transcribe audio|speech to text|prepis zvuku|prepis nahravky)$/, ['audio.transcriptions.create']],
-        [/^(?:audio|zvuk)$/, ['audio.transcriptions.create', 'audio.speech.create', 'live.audio']],
+        [/^(?:audio|zvuk)$/, ['audio.transcriptions.create', 'realtime.speech', 'live.audio']],
         [/^(?:resume job|job status|job recovery|recover job|obnov(?:it)? (?:ulohu|vysledek)|stav ulohy)$/,
             ['jobs', 'responses.retrieve', 'batches.retrieve', 'batch.plan']],
         [/^(?:delayed processing|deferred processing|odlozene zpracovani)$/, ['estimate', 'batches.create', 'responses.create']],
     ].find(([pattern]) => pattern.test(phrase))?.[1];
-    const candidates = requestedIds.length && !choices && !Object.hasOwn(catalogue,lookup) ? [] : choices ? choices.filter(action=>Object.hasOwn(catalogue,action)).map(action => [action, catalogue[action]]) : Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
+    const questionOnly = queryAsQuestion && requestedIds.length;
+    const excluded = outsideCatalog || questionOnly ||
+        /^(?:ignore |bez (?:mazani|nahravani|volani) |bez [\w.-]+$|nemaz [\w.-]+$)/u.test(phrase);
+    const candidates = excluded ? [] : requestedIds.length && !choices && !Object.hasOwn(catalogue,lookup) ? [] : choices ? choices.filter(action=>Object.hasOwn(catalogue,action)).map(action => [action, catalogue[action]]) : Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
         combined ? [combined, subjects[0] + '.retrieve'].map(action => [action, catalogue[action]]) :
             Object.entries(catalogue);
     const matches = candidates.flatMap(([action, meta]) => {
@@ -541,7 +585,9 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             startsJob: meta.startsJob ?? false,
             startsRemoteWork };
     }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || a.action.localeCompare(b.action));
-    const targetedGuidance = choices?.[0] === 'jobs' ?
+    const targetedGuidance = outsideCatalog ?
+        'No matching collection or end action. Specify an individual ID or the intended operation.' :
+        choices?.[0] === 'jobs' ?
         'Start with local checkpoints. Use the original Response or Batch ID for remote status. A retry plan is not a resubmission.' :
         choices?.[0] === 'estimate' ? 'Compare current Batch and Flex eligibility, terms and capacity before submitting.' : !negated && !constrainedMutation && (
         wantsBatchErrors && naturalLookup ? 'Retrieve the Batch by Batch ID, then use error_file_id with files.content or collect with batches.wait.' :
@@ -671,7 +717,45 @@ function estimateContext(context, forecast) {
         advisoryOnly: true };
 }
 
-export function estimateWork({ model, mode, pricing, scope, capacity = {}, forecast, usage, context }) {
+export function estimateWork(input) {
+    const {model,mode,pricing,background,background_options,service_tier,stream}=input;
+    let {scope,capacity={},forecast,usage,context}=input;
+    const unusedFields=[];
+    function normalize(section,obj,fields) {
+        if (!obj || typeof obj!=='object' || Array.isArray(obj)) return obj;
+        const out=Object.create(null), allowed=fields.split(' ');
+        for(const [key,value] of Object.entries(obj)){
+            const camel=key.replace(/_([a-z])/g,(_,ch)=>ch.toUpperCase());
+            const dest=allowed.includes(camel)?camel:key;
+            if(!allowed.includes(dest)) unusedFields.push(section+'.'+key);
+            if(Object.hasOwn(out,dest) && JSON.stringify(value)!==JSON.stringify(out[dest]))
+                throw Error('Conflicting planning aliases for '+section+'.'+dest);
+            out[dest]=value;
+        }
+        return out;
+    }
+    forecast=normalize('forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens cachedInputTokens cacheWriteTokens cacheWriteTokensDetails');
+    if(Array.isArray(forecast?.minuteWindows)) forecast.minuteWindows=forecast.minuteWindows.map((v,i)=>normalize('forecast.minuteWindows['+i+']',v,'modelInputTokens modelOutputTokens'));
+    capacity=normalize('capacity',capacity,'tpm rpm tpmUsed rpmUsed sharedQueueInputTokens sharedQueueUsed source sourceAction sourceMethod checkedAt validUntil organization project model limitGroup mode scopeConfirmed');
+    scope=normalize('scope',scope,'organization project limitGroup');
+    context=normalize('context',context,'windowTokens partitioning additionalInputTokens outputAllowanceTokens headroomTokens usesTools');
+    const observation=input.modelObservation;
+    const lifetime=observation?.id===model && typeof model==='string' ? lifecycle(observation) :
+        {model,state:observation==null?'unknown':'different-model'};
+    const horizon=zonedTime(input.expectedFinish);
+    if(lifetime.shutdownDate && horizon!=null)
+        lifetime.overlapsShutdownDate=horizon >= zonedTime(lifetime.shutdownDate+'T00:00:00Z');
+    const window=background_options?.completion_window;
+    const queued=window!=null || mode==='batch';
+    const discountKnown=/^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-terra|6-luna)(?:-\d{4}-\d\d-\d\d)?$/.test(model);
+    const windowValid=background_options===undefined || background===true && discountKnown &&
+        ['standard','default','background'].includes(mode) && (service_tier==null || ['default','auto'].includes(service_tier)) &&
+        (stream==null || stream===false) && ['2h','8h'].includes(window);
+    const standard=['standard','default','background'].includes(mode);
+    const astra63=/^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$/.test(model);
+    const discount=windowValid && service_tier!=='auto' && !pricing?.discountIncluded ?
+        ({'2h':0.7,'8h':0.6}[window]??1):1;
+
     // Preserve extension metadata. Misspelt planning fields must not produce a positive fit.
     for (const [section,data,known] of [
         ['forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens'],
@@ -698,27 +782,43 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         !validCount(forecast.inputTokens) || !validCount(forecast.outputTokens)) {
         throw Error('Supply model, mode and estimated input/output token counts. Include reasoning in output.');
     }
-    const matchingPrice = pricing?.model === model && pricing?.mode === mode && typeof pricing.currency === 'string' &&
+    const matchingPrice = pricing?.model === model && (pricing?.mode === mode || mode==="background" && pricing?.mode==="standard") && typeof pricing.currency === 'string' &&
         /^[A-Z]{3}$/.test(pricing.currency) && typeof pricing.source === 'string' && Boolean(pricing.source.trim()) &&
         pricingDate(pricing.checkedAt) !== null;
+    const modeKnown = ['standard','default','fast','priority','flex','ultrafast','batch','background'].includes(mode) &&
+        !(astra63 && mode==='ultrafast' || /^gpt-6\.[23]-/.test(model) && mode==='flex');
     function tokenCost(input, output, cached, writes) {
         if (!writes || ![input, output, cached].every(validCount)) return null;
         const ordinary = input - cached - writes.reduce((sum, [count]) => sum + count, 0);
         if (ordinary < 0) return null;
         const bill = [[ordinary, 'input'], [cached, 'cachedInput'], ...writes, [output, 'output']];
-        if (!matchingPrice || bill.some(([count, unit]) => count && !validMoney(pricing.perMillion?.[unit]))) return null;
+        if (!matchingPrice || !windowValid || !modeKnown || window && service_tier==='auto') return null;
+        let rates=pricing.perMillion;
+        if(astra63 && input>272000){
+            if(forecast.multiStep || mode==='batch') return null;
+            rates=pricing.longPerMillion;
+            // Pinned Standard USD schedule, only for the matching public card.
+            const base=pricing.perMillion;
+            if(!rates && standard && pricing.currency==='USD' && !pricing.discountIncluded &&
+                /^https:\/\/developers\.openai\.com\/api\/docs\/pricing\/?$/.test(pricing.source) &&
+                [8,16].includes(base?.input) && base.output===(base.input===8?40:60))
+                rates={input:16,cachedInput:0.8,output:60,cacheWrite30m:20,cacheWrite12h:40};
+        }
+        if (bill.some(([count, unit]) => count && !validMoney(rates?.[unit]))) return null;
+        // Explicit rate schedules win. Never apply the normal card silently
+        // across the threshold or to an aggregate of unknown request sizes.
         // Accumulate decimal rates before the one rounding to a JS number.
         let sum = 0n, scale = 0;
         for (const [count, unit] of bill) {
-            if (!count || !pricing.perMillion[unit]) continue;
-            const [digits, exp = '0'] = String(pricing.perMillion[unit]).split('e');
+            if (!count || !rates[unit]) continue;
+            const [digits, exp = '0'] = String(rates[unit]).split('e');
             const places = (digits.split('.')[1]?.length ?? 0) - Number(exp) + 6;
             if (places > scale) { sum *= 10n ** BigInt(places - scale); scale = places; }
             const value = BigInt(count) * BigInt(digits.replace('.', ''));
             if (!Number(String(value)+'e'+(-places))) return NaN;
             sum += value * 10n ** BigInt(scale - places);
         }
-        return Number(String(sum)+'e-'+scale);
+        return Number(String(sum*BigInt(Math.round(discount*10)))+'e-'+(scale+1));
     }
     const badCapacity = !capacity || typeof capacity !== 'object' || Array.isArray(capacity) ||
         ['tpm','rpm','tpmUsed','rpmUsed','sharedQueueInputTokens','sharedQueueUsed'].some(k =>
@@ -759,20 +859,20 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
     const windowPeak = validWindows ? windows.reduce(
         (peak, window) => Math.max(peak, window.modelInputTokens + window.modelOutputTokens), 0) : null;
     const explicit = validCount(forecast.tpm) ? forecast.tpm : null;
-    const modeKnown = ['standard', 'default', 'fast', 'priority', 'flex', 'ultrafast', 'batch'].includes(mode);
+
     const hasWork = forecast.inputTokens > 0 || forecast.outputTokens > 0;
     const validMeasures = ['rpm','tpm','queuedInputTokens','tpmHeadroomTokens'].every(key =>
         forecast[key] === undefined || validCount(forecast[key])) &&
         (windows === undefined || validWindows) && (!forecast.minuteWindowsCoverPeak || validWindows) &&
         (!hasWork || forecast.rpm !== 0 && forecast.tpm !== 0 &&
-            !(mode === 'batch' && forecast.inputTokens > 0 && forecast.queuedInputTokens === 0) &&
+            !(queued && forecast.inputTokens > 0 && forecast.queuedInputTokens === 0) &&
             !(forecast.minuteWindowsCoverPeak && windowPeak === 0)) &&
-        (forecast.queueScope === undefined || mode === 'batch' && forecast.queueScope === 'partition' &&
+        (forecast.queueScope === undefined || queued && forecast.queueScope === 'partition' &&
             validCount(forecast.queuedInputTokens) && forecast.queuedInputTokens > 0);
-    const validPlan = !cacheIssues.length && !badCapacity && modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
+    const validPlan = windowValid && !unusedFields.length && !cacheIssues.length && !badCapacity && modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
         (forecast.minuteWindowsCoverPeak === undefined || typeof forecast.minuteWindowsCoverPeak === 'boolean') &&
         (forecast.sameMinuteAdditionalInputTokens === undefined || validCount(forecast.sameMinuteAdditionalInputTokens));
-    const singleRequest = mode !== 'batch' && forecast.multiStep !== true
+    const singleRequest = !queued && forecast.multiStep !== true
         ? forecast.inputTokens + forecast.outputTokens : 0;
     let baseTpm = null;
     if ((forecast.tpm == null || explicit !== null) && (windows === undefined || validWindows)) {
@@ -817,14 +917,14 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         ['read','wait','watch','download'].includes(sourceMetadata?.kind) ? 'GET' :
         ['write','transfer','render','voice'].includes(sourceMetadata?.kind) ? 'POST' : undefined);
     const methodConflict = Boolean(capacity.sourceMethod != null && (!sourceAction || !method || method !== expectedMethod));
-    const sourceApplies = !billingRead && !unknownSource && !methodConflict &&
+    const sourceApplies = !['batch','security'].includes(sourceAction) && !billingRead && !unknownSource && !methodConflict &&
         (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
         (direct || capacity.scopeConfirmed === true);
     const fresh = Boolean(sourceApplies && label(capacity.source) && checkedAt !== null && validUntil !== null &&
         checkedAt <= now && validUntil >= now && validUntil >= checkedAt);
     const priceCheckedAt = zonedTime(pricing?.checkedAt);
     const priceValidUntil = zonedTime(pricing?.validUntil);
-    const queueNeed = mode === 'batch' && forecast.queueScope !== 'partition'
+    const queueNeed = queued && forecast.queueScope !== 'partition'
         ? Math.max(forecast.inputTokens, forecast.queuedInputTokens ?? 0) : forecast.queuedInputTokens;
     const checks = [
         ['tpm', remaining(capacity.tpm, capacity.tpmUsed), tpmNeeded],
@@ -832,11 +932,11 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), queueNeed],
     ].map(([kind, free, need]) => {
         const numericalFit = free !== null && validCount(need) ? need <= free : null;
-        const canConfirmFit = validPlan && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
+        const canConfirmFit = validPlan && (!window || kind==='sharedQueueInputTokens') && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
         return { kind, free, need: validCount(need) ? need : null, numericalFit,
             fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
     });
-    return { model, mode, ...(cacheIssues.length ? { invalidCacheFields:cacheIssues } : {}),
+    return { model, mode, modelLifecycle:lifetime, ...(cacheIssues.length ? { invalidCacheFields:cacheIssues } : {}),
         ...(badCapacity ? { capacityIssue:'invalid-capacity' } : {}),
         planValidation: badCapacity ? 'invalid-capacity' : validPlan ? 'valid' : modeKnown ? 'invalid-forecast' : 'unknown-mode',
         sameMinuteAdditionalInputTokens: validCount(extra) ? extra : null,
@@ -847,7 +947,17 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
         ...(usageIssue ? { observedUsageVerification: { state: 'unverified', reason: usageIssue } } : {}),
         observedTokens: usage ? { input: usage.input_tokens, output: usage.output_tokens,
             reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
+        ...(unusedFields.length?{unusedFields}:{}),
+        ...(window?{completionWindow:window,tokenDiscountFactor:windowValid && service_tier!=='auto'?discount:null}:{}),
         planningWarnings: [
+            ...(['invalid-date','different-model','date-reached'].includes(lifetime.state) || lifetime.overlapsShutdownDate
+                ? ['review-model-lifecycle']:[]),
+            ...(input.expectedFinish!=null && horizon==null ? ['invalid-finish-time']:[]),
+            ...(!windowValid?['unsupported-background-window']:[]),
+            ...(window && service_tier==='auto'?['confirm-actual-tier']:[]),
+            ...(unusedFields.length?['unused-planning-fields']:[]),
+            ...(astra63 && forecast.inputTokens>272000?[forecast.multiStep||mode==='batch'?'price-per-request-required':'long-context-rate-required']:[]),
+            ...(['batch','security'].includes(sourceAction)?['specify-source-operation']:[]),
             ...(!matchingPrice || !(priceCheckedAt !== null && priceValidUntil !== null && priceCheckedAt <= now &&
                 priceValidUntil >= now) ? ['price-unconfirmed'] : []),
             ...(badCapacity || !scopeMatches || !fresh ? ['capacity-unconfirmed'] : []),
@@ -873,6 +983,9 @@ export function estimateWork({ model, mode, pricing, scope, capacity = {}, forec
 
 export function benchmark({ cases, runs }) {
     if (!Array.isArray(cases) || !cases.length || !Array.isArray(runs) || !runs.length) throw Error('Supply benchmark cases and runs.');
+    const identity = value => value.replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/gu,'')
+        .normalize('NFC').trim().replace(/\s+/gu,' ');
+    const caseKeys = new Set();
     const expected = new Map();
     for (const [i, fixture] of cases.entries()) {
         if (Array.isArray(fixture?.expected)) {
@@ -883,6 +996,9 @@ export function benchmark({ cases, runs }) {
         if (typeof fixture?.id !== 'string' || !fixture.id.trim() || expected.has(fixture.id) ||
             !Array.isArray(fixture.expected) || fixture.expected.some(id => typeof id !== 'string' || !id) ||
             new Set(fixture.expected).size !== fixture.expected.length) throw Error('Invalid benchmark case.');
+        const caseKey=identity(fixture.id);
+        if(!visibleText(caseKey)||caseKeys.has(caseKey)) throw Error('Invalid or ambiguous benchmark case identity.');
+        caseKeys.add(caseKey);
         expected.set(fixture.id, new Set(fixture.expected));
     }
     const groups = new Map();
@@ -891,7 +1007,7 @@ export function benchmark({ cases, runs }) {
     for (const run of runs) {
         const truth = expected.get(run?.caseId);
         if (!truth || typeof run.profile !== 'string' || !run.profile.trim()) throw Error('Benchmark run needs a known caseId and profile.');
-        const profileKey = run.profile.normalize('NFC').replace(/\p{Default_Ignorable_Code_Point}/gu,'').trim().replace(/\s+/gu,' ');
+        const profileKey = identity(run.profile);
         if (!visibleText(profileKey)) throw Error('Benchmark profile has no visible identity.');
         if (profileKeys.has(profileKey) && profileKeys.get(profileKey) !== run.profile)
             throw Error('Ambiguous benchmark profile identity. Use distinct visible names.');
@@ -900,18 +1016,21 @@ export function benchmark({ cases, runs }) {
         const findings = run.report.findings;
         const matching = findings.filter(finding => truth.has(finding.id));
         const placeholder = value => {
-            const key = value.normalize('NFKC').toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu,'')
+            const key = identity(value).normalize('NFKC').replace(/^[\[({]+|[\])}]+$/gu,'').toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu,'')
                 .trim().replace(/[\s.!?…:;,]+$/gu,'').replace(/\s+/gu,' ');
             return !/[\p{L}\p{N}]/u.test(key) ||
-                /^(?:n\/?a|none|null|unknown|tbd|no evidence|not (?:available|tested|applicable)|žádn[ýáé]|bez důkazu|neověřeno|nedostupné)$/u.test(key);
+                /^(?:n\s*\/?\s*a|none|null|unknown|pending|tbd|todo|未確認|žádné důkazy|no evidence(?: provided| available)?|not (?:available|tested|applicable)|žádn[ýáé]|bez důkaz[uů]|neověřeno|nedostupné)$/u.test(key);
         };
-        const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.some(e => !placeholder(e)));
+        // Distinguish a supplied locator from the truth of the referenced
+        // claim. Do not fetch links or open arbitrary paths while scoring.
+        const locator=value=>!placeholder(value) && /(?:^https?:\/\/\S+|^[\w.-]+:[^\s:]+|[^\s][#:/][\p{L}\d]|[^\s]\.[a-z\d]{1,10}$|^[a-f\d]{32,64}$)/iu.test(value.trim());
+        const supported = findings.filter(finding => finding.status !== 'unverified' && finding.evidence.some(locator));
         const referenceMatches = matching.length;
         const accepted = supported.filter(finding => truth.has(finding.id)).length;
         const usageIssue = responseUsageIssue(run.usage, { partial: true });
         const usage = usageIssue ? undefined : run.usage;
         const row = { profile: run.profile, caseId: run.caseId, referenceMatches, accepted, evidenceAssessment:'reference-only',
-            references:supported.map(f => ({id:f.id,kind:'supplied-reference',locations:f.evidence.filter(e=>!placeholder(e))})),
+            references:supported.map(f => ({id:f.id,kind:'supplied-reference',locations:f.evidence.filter(locator),contentsVerified:false})),
             ...(usageIssue ? { usageVerification: { state: 'unverified', reason: usageIssue } } : {}),
             unsubstantiated: findings.length - supported.length, falsePositives: findings.length - referenceMatches,
             missed: truth.size - accepted, elapsedMs: validCount(run.elapsedMs) ? run.elapsedMs : null,
@@ -957,6 +1076,8 @@ const isMain = import.meta.main ?? (entry && existsSync(entry) && realpathSync(e
 if (isMain) {
     try {
         const [action, value, filter] = process.argv.slice(2);
+        if (action!=='discover' && process.argv.length > (['catalog','audit.schema'].includes(action)?3:4))
+            throw Error('Unexpected argument. For a Batch preview set preview:true in the plan and omit retryPath.');
         let result;
         if (action === 'catalog' && value === undefined) result = compactCatalog();
         else if (action === 'discover') {

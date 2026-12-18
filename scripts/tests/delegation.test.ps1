@@ -5,7 +5,11 @@ $ErrorActionPreference = 'Stop'
 $script:completedChecks = [Collections.Generic.HashSet[string]]::new()
 function Assert-Equals($Actual, $Expected, [string]$Description) {
     [void]$script:completedChecks.Add($Description)
-    if ($Actual -cne $Expected) { throw "$Description. Expected <$Expected>, got <$Actual>." }
+    if ($Actual -is [array] -or $Expected -is [array] -or
+        ($Expected -is [string] -and $Actual -isnot [string]) -or
+        ($Expected -is [bool] -and $Actual -isnot [bool]) -or
+        ($Expected -is [ValueType] -and $Actual -isnot [ValueType]) -or
+        ($null -eq $Actual) -ne ($null -eq $Expected) -or $Actual -cne $Expected) { throw "$Description. Expected <$Expected>, got <$Actual>." }
 }
 
 $rootName = 'legatus-delegation-' + [Guid]::NewGuid().ToString('N')
@@ -539,7 +543,7 @@ $payload
     Set-Content -LiteralPath $fixtureState -Value 'unavailable'
     $unavailable = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
     Assert-Equals $unavailable.execution.phase 'unconfirmed' 'A failed GET does not confirm current execution'
-    Assert-Equals $unavailable.execution.observedAt $different.execution.observedAt 'Prior evidence keeps its observation time'
+    Assert-Equals ([DateTimeOffset]$unavailable.execution.observedAt) ([DateTimeOffset]$different.execution.observedAt) 'Prior evidence keeps its observation time'
     Set-Content -LiteralPath $fixtureState -Value 'execution-malformed'
     $malformed = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
     Assert-Equals $malformed.execution.phase 'running' 'Bad optional evidence does not discard observed execution'

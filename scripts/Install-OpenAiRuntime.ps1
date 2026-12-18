@@ -95,6 +95,26 @@ function Test-LocalRuntime([string]$Directory) {
     $report
 }
 
+$active = Join-Path $PSScriptRoot 'agents-sdk'
+$gateKey = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($runtime.Root))
+$installName = 'Legatus.RuntimeInstall.' + [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData($gateKey))
+$gateName = if ($IsWindows) { 'Local\OpenAiLocalApi.RuntimeActivation' } else {
+        'Legatus.RuntimeActivation.' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes($active)))
+    }
+# Detect an unusable shared lock namespace before creating an npm stage.
+foreach ($name in @($installName; if ($Activate) { $gateName })) {
+    try {
+        $probe = [Threading.Mutex]::new($false,$name)
+        $probe.Dispose()
+    } catch {
+        if (!$IsWindows) {
+            throw 'Cannot open the shared runtime lock. Before starting pwsh, use the same private, user-owned XDG_RUNTIME_DIR (0700) for all Legatus processes. Do not chmod a shared WSLg directory.'
+        }
+        throw
+    }
+}
 $report = $null
 $unusedStage = $null
 $retainedRuntime = $null
@@ -135,9 +155,7 @@ if (!$report) {
         throw 'Installation changed the candidate lock.'
     }
     $stageTest = Test-LocalRuntime $stage
-    $gateKey = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($runtime.Root))
-    $installGate = [Threading.Mutex]::new($false, 'Legatus.RuntimeInstall.' + [Convert]::ToHexString(
-        [Security.Cryptography.SHA256]::HashData($gateKey)))
+    $installGate = [Threading.Mutex]::new($false, $installName)
     $installHeld = $false
     try {
         try { $installHeld = $installGate.WaitOne([TimeSpan]::FromSeconds(60)) }
@@ -179,16 +197,11 @@ if ($unusedStage) {
         catch { Write-Warning "Could not remove the unused qualified stage: $stagePath" }
     }
 }
-$active = Join-Path $PSScriptRoot 'agents-sdk'
 $changed = $false
 $manifestRepaired = $false
 $activeLock = Join-Path $active 'package-lock.json'
 $activePackage = Join-Path $active 'package.json'
 if ($Activate) {
-    $gateName = if ($IsWindows) { 'Local\OpenAiLocalApi.RuntimeActivation' } else {
-        'Legatus.RuntimeActivation.' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-            [Text.Encoding]::UTF8.GetBytes($active)))
-    }
     $gate = [Threading.Mutex]::new($false, $gateName)
     $held = $false
     try {

@@ -116,7 +116,17 @@ Choose the matching organization before using this key. Supply explicit
 `project_ids` when diagnosing one project. `group_by: ["api_source"]` can
 show Agents API activity where the provider attributes it.
 
-Each call returns one page, including raw buckets and currency. Continue with
+Other `admin.usage.` suffixes are `audio_speeches`, `audio_transcriptions`,
+`code_interpreter_sessions`, `decisions`, `embeddings`, `file_search_calls`,
+`images`, `moderations`, `vector_stores` and `web_search_calls`. Check endpoint
+filters and units. Seconds, bytes, requests, sessions, characters and tokens
+are different measures. Never infer remaining grant credit from them.
+Inspect permission, key expiry and applicable spend limits separately.
+For automation outside a workstation, consider the provider's
+[workload identity guidance](https://developers.openai.com/api/docs/guides/workload-identity-federation)
+and plan renewal for long jobs. No such setup is required for local use.
+
+Each call returns one page of raw buckets. Costs can include currency. Continue with
 `receipt.pagination.nextPage` as `page` and keep the same filters. A
 `cursor-stalled` or `cursor-unavailable` receipt preserves the page and
 omits the continuation token. In a loop, keep the cursors seen for that

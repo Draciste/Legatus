@@ -24,7 +24,7 @@ import { product } from './product.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFile, realpath } from 'node:fs/promises';
 import { at, diagnostic, fault } from './diagnostics.mjs';
-import { dependencies, hostFreshness, inventoryNames, inventorySource } from './inventory.mjs';
+import { versionText, dependencies, hostFreshness, inventoryNames, inventorySource } from './inventory.mjs';
 const productTTL = day,
   dependencyTTL = 7 * day;
 const cacheFile = (c) => path.join(c.stateDir, 'cache.json');
@@ -73,7 +73,7 @@ const mediaUpdate = row => mediaRow(row) && row.newer === true && mediaVersion(r
   mediaVersion(row.installedBuild) && row.latest !== row.installedBuild;
 const validDependency = row => isRecord(row) && typeof row.name === 'string' && row.name.length > 0 &&
   (row.latest == null || validCachedVersion(row.latest) || mediaRow(row) && mediaVersion(row.latest)) &&
-  (row.host == null || isRecord(row.host) && (row.host.latest == null || validCachedVersion(row.host.latest)));
+  (row.host == null || isRecord(row.host) && (row.host.latest == null || versionText(row.host.latest) !== null));
 
 export async function cacheOf(ctx) {
   try {
@@ -143,6 +143,7 @@ export async function refresh(
       const retry = Number.isFinite(e.retryAt) ? Math.min(e.retryAt, now + 7 * day) : 0;
       cache[key] = {
         ...old,
+        partial:false,
         checked: now,
         error: e.message,
         rateLimited,
@@ -184,7 +185,7 @@ export async function refresh(
         }
       }
       const failed = rows.filter(row => row.diagnostic && !row.latest);
-      return { value: rows, sources, ...(failed.length ? {
+      return { value: rows, sources, partial:failed.length>0, ...(failed.length ? {
         error: 'Incomplete dependency observations: ' + failed.map(row => row.name).join(', '),
         retryAt: now + 3600000
       } : {}) };
@@ -287,7 +288,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
     retryAt: cache.release?.retryAt ?? null,
     inventoryNames,
     dependencies: cache.dependencies?.value?.map(({host, ...row}) => ({ ...row,
-      ...(cfg.inventory && !cache.dependencies.error && host?.sourceId === inventorySource(cfg.inventory) ?
+      ...(cfg.inventory && (!cache.dependencies.error || cache.dependencies.partial===true) && host?.sourceId === inventorySource(cfg.inventory) ?
         {host: {...host, freshness: hostFreshness(host.observedAt)}} : {}),
       localObservation: 'recorded', localObservedAt: row.localObservedAt ?? cache.dependencies.at ?? null })) ?? null,
     dependenciesCheckedAt: cache.dependencies?.checked ?? null,
@@ -307,7 +308,12 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
   const decision = await notificationStatus(ctx, offers(result), specified ?? latest, now);
   for (const offer of decision.notifications) {
     const product = offer.kind === 'product';
-    const row = product ? cache.release : cache.dependencies;
+    const dependency=product?null:result.dependencies?.find(r=>r.name===offer.name);
+    const section=cache.dependencies;
+    const healthy=section?.partial===true && section.at===section.checked &&
+      (dependency?.host?.latest===offer.version && dependency.host.freshness==='fresh' ||
+       dependency?.latest===offer.version && !dependency.diagnostic);
+    const row = product ? cache.release : healthy? {...section,error:undefined}:section;
     offer.freshness = offerFreshness(row, product ? productTTL : dependencyTTL, now);
     if (offer.freshness !== 'fresh' && offer.state === 'ready') offer.state = 'needs-refresh';
   }
@@ -317,7 +323,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
 function offers(s) {
   const dependencies = (s.dependencies ?? [])
     .flatMap(row => (newerCached(row.latest, row.installed) || mediaUpdate(row)) ? [{kind:'dependency', name:row.name, version:row.latest}]
-      : row.host?.present === true && !s.dependenciesError && hostFreshness(row.host.observedAt) === 'fresh' &&
+      : row.host?.present === true && hostFreshness(row.host.observedAt) === 'fresh' &&
         newerCached(row.host.latest, row.host.installed) ? [{kind:'dependency', name:row.name, version:row.host.latest}] : [])
     .sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   const current = s.active ?? s.installed;

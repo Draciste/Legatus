@@ -11,6 +11,7 @@ before that tag.
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.29](https://github.com/Draciste/Legatus/releases/tag/v0.1.29) | 2026-12-18 | Verify job, stream and Batch recovery evidence. Improve command discovery, token budgets, pricing, model retirement checks and update diagnostics. Add Agents outcome evaluation reads, usage reports and experimental Realtime speech. Upgrade the OpenAI SDK and strengthen cross-platform test qualification. |
 | [0.1.28](https://github.com/Draciste/Legatus/releases/tag/v0.1.28) | 2026-12-17 | Add read-only discovery and per-row Batch previews. Respect explicit prohibitions and help requests across the catalog. Check credit freshness, tool results, citations, stream events and Batch context. Improve Windows date filtering, result pagination and cross-platform regression tests. |
 | [0.1.27](https://github.com/Draciste/Legatus/tree/v0.1.27) | 2026-12-17 | Source tag only. Superseded before distribution by 0.1.28 after further discovery tests. Preserve scoped actions and credit evidence. Detect conflicting tool results, citations, stream events and checkpoints. Check context and reasoning effort before preparing Batch retries. Correct Windows result dates and pagination. Expand cross-platform regression tests. |
 | [0.1.26](https://github.com/Draciste/Legatus/releases/tag/v0.1.26) | 2026-12-16 | Reconcile conflicting credit and job records, verify streamed and tool results, guard Batch retries, and improve multilingual discovery, result listing and update diagnostics. |

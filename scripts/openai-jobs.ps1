@@ -27,7 +27,16 @@ function Get-ReceiptField([System.Collections.IDictionary]$Row, [string[]]$Field
 }
 
 $journalBudget = 32MB
-function Test-EventJournalPrefix([IO.FileInfo]$Checkpoint, $Journal) {
+function Get-ObservationInstant($Value) {
+    if ($Value -isnot [string] -or $Value -cnotmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|[+-][0-9]{2}:[0-9]{2})\z') { return }
+    $remainder = [int]([string]$Matches[1]).PadRight(9,'0').Substring(7)
+    $parsed = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse(($Value -replace '(\.\d{7})\d+', '$1'), [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+        return [decimal]$parsed.UtcTicks * 100 + $remainder
+    }
+}
+
+function Test-EventJournalPrefix([IO.FileInfo]$Checkpoint, $Journal, $Claim, $Snapshot) {
     if ($Journal -isnot [System.Collections.IDictionary]) { return 'journal-unreported' }
     $name = $Journal['basename']
     $size = $Journal['prefixBytes']
@@ -47,15 +56,68 @@ function Test-EventJournalPrefix([IO.FileInfo]$Checkpoint, $Journal) {
         try {
             if ($stream.Length -lt $size) { return 'journal-prefix-missing' }
             $bytes = [byte[]]::new($size)
-            $stream.ReadExactly($bytes, 0, $size)
+            $read = 0
+            while ($read -lt $size) {
+                $n = $stream.Read($bytes, $read, ($size - $read))
+                if (!$n) { return 'journal-prefix-missing' }
+                $read += $n
+            }
             $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
             if ($actual -cne $digest) { return 'journal-prefix-changed' }
+            if ($bytes[-1] -ne 10) { return 'journal-line-incomplete' }
+            $id = $Snapshot['responseId']
+            if (!$id) { $id=$Snapshot['requestedId'] }
+            if ($id -cnotmatch '\Aresp_[A-Za-z0-9_-]+\z' -or $Snapshot['state'] -ne 'recorded') { return 'journal-identity-unconfirmed' }
+            $after = $Claim['startingAfter']
+            $resumed = $Claim['origin'] -ceq 'requested-cursor'
+            if ($resumed) {
+                if (($after -isnot [int] -and $after -isnot [long]) -or $after -lt 0 -or $after -ge 9007199254740991) { return 'journal-origin-conflict' }
+            } elseif ($null -ne $after) { return 'journal-origin-conflict' }
+            $next = if ($resumed) { $after+1 } else { 0 }
+            $first = $next
+            $bound = $false
+            $gap = $false
+            $highest = -1
+            $seenLines = @{}
+            $lines = [Text.UTF8Encoding]::new($false,$true).GetString($bytes).Split([char]10)
+            if ($lines.Count -gt 32769) { return 'journal-verification-budget' }
+            for ($i=0; $i -lt $lines.Count-1; $i++) {
+                $record=ConvertFrom-OpenAiJsonObject $lines[$i] 64
+                $e=$record['event']
+                $number=$e['sequence_number']
+                if ($record['kind'] -cnotin 'event','stream-observation' -or $e['type'] -isnot [string] -or
+                    ($number -isnot [int] -and $number -isnot [long]) -or $number -lt 0) { return 'journal-sequence-invalid' }
+                if (!$i -and ($number -ne $first -or (!$resumed -and $e['type'] -cne 'response.created'))) { return 'journal-origin-conflict' }
+                $resource=$e['response']
+                $eventId=if ($resource -is [Collections.IDictionary]) { $resource['id'] }
+                foreach ($claimId in $eventId,$e['response_id'],$record['responseId']) {
+                    if ($null -ne $claimId) {
+                        if ($claimId -isnot [string] -or $claimId -cne $id) { return 'journal-id-conflict' }
+                        $bound=$true
+                    }
+                }
+                if (!$i -and !$resumed -and !$eventId) { return 'journal-origin-conflict' }
+                if ($resumed -and $null -ne $record['startingAfter'] -and $record['startingAfter'] -ne $after) { return 'journal-origin-conflict' }
+                $key=[string]$number
+                if ($seenLines.ContainsKey($key)) {
+                    if ($seenLines[$key] -cne (ConvertTo-Json $e -Compress -Depth 75)) { return 'journal-duplicate-conflict' }
+                    continue
+                }
+                $seenLines[$key]=ConvertTo-Json $e -Compress -Depth 75
+                if ($number -gt $highest) { $highest=$number }
+                if ($number -ne $next -or $record['kind'] -cne 'event') { $gap=$true }
+                if (!$gap) { $next++ }
+            }
+            if (!$bound) { return 'journal-identity-unconfirmed' }
+            if ($next-1 -ne $Claim['lastDurableContiguousSequence'] -or $highest -ne $Claim['lastObservedSequence'] -or
+                $first -ne $Claim['firstObservedSequence'] -or $next-1 -ne $Claim['lastDeliveredContiguousSequence']) { return 'journal-sequence-conflict' }
             return 'verified-prefix'
         } finally { $stream.Dispose() }
     } catch { return 'journal-unavailable' }
 }
 
 function Read-Checkpoint([IO.FileInfo]$File) {
+    $previousInstant=$null
     $pendingJournal = $null
     $snapshot = [ordered]@{ checkpoint = $File.FullName; lastWriteUtc = $File.LastWriteTimeUtc.ToString('o') }
     try {
@@ -113,7 +175,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $operation = Get-ReceiptField $row @('action', 'operation')
             $phase = Get-ReceiptField $row @('phase', 'state')
             $attempt = Get-ReceiptField $row @('attemptId', 'clientRequestId')
-            if (!$operation -or !$phase -or !$attempt -or $operation -notmatch '^(?:(?:Responses|RetrieveResponse|Batch|Security)$|(?:responses|batches|sessions|files|audio|images|vectorstores|decisions|conversations|skills|agents|environments|automations|vaults|embeddings|moderations|containers|uploads|provenance|live|workspace|models|admin)\.)') {
+            if (!$operation -or !$phase -or !$attempt -or $operation -notmatch '^(?:(?:Responses|RetrieveResponse|Batch|Security)$|(?:responses|batches|sessions|files|audio|images|vectorstores|decisions|conversations|skills|agents|environments|automations|vaults|embeddings|moderations|containers|uploads|provenance|live|realtime|workspace|models|admin)\.)') {
                 $unrecognized++
                 continue
             }
@@ -141,6 +203,13 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             }
             $states = @('resourceStatus','responseStatus','batchStatus','scanStatus' |
                 ForEach-Object { if ($row[$_]) { $row[$_] } } | Sort-Object -Unique -CaseSensitive)
+            foreach ($observed in $row['outcome'],$row['observedResponseOutcome']) {
+                if ($observed -is [string] -and $observed -cmatch '^response\.(completed|cancelled|incomplete|failed)$') {
+                    if (($states.Count -and $states[0] -cne $Matches[1]) -or ($row['responseCompletion'] -and $row['responseCompletion'] -cne $Matches[1])) {
+                        [void]$inconsistent.Add('remoteStatus')
+                    }
+                }
+            }
             if ($states.Count) {
                 if ($snapshot['remoteStatus'] -cin 'completed','failed','cancelled','expired','incomplete' -and
                     $states[0] -cne $snapshot['remoteStatus']) { [void]$inconsistent.Add('remoteStatus') }
@@ -284,7 +353,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $requestedIdentity = switch -CaseSensitive -Regex ($operation) {
                 '^(?:RetrieveResponse|responses\.(?:multiagent\.)?(?:retrieve|cancel))$' { 'responseId' }
                 '^batches\.(?:retrieve|wait|cancel)$' { 'batchId' }
-                '^sessions\.retrieve$' { 'sessionId' }
+                '^sessions\.(?:retrieve|update|delete|events\.(?:stream|create))$' { 'sessionId' }
                 '^automations\.(?:retrieve|pause|resume)$' { 'automationId' }
                 '^files\.(?:retrieve|content|delete)$' { 'fileId' }
             }
@@ -292,7 +361,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $mainRole = switch -CaseSensitive -Regex ($operation) {
                 '^(?:Responses|RetrieveResponse|responses\.(?:multiagent\.)?(?:create|retrieve|cancel|pilot))$' { 'responseId' }
                 '^(?:Batch|batches\.(?:create|retrieve|wait|cancel))$' { 'batchId' }
-                '^sessions\.(?:create|retrieve|events\.stream)$' { 'sessionId' }
+                '^sessions\.(?:create|retrieve|update|delete|events\.(?:stream|create))$' { 'sessionId' }
                 '^files\.(?:create|retrieve|content|delete)$' { 'fileId' }
             }
             if ($mainRole) {
@@ -334,17 +403,19 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $timestamp = if ($row['at']) { $row['at'] } else { $row['utc'] }
             if ($row['sourceBytes'] -is [long] -or $row['sourceBytes'] -is [int]) { $snapshot.localSourceBytes = $row['sourceBytes'] }
             if ($states.Count -or $phase -in 'response_received','accepted','response_observed','batch_observed','terminal_event','workspace_run_observed') {
-                $parsed = [datetimeoffset]::MinValue
-                if ($timestamp -is [string] -and $timestamp -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z' -and
-                    [datetimeoffset]::TryParse(($timestamp -replace '(\.\d{7})\d+', '$1'), [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) {
-                    if ($snapshot['lastObservation'] -and $parsed -lt [datetimeoffset]::Parse(($snapshot.lastObservation -replace '(\.\d{7})\d+', '$1'),[cultureinfo]::InvariantCulture)) {
-                        [void]$inconsistent.Add('observationTime')
-                    }
-                    $snapshot.lastObservation = $timestamp
-                    $snapshot.observationTime = 'verified-format'
+                $instant=Get-ObservationInstant $timestamp
+                if ($row.Contains('at') -and $row.Contains('utc') -and
+                    ((Get-ObservationInstant $row['at']) -ne (Get-ObservationInstant $row['utc']))) {
+                    [void]$inconsistent.Add('observationTime')
+                }
+                if ($null -ne $instant) {
+                    if ($null -ne $previousInstant -and $instant -lt $previousInstant) { [void]$inconsistent.Add('observationTime') }
+                    $previousInstant=$instant
+                    $snapshot.lastObservation=$timestamp
+                    if ($snapshot['observationTime'] -ne 'invalid') { $snapshot.observationTime='verified-format' }
                 } else {
                     $snapshot.Remove('lastObservation')
-                    $snapshot.observationTime = 'invalid'
+                    $snapshot.observationTime='invalid'
                 }
             }
             if ($row['headers'] -is [System.Collections.IDictionary]) {
@@ -354,6 +425,12 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             $sequence = $row['sequenceNumber']
             if (($sequence -is [int] -or $sequence -is [long]) -and $sequence -ge 0) {
                 $snapshot.sequenceNumber = $sequence
+            }
+            foreach ($key in 'evaluation','schemaVerification','messageVerification','searchQueryVerification','toolEvidence') {
+                if ($row[$key] -is [Collections.IDictionary]) {
+                    $observation = Get-ReceiptField $row[$key] @('state')
+                    if ($observation -cmatch '^[a-z][a-z_-]{0,48}$') { $snapshot[$key+'State'] = $observation }
+                }
             }
             $integrity = $row['streamIntegrity']
             if ($integrity -is [System.Collections.IDictionary]) {
@@ -367,6 +444,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                     ($durable -is [int] -or $durable -is [long]) -and $durable -ge 0) {
                     $snapshot.recordedDurableSequence = $durable
                     $pendingJournal = $row['eventJournal']
+                    $pendingClaim = $integrity
                 }
             }
             foreach ($field in 'outcomeUnconfirmed','dispatch','apiCode','apiType','httpStatus','headers','errorObservedAt',
@@ -456,7 +534,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         return [pscustomobject]@{ checkpoint = $File.FullName; state = 'checkpoint_unreadable' }
     }
     if ($snapshot.Contains('recordedDurableSequence')) {
-        $snapshot.cursorVerification = Test-EventJournalPrefix $File $pendingJournal
+        $snapshot.cursorVerification = Test-EventJournalPrefix $File $pendingJournal $pendingClaim $snapshot
         if ($snapshot.cursorVerification -eq 'verified-prefix') {
             $snapshot.lastDurableContiguousSequence = $snapshot.recordedDurableSequence
         }
@@ -475,6 +553,13 @@ function Get-KnownJobId($Job, [string]$Field, [string]$Pattern, [string]$Request
 
 $folder = Get-Item -LiteralPath $Directory
 if (!$folder.PSIsContainer -or $folder.PSProvider.Name -ne 'FileSystem') { throw 'Select a local checkpoint directory.' }
+# A page cursor belongs to one filesystem source and parsing contract.
+# Use the platform's file ID where available and recheck the boundary below.
+$scope = "jobs-v2`n$($folder.FullName)`n$($folder.CreationTimeUtc.Ticks)`n$MaxCheckpointMiB"
+if (!$IsWindows -and $folder.PSObject.Properties['UnixStat'] -and $folder.UnixStat -and $folder.UnixStat.PSObject.Properties['Inode']) {
+    $scope += "`n$($folder.UnixStat.Inode)"
+}
+$binding = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($scope)))
 $afterTicks = 0L
 $afterName = ''
 if ($Cursor) {
@@ -482,11 +567,16 @@ if ($Cursor) {
     $decoded = [Text.UTF8Encoding]::new($false,$true).GetString([Convert]::FromBase64String($Cursor))
     $cut = $decoded.IndexOf([char]10)
     if ($cut -le 0 -or ![long]::TryParse($decoded.Substring(0,$cut),[ref]$afterTicks)) { throw 'Invalid job cursor.' }
-    $afterName = $decoded.Substring($cut+1)
+    $rest = $decoded.Substring($cut+1)
+    if (!$rest.StartsWith("$binding`n",[StringComparison]::Ordinal)) { throw 'Invalid job cursor. Restart pagination for this directory.' }
+    $afterName = $rest.Substring($binding.Length+1)
     if (!$afterName -or $afterTicks -lt 0 -or $afterTicks -gt [datetime]::MaxValue.Ticks) { throw 'Invalid job cursor.' }
 }
 [IO.FileInfo[]]$files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Force |
     Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+if ($Cursor -and !($files | Where-Object { $_.Name -ceq $afterName -and $_.LastWriteTimeUtc.Ticks -eq $afterTicks })) {
+    throw 'Invalid job cursor. The boundary changed. Restart pagination.'
+}
 [Array]::Sort($files,[Comparison[IO.FileInfo]]{
     param($left,$right)
     $order = $right.LastWriteTimeUtc.CompareTo($left.LastWriteTimeUtc)
@@ -513,13 +603,13 @@ $jobs = @(foreach ($file in $files) {
     $job = Read-Checkpoint $file
     $recognized = $job.PSObject.Properties['recognizedCheckpoint']
     if ($job.state -eq 'no_checkpoint_records' -or ($file.Extension -ine '.jsonl' -and (!$recognized -or !$recognized.Value))) {
-        $boundary = "$ticks" + [char]10 + $file.Name
+        $boundary = "$ticks`n$binding`n" + $file.Name
         continue
     }
     if ($returned -eq $Limit) { $hasMore = $true; break }
     if ($recognized) { $job.PSObject.Properties.Remove('recognizedCheckpoint') }
     $job
-    $boundary = "$ticks" + [char]10 + $file.Name
+    $boundary = "$ticks`n$binding`n" + $file.Name
     if (++$returned -eq $Limit -and !$Page) { break }
 })
 if ($WithNext) {
@@ -552,9 +642,10 @@ if ($WithNext) {
                 $hint = 'Confirm current Batch status, then use batches.wait to collect output and error files.'
             } elseif ($response) {
                 $remoteId = $response
-                if ($job.PSObject.Properties['storeRequested'] -and $job.storeRequested -eq $false) {
+                if (($job.PSObject.Properties['storeRequested'] -and $job.storeRequested -eq $false) -or
+                    ($job.PSObject.Properties['storeObserved'] -and $job.storeObserved -eq $false)) {
                     $category = 'review_response'
-                    $hint = 'Storage was disabled in the request. Inspect the local result or event evidence and reconcile the outcome before any replay.'
+                    $hint = 'Storage was disabled according to the request or the server observation. Inspect the local result or event evidence and reconcile the outcome before any replay.'
                 } else {
                     $operation = if ($job.operation -clike 'responses.multiagent.*') { 'responses.multiagent.retrieve' }
                         else { 'responses.retrieve' }

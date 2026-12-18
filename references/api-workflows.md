@@ -521,7 +521,7 @@ actual media and intended content separately.
   timestamps or duration-based usage produces a nonzero exit and keeps the
   transcript available for review. Other inputs can report `unmeasured`.
   Duration-based usage consistency is independent of billing verification.
-  `audio.speech.create` writes audio to `-OutputFile` after media
+  The [legacy](#model-and-media-transitions) `audio.speech.create` writes audio to `-OutputFile` after media
   and format checks. WAV uses RIFF/RF64 lengths, chunk extents and sample
   alignment. PCM uses byte alignment because it has no container. FLAC and MP3
   check the initial structure identified in the receipt. AAC checks an ADTS
@@ -640,3 +640,78 @@ The PowerShell validator uses the same representative output fixtures as Node.
 Image structure still requires the Node decoder. A transcript comparison checks
 text and significant boundaries such as signs, percentages and decimal points.
 It cannot measure recognition quality against the original recording.
+
+## Model and media transitions
+
+Reviewed 18 December 2026. Recheck [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
+and the exact model snapshot when planning. Hosted prompt objects retired
+on 30 November. Replace `prompt.id` with explicit versioned instructions,
+model and input, including in regenerated Batch rows. Keep historical receipts.
+Assistants, legacy Evals, Agent Builder and fine-tuning job management are
+separate from managed Agents, local audit scoring and the optional Plugin Eval
+tool. For a fine-tuned model check the base model's lifecycle as well.
+
+### Text to speech
+
+The [legacy TTS models](https://developers.openai.com/api/docs/guides/text-to-speech)
+are scheduled to close on 6 January 2027. Use `audio.speech.create` only with
+a still available model for that endpoint. Changing its model to a Realtime
+name is invalid. The experimental alternative uses a separate authenticated
+WebSocket and a single out-of-conversation response.
+
+~~~powershell
+$api = Join-Path (Resolve-Path ./scripts).Path 'openai-agents.ps1'
+& $api realtime.speech -Request @{
+    model = 'gpt-realtime-2.1-mini'
+    voice = 'marin'
+    input = 'Dobrý den.'
+} -OutputFile $newPcmPath
+~~~
+
+Use a fresh `.pcm` destination. Legatus requests signed 16-bit little-endian
+24 kHz mono. It checks matching response and item identities, PCM framing,
+audio completion and a successful final response before publishing. The
+local limits are 32,000 UTF-8 bytes of text and 16 MiB of audio. A disconnect,
+duplicate event or incompatible format can leave a billable attempt without
+a published file. Reconcile before retrying. Play back the result, check the
+wording and disclose synthetic speech to listeners. Offline protocol tests
+cannot confirm live model access or verbatim reproduction.
+[Realtime events](https://developers.openai.com/api/docs/guides/realtime-conversations)
+
+### Transcription and multimodal input
+
+For `audio.transcriptions.create` supply `-InputFile` with `model = 'gpt-transcribe'`
+and, for known languages, for example `languages = @('cs','en')`. Omit the
+hint for unknown languages. Avoid sending both `language` and `languages`.
+Keep the distinction between an empty reported list and a missing field.
+Recheck the [transcription guide](https://developers.openai.com/api/docs/guides/speech-to-text)
+before depending on timing or diarization. Check older Whisper and 4o
+transcription snapshots before the January and February 2027 retirements.
+
+For reasoning over [audio](https://developers.openai.com/api/docs/guides/audio-understanding)
+or video in Responses, use a supported user input part, for example
+`{"type":"input_audio","file_id":"file_example"}`. Pair `input_video_reference`
+with `video_read` using the same execution mode. Budget decoded audio and
+tool results as well as upload bytes. Inspect `receipt.toolEvidence` for
+call IDs, intervals, frame ordering and missing results. A sampled range
+cannot prove complete video coverage. Unqualified media combinations remain
+outside the selective Batch retry exporter.
+
+### Longer reasoning and structured reports
+
+With GPT-6.3 Astra use a supported fixed effort from `low` through `max`.
+For [persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+use `{"experimental":{"persistent":{"deadline":"24h"}}}` as `reasoning`,
+omit `effort` and include `{"type":"clock"}` in `tools`. Check the observed
+deadline and completion reason. Waiting for tools consumes time. When moving a
+saved agent off Ultrafast, explicitly choose a compatible tier. Recheck
+regional availability before changing service tier or model.
+
+For strict JSON output, inspect `receipt.schemaVerification`. Local checks
+cover a bounded structural subset. Unsupported keywords, refusals, malformed
+JSON and mismatches require separate review. For Decisions triage, include
+known positive and negative controls and inspect a sample of rejected cases
+against the original evidence. Recheck the [current question limit](https://developers.openai.com/api/docs/guides/decisions).
+If available, the official OpenAI CLI's `schema check` can add a local
+diagnostic. Neither a schema check nor a request preview proves acceptance
+of an actual request or its price.

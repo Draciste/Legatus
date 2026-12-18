@@ -80,6 +80,17 @@ service tier, and shared queued input-token limit before submission. Save the
 returned ID to retrieve the result after an interruption.
 See the [deferred work guide](references/deferred-work.md).
 
+**Model changes and longer work.** Inspect announced shutdown dates and
+check whether queued work could cross one. Estimate short and long requests
+separately, including cache reads and eligible 2-hour or 8-hour Background
+windows. [Planning and limits](references/workbench.md#planning-with-model-and-price-observations)
+
+**Check the result of a session.** With an optional evaluator, Legatus
+distinguishes the end of a turn from an evaluation verdict. Inspect the
+delivered files before accepting a result. Resume an interrupted assessment
+by reading the original evaluation history and detail.
+[Outcomes and environments](references/agents-api.md#outcomes-and-environments)
+
 **Plan cost and capacity.** Count input tokens from a prepared Responses
 request and inspect which fields the count included. Use that result to
 estimate cost and rate-limit headroom before submission. Inspect prompt-cache
@@ -118,10 +129,17 @@ for generated reports or records that follow a supplied JSON schema.
 [Decisions and structured outputs](references/api-workflows.md#decisions-and-structured-outputs)
 
 **Images, audio, and live voice.** Generate or edit images, synthesize speech,
-transcribe recordings, and run supported GPT-Live sessions. Legatus can save
+transcribe multilingual recordings, and run supported GPT-Live sessions.
+The experimental Realtime speech adapter takes text and writes raw PCM
+without opening a microphone. [Migration and limitations](references/api-workflows.md#model-and-media-transitions) Legatus can save
 media locally and check supported file formats and evidence of completeness.
 [Files, tools, and media](references/api-workflows.md#files-tools-and-media) ·
 [GPT-Live and recording](references/extended-workflows.md#gpt-live-and-recording)
+
+**Optional usage diagnostics.** A separate Admin credential enables twelve
+read-only usage and cost reports, including search, images, audio and storage.
+These reports cannot establish remaining credit.
+[Admin reports](references/platform-billing.md#optional-admin-usage-and-costs)
 
 **Defensive reviews with Daybreak.** Send an authorized defensive review of
 supplied code or evidence through Responses or Agents when the selected API

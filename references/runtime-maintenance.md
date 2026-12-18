@@ -134,3 +134,13 @@ as they become useful.
 [API changelog](https://developers.openai.com/api/docs/changelog) ·
 [OpenAI CLI releases](https://github.com/openai/openai-cli/releases) ·
 [OpenAI Node SDK](https://github.com/openai/openai-node/releases)
+
+### Shared lock diagnostics
+
+On Unix, run cooperating PowerShell processes under the same user and
+with the same stable private runtime directory. If WSLg supplies an
+incompatible directory, provision a separate user-owned directory with mode
+`0700` and set `XDG_RUNTIME_DIR` for the participating processes before
+starting `pwsh`. Leave desktop socket permissions alone. The installer
+checks lock creation before downloading. Resolve a lock failure before
+retrying and preserve the active runtime until a new one qualifies.

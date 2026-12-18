@@ -15,7 +15,7 @@ foreach ($suite in 'delegation','buffered-portability') {
             'First request was accepted', 'Recovery used the checkpoint Response ID', 'One review admits no work',
             'A legacy checkpoint still supports startup checks', 'An old receipt does not imply what was requested')
     } else {
-        @('An empty output array is valid.', 'Batch Cancel did not classify the effect.', 'Tool classification approval-required',
+        @('An empty output array is valid.', 'Batch Cancel effect cancelled','Batch Cancel effect cancelling','Batch Cancel effect in_progress','Batch Cancel effect completed', 'Tool classification approval-required',
             'Tool classification tool-failed', 'Tool classification tool-pending', 'Tool classification tool-unverified',
             'Unverified output needs a review index', 'Review preserves the item type',
             'Shared shell_call_output tool-failed', 'Shared program_output structured', 'Shared program_output tool-unverified',

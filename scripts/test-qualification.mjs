@@ -66,6 +66,16 @@ export default async function* qualify(events) {
     allowed.set('event file carries raw withheld observations and checkpoint advances after sync', canonicalIfPresent('scripts/tests/hardening.test.mjs'));
     allowed.set('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constrains result paths', canonicalIfPresent('scripts/tests/workbench.test.mjs'));
   }
+  // Direct children finish before their parent. Pin the executed name, file
+  // and parent together instead of counting declarations or data rows.
+  const children=new Map();
+  const expectedChildren=new Map([
+    ['daybreak.test.mjs/Daybreak validation rejects invalid or misplaced selectors before dispatch',
+      ['null selector','bad enum','nested agent selector','invalid selector on update','selector on input event']],
+    ['daybreak.test.mjs/provider access errors and uncertain dispatch receive distinct Daybreak classifications with no retry',
+      ['model-program-mismatch','program-unsupported','project-access-not-enabled','provider-cyber-policy','model-access','authentication','permission','billing','rate-limit','quota-unconfirmed','transport-unconfirmed']],
+    ['repair-027.test.mjs/discovery preserves the exact child and the allowed read in mixed clauses',['catalogue assertions completed']]
+  ]);
   let passed = 0;
   for await (const { type, data } of events) {
     if (type !== 'test:pass' || !data.file || !data.line || data.details?.type === 'suite') continue;
@@ -77,6 +87,7 @@ export default async function* qualify(events) {
       continue;
     }
     if (data.nesting !== 0) {
+      if (data.nesting===1) children.set(source,[...(children.get(source)??[]),name]);
       // Subtests include computed names. Use their actual event location.
       if (!texts.has(source)) texts.set(source, readFileSync(source,'utf8').split(/\r?\n/));
       const body=texts.get(source).slice(data.line-1,data.line+8).join('\n').slice(data.column-1);
@@ -96,6 +107,10 @@ export default async function* qualify(events) {
       violations.push({name, issue:'missing or empty test implementation'});
       continue;
     }
+    const pinned=expectedChildren.get(path.basename(source)+'/'+name);
+    if(pinned && JSON.stringify(children.get(source))!==JSON.stringify(pinned))
+        violations.push({name,issue:'missing or unexpected executed children',actual:children.get(source)});
+    children.delete(source);
     required.get(entry).delete(name);
     if (data.skip !== undefined) skipped.push(name);
     else { pending.delete(entry); passed++; }

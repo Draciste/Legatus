@@ -151,6 +151,23 @@ and billing according to the task. For approved defensive work, see the optional
 model eligibility before dispatch. Preserve structured policy outcomes and
 recover uncertain jobs by their original IDs.
 
+## Check changing API contracts
+
+- For model selection or a long queue, inspect `models.retrieve` or `models.list`
+  and `receipt.modelLifecycle`. Revisit material changes on recovery. Use the
+  exact model and a zoned finish estimate for [planning](references/workbench.md#planning-with-model-and-price-observations).
+  Check funding, regional availability and tool support separately. Keep the requested quality.
+- For an [Agents outcome](references/agents-api.md#outcomes-and-environments),
+  preserve the session, goal and turn IDs. Wait for the matching verdict and
+  verify the artifact separately. After a disconnect read the evaluation
+  before sending new work. Treat a reused environment as potentially shared.
+- Use explicit input and instructions in place of retired hosted prompts.
+  Before choosing an audio route read the [model and media notes](references/api-workflows.md#model-and-media-transitions).
+  Realtime speech is experimental. Keep generated audio private until checked.
+- Read `receipt.delivery` together with tool, schema and usage evidence.
+  Reconcile mismatches before continuing. For Batch use JSON `preview: true`
+  without an output path. Never append a guessed preview flag.
+
 ## Additional API workflows
 
 Use the [API workflow guide](references/api-workflows.md) when useful for

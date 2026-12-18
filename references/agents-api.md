@@ -141,7 +141,7 @@ configuration. If the provider omits that observation, the reset remains
 unconfirmed as a configuration result. Existing turns can keep their prior
 model, effort and service tier. Updating tools replaces their full list.
 The provider's request matrix governs model compatibility. For example,
-GPT‑6.2 Astra/Sol require an approved Red project while the request field
+GPT‑6.3 Astra and GPT‑6.2 Astra/Sol require an approved Red project while the request field
 uses `daybreak_blue` for the documented configuration. Provider tracing
 and managed session retention apply.
 [Agents configuration](https://developers.openai.com/api/docs/guides/agents-api/configuration#use-daybreak-in-a-session) ·
@@ -245,3 +245,50 @@ PowerShell, use the [portable entry](../README.md#call-and-recover). Follow the
 [runtime maintenance guide](runtime-maintenance.md) to install, qualify,
 activate or roll back a candidate. Doctor checks the local contract. A
 session list can verify actual project access.
+
+## Outcomes and environments
+
+An optional [outcome](https://developers.openai.com/api/docs/guides/agents-api/sessions/outcomes)
+adds an evaluator. Put the evidence it needs in the shared workspace. Include
+criteria such as checking a failing fixture, the repaired case and a nearby
+valid case. Select the evaluator, budget and iteration limit deliberately.
+Example entry for the session's `events` array:
+
+~~~json
+{"type":"agent.session.input.set_outcome","outcome":{"model":"gpt-6-astra","input":"Check the saved report and both test logs. Identify any missing evidence.","max_iterations":2}}
+~~~
+
+One iteration evaluates once. Two allow a revision. The local range is
+1–10. Inspect `receipt.evaluation`. A completed main turn may still await
+evaluation. With a matching goal a `pass` calls for artifact inspection.
+A final `needs_revision` is unsatisfied. Missing, interrupted, cleared or
+failed evaluation evidence cannot establish success. Do not assign a late
+verdict to another turn or a replacement goal. After a disconnect use
+
+~~~powershell
+& $agents sessions.outcomeevaluations.list -Id $goalId -Request @{session_id=$sessionId}
+& $agents sessions.outcomeevaluations.retrieve -Id $evaluationId -Request @{
+    session_id=$sessionId
+    outcome_id=$goalId
+}
+~~~
+
+Check pagination, session, goal, turn, evaluation ID and iteration. Compare
+the delivered artifact with the original requirements. The evaluator's
+verdict alone never marks it verified.
+
+For a [prewarmed environment](https://developers.openai.com/api/docs/guides/agents-api/environments/prewarmed),
+use `environments.create` with `environment.type=openai_hosted`. Supply
+`-IdempotencyKey` at the launcher and keep a fresh checkpoint. Compare
+`requestSha256` and the original key before considering a retry. Preserve
+the same input and key order. The hash describes local inputs. It cannot
+prevent another client from reusing a key. After the provider's 24-hour
+window the same key can create another environment. Session creation
+has separate delivery semantics.
+
+Check `environments.retrieve` and the installed files before attachment.
+Review `receipt.environmentState` and `receipt.environmentReuse` if present.
+Use a fresh environment for unrelated tasks or trust boundaries. Sessions
+attached to a common environment may share files, processes and configuration.
+A readiness signal, session deletion or suspension cannot attest to a clean
+workspace. Check expiration and billing separately.

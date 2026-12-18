@@ -10,7 +10,7 @@ import {buildClient, operationCatalog, runInvocation} from '../openai-agents.mjs
 // polling and downloads after their first request. No real API key or connection.
 test('each HTTP operation reaches its pinned SDK endpoint with the expected authority', async t => {
   const routes = JSON.parse(await readFile(new URL('http-routes.json', import.meta.url), 'utf8'));
-  const other = ['live.audio', 'responses.pilot', 'responses.steer', 'workspace.trigger', 'workspace.status'];
+  const other = ['live.audio','realtime.speech', 'responses.pilot', 'responses.steer', 'workspace.trigger', 'workspace.status'];
   const catalog = operationCatalog();
   assert.deepEqual(Object.keys(catalog).sort(), [...Object.keys(routes), ...other].sort());
   const dir = await mkdtemp(resolve(tmpdir(), 'legatus-wire-'));

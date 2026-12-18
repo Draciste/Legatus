@@ -296,7 +296,7 @@ function retryInput(x) {
         case 'program_output': return [x.id,x.call_id].every(visibleText) && typeof x.result==='string' && ['completed','incomplete'].includes(x.status);
         case 'program': return [x.code,x.call_id,x.fingerprint,x.id].every(visibleText);
         case 'function_call_output': case 'custom_tool_call_output':
-            return (x.call_id==null && x.type==='function_call_output'||visibleText(x.call_id)) &&
+            return visibleText(x.call_id) &&
                 (typeof x.output==='string'||nonemptyRows(x.output,inputPart));
         case 'item_reference': return visibleText(x.id);
         case 'function_call': return visibleText(x.name) && visibleText(x.call_id) && typeof x.arguments==='string';
@@ -311,7 +311,79 @@ function retryInput(x) {
             'current_time_reminder','reasoning_deadline','video_read_call','video_read_call_output','video_metadata_call','video_metadata_call_output'].includes(x.type);
     }
 }
+// Shared, local preflight. Unknown future features are not a promise of
+// compatibility. Batch replay also requires an independently safe input shape.
+export function responseIssues(body,batch=false) {
+    const issues=[];
+    const issue=path=>issues.push(path);
+    if(body.prompt!=null) issue('prompt');
+    if(body.model!==undefined&&!visibleText(body.model)) issue('model');
+    if(body.previous_response_id!=null && body.conversation!=null) issue('conversation');
+    if(body.max_output_tokens!=null && (!Number.isSafeInteger(body.max_output_tokens)||body.max_output_tokens<1)) issue('max_output_tokens');
+    for(const [k,max] of [['temperature',2],['top_p',1]]) {
+        const v=body[k];
+        if(v!=null && !(batch && JSON.isRawJSON(v)) && (!Number.isFinite(v)||v<0||v>max)) issue(k);
+    }
+    const astra=/^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$/.test(body.model);
+    if(body.reasoning!=null && !object(body.reasoning)) issue('reasoning');
+    if(body.reasoning?.summary!=null && !visibleText(body.reasoning.summary)) issue('reasoning.summary');
+    if(body.metadata!=null && (!object(body.metadata) ||
+        Object.values(body.metadata).some(v=>typeof v!=='string'))) issue('metadata');
+    const format=body.text?.format;
+    if(format?.type==='json_schema'){
+        if(!visibleText(format.name)) issue('text.format.name');
+        if(!object(format.schema)) issue('text.format.schema');
+    }
+    const effort=body.reasoning?.effort;
+    if(effort!=null && !['low','medium','high','xhigh','max',...astra?[]:['none','minimal']].includes(effort)) issue('reasoning.effort');
+    if(astra && body.reasoning?.mode==='pro') issue('reasoning.mode');
+    if(astra && body.service_tier==='ultrafast'||/^gpt-6\.[23]-/.test(body.model)&&body.service_tier==='flex') issue('service_tier');
+    const persistent=body.reasoning?.experimental?.persistent;
+    const tool=(type,execution)=>Array.isArray(body.tools)&&body.tools.some(t=>t?.type===type&&(!execution||t.execution===execution));
+    if(persistent!=null && (!astra || persistent.deadline!=='24h' || effort!==undefined || !tool('clock') || batch))
+        issue('reasoning.experimental.persistent');
+    if(body.background_options!=null && (batch || body.background!==true || body.stream===true ||
+        !['2h','8h'].includes(body.background_options.completion_window) ||
+        body.service_tier!=null && !['auto','default'].includes(body.service_tier))) issue('background_options.completion_window');
+    if(Array.isArray(body.input)) for(const [i,x] of body.input.entries()){
+        const prefix='input['+i+']';
+        if(!object(x)){issue(prefix);continue;}
+        if(x.type!==undefined && !visibleText(x.type)) issue(prefix+'.type');
+        if(batch && x.type==='function_call'){
+            try{if(typeof x.arguments!=='string'||!object(parseApiJson(x.arguments))) issue(prefix+'.arguments');}
+            catch{issue(prefix+'.arguments');}
+        }
+        if(x.type==='function_call_output' && !visibleText(x.call_id)) issue(prefix+'.call_id');
+        const message=x.type==='message'||x.type===undefined;
+        const key=message?'content':'output';
+        if(!message&&!['function_call_output','custom_tool_call_output'].includes(x.type)) continue;
+        if(!Array.isArray(x[key])) continue;
+        for(const [j,v] of x[key].entries()){
+            if(!object(v)||['text','image_url'].includes(v.type)||v.type==='output_text' && x.role!=='assistant' ||
+                ['input_audio','input_video_reference'].includes(v.type) &&
+                (!inputPart(v)||message && x.role!=='user'||batch ||
+                    v.type==='input_video_reference'&&!tool('video_read',v.execution)))
+                issue(prefix+'.'+key+'['+j+']');
+        }
+    }
+    return issues;
+}
 function retryField(endpoint,body) {
+    for(const key of ['max_output_tokens','max_tokens','max_completion_tokens','n'])
+        if(Object.hasOwn(body,key)&&(!Number.isSafeInteger(body[key])||body[key]<=0)) return key;
+    if(body.model!==undefined && !visibleText(body.model)) return 'model';
+    if(body.stream!==undefined && body.stream!==false) return 'stream';
+    if(endpoint==='/v1/responses'){
+        if(body.background!==undefined && body.background!==false) return 'background';
+    }
+    if(endpoint==='/v1/embeddings'){
+        if(body.dimensions!=null && (!Number.isSafeInteger(body.dimensions)||body.dimensions<1)) return 'dimensions';
+        if(body.encoding_format!=null && !['float','base64'].includes(body.encoding_format)) return 'encoding_format';
+        if(Array.isArray(body.input)){
+            const bad=body.input.findIndex(v=>typeof v==='string'&&!visibleText(v));
+            if(bad>=0) return 'input['+bad+']';
+        }
+    }
     for (const [k,min,max] of [['temperature',0,2],['top_p',0,1]]) {
         if (body[k]==null) continue;
         // parseBatchJson preserves unrepresentable numeric literals. Keep the original line untouched.
@@ -346,10 +418,11 @@ function retryShape(endpoint, body) {
         (x.function_call == null || chat && x.role === 'assistant' && functionCall(x.function_call)) &&
         (visibleText(x.content) || Array.isArray(x.content) && x.content.length > 0 &&
             x.content.every(v => object(v) && nonblank(v.type) &&
-                (v.type.startsWith('input_') && v.type!=='input_audio' ? inputPart(v) :
+                (!chat ? (v.type==='output_text' ? x.role==='assistant' && visibleText(v.text) : inputPart(v)) :
+                    x.role!=='user' ? v.type==='text' && visibleText(v.text) :
                     v.type==='image_url' ? mediaUrl(v.image_url?.url) :
                     v.type==='input_audio' ? visibleText(v.input_audio?.data) && visibleText(v.input_audio?.format) :
-                    ['text','output_text'].includes(v.type) && visibleText(v.text))) ||
+                    v.type==='text' && visibleText(v.text))) ||
             x.role === 'assistant' && x.content == null && (x.tool_calls != null || x.function_call != null));
     if (['max_output_tokens','max_tokens','max_completion_tokens','n'].some(key =>
         Object.hasOwn(body,key) && (!Number.isSafeInteger(body[key]) || body[key] <= 0)) ||
@@ -366,10 +439,10 @@ function retryShape(endpoint, body) {
             body.reasoning != null && (!object(body.reasoning) || body.reasoning.effort != null &&
                 !['none','minimal','low','medium','high','xhigh','max'].includes(body.reasoning.effort))) return false;
         const valid = visibleText(body.input) || Array.isArray(body.input) && body.input.length &&
-            body.input.every(x => object(x) && (x.type === 'message' || !x.type ? message(x) :
+            body.input.every(x => object(x) && (x.type === 'message' || x.type===undefined ? message(x) :
                 retryInput(x)));
-        return (nonblank(body.model) || nonblank(body.prompt?.id)) &&
-            (valid || body.input == null && (nonblank(body.prompt?.id) || nonblank(body.previous_response_id)));
+        return nonblank(body.model) &&
+            (valid || body.input == null && nonblank(body.previous_response_id));
     }
     if (endpoint === '/v1/moderations') return visibleText(body.input) || nonemptyRows(body.input,
         v=>visibleText(v) || v?.type==='text' && visibleText(v.text) || v?.type==='image_url' && mediaUrl(v.image_url?.url));
@@ -477,9 +550,9 @@ function assertReceipt(result) {
     for (const part of [result,result?.receipt,result?.data]) {
         if (part == null) continue;
         if (part.error != null || part.ok === false || part.success === false ||
-            [part.status,part.phase].some(v => ['failed','cancelled','incomplete','error'].includes(v)) || part.outcomeUnconfirmed === true ||
-            part.httpStatus != null && (!Number.isInteger(part.httpStatus) || part.httpStatus < 200 || part.httpStatus >= 300) ||
-            ['failed','cancelled','incomplete','error'].includes(part.resourceStatus))
+            [part.status,part.phase].some(v => ['failed','cancelled','incomplete','error','in_progress','pending','queued','downloading'].includes(v)) || part.outcomeUnconfirmed === true ||
+            part.httpStatus != null && (!Number.isInteger(part.httpStatus) || ![200,201].includes(part.httpStatus)) ||
+            ['failed','cancelled','incomplete','error','in_progress','pending','queued'].includes(part.resourceStatus))
             throw Error('Batch transfer evidence is inconsistent. Reconcile the original receipt before retrying.');
     }
 }
@@ -541,7 +614,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             key==='expired_at' && v<batch.expires_at || key==='finalizing_at' && v<batch.in_progress_at)
             throw Error('Conflicting Batch timeline at '+key+'.');
     }
-    if (batch.status==='expired' && (batch.error!=null || batch.errors?.data?.length))
+    if (batch.status==='expired' && (batch.error!=null || batch.errors!=null && (!object(batch.errors)||!Array.isArray(batch.errors.data)||batch.errors.data.length)))
         throw Error('Inspect Batch errors before retrying.');
     for (const file of wait.data.files ?? []) {
         if (!file.error || !(file.type === 'error' ? error : output)) assertReceipt(file);
@@ -593,10 +666,14 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             const state = observed.get(row.custom_id) ?? 'unresolved';
             tally[state]++;
             if (examples[state]?.length < 12) examples[state].push(row.custom_id);
-            const field = state==='expiredUnexecuted' && retryField(batch.endpoint,row.body);
+            const fields=state==='expiredUnexecuted' ? [...new Set([
+                ...batch.endpoint==='/v1/responses'?responseIssues(row.body,true):[],
+                retryField(batch.endpoint,row.body)
+            ].filter(Boolean))] : [];
+            const field=fields[0];
             const badId = invalidTrace.has(row.custom_id) || row.id != null && !nonblank(row.id);
             if (state === 'expiredUnexecuted' && (field || badId)) {
-                const problem = {customId:row.custom_id,...(field?{field:'body.'+field}:{}),
+                const problem = {customId:row.custom_id,...(field?{field:'body.'+field,...fields.length>1?{fields:fields.map(k=>'body.'+k)}:{}}:{}),
                     reason:badId ? 'invalid-line-id' : 'invalid-'+batch.endpoint.slice(4).replaceAll('/','-')+'-fields'};
                 decisions?.push({...problem, state, retryCandidate:false});
                 if (invalidRetryIds.length < 12) {
@@ -626,6 +703,8 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
             ...(preview ? {preview:true,decisions} : {}),
+            timelineWarnings:batch.cancelling_at!=null && batch.in_progress_at!=null && batch.cancelling_at<batch.in_progress_at ?
+                ['cancellation-precedes-in-progress']:[],
             binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds, invalidRetryReasons,
             tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };

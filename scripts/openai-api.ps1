@@ -721,7 +721,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                         $hasID = $item.GetProperty('id').GetString().Trim()
                         if ($hasID -and $itemType -ceq 'mcp_list_tools' -and (!$hasState -or $toolState -ceq 'completed')) {
                             $tools = $item.GetProperty('tools')
-                            $valid = $item.GetProperty('server_label').GetString().Trim() -and $tools.ValueKind -eq 'Array'
+                            $valid = ($item.GetProperty('server_label').GetString() -match $visible) -and $tools.ValueKind -eq 'Array'
                             $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
                             foreach ($tool in $tools.EnumerateArray()) {
                                 if (!$names.Add($tool.GetProperty('name').GetString())) { $valid = $false }
@@ -786,7 +786,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                                 }
                             } elseif ($itemType -ceq 'code_interpreter_call') {
                                 $valid = $item.GetProperty('outputs').ValueKind -eq 'Array' -and
-                                    $item.GetProperty('container_id').GetString().Trim() -and ($item.GetProperty('code').GetString() -match $visible -or
+                                    ($item.GetProperty('container_id').GetString() -match $visible) -and ($item.GetProperty('code').GetString() -match $visible -or
                                     ($item.GetProperty('code').ValueKind -eq 'Null' -and $item.GetProperty('outputs').GetArrayLength()))
                                 foreach ($p in $item.GetProperty('outputs').EnumerateArray()) {
                                     $kindName = $p.GetProperty('type').GetString()
@@ -815,7 +815,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                     try {
                         $valid = $identity.ValueKind -eq 'String'
                         if ($itemType -ceq 'mcp_approval_response') {
-                            $valid = $valid -and $item.GetProperty('approval_request_id').GetString().Trim() -and $item.GetProperty('approve').ValueKind -in 'True','False'
+                            $valid = $valid -and ($item.GetProperty('approval_request_id').GetString() -match $visible) -and $item.GetProperty('approve').ValueKind -in 'True','False'
                         } elseif ($itemType -ceq 'local_shell_call_output') {
                             $doc = [System.Text.Json.JsonDocument]::Parse($item.GetProperty('output').GetString())
                             try { Assert-OpenAiJsonMembers $doc.RootElement -Recursive } finally { $doc.Dispose() }
@@ -1207,6 +1207,54 @@ if ($usesJson) {
             if ($property.Name -ceq 'store' -and $property.Value.ValueKind -eq 'Null') { $storeNull = $true }
             if ($property.Name -ceq 'store' -and $property.Value.ValueKind -in 'True','False') {
                 $storeRequested = $property.Value.GetBoolean()
+            }
+        }
+        $argsObject = $document.RootElement
+        $nodeValue = [System.Text.Json.JsonElement]::new()
+        if ($argsObject.TryGetProperty('prompt',[ref]$nodeValue) -and $nodeValue.ValueKind -ne 'Null') {
+            Stop-LocalApiSetup 'Hosted prompt objects retired. Supply model, instructions and input.'
+        }
+        if ($argsObject.TryGetProperty('conversation',[ref]$nodeValue) -and $nodeValue.ValueKind -ne 'Null' -and
+            $argsObject.TryGetProperty('previous_response_id',[ref]$nodeValue) -and $nodeValue.ValueKind -ne 'Null') {
+            Stop-LocalApiSetup 'Use conversation or previous_response_id, not both.'
+        }
+        if ($Operation -eq 'Responses') {
+            $modelName = if ($argsObject.TryGetProperty('model',[ref]$nodeValue)) { $nodeValue.ToString() }
+            $astra63 = $modelName -cmatch '^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$'
+            $tier = if ($argsObject.TryGetProperty('service_tier',[ref]$nodeValue)) { $nodeValue.ToString() }
+            if (($astra63 -and $tier -ceq 'ultrafast') -or ($modelName -cmatch '^gpt-6\.[23]-' -and $tier -ceq 'flex')) {
+                Stop-LocalApiSetup 'Unsupported service tier for this model.'
+            }
+            $part = [System.Text.Json.JsonElement]::new()
+            if ($argsObject.TryGetProperty('background_options',[ref]$part) -and $part.ValueKind -ne 'Null') {
+                if (!$background -or $part.ValueKind -ne 'Object' -or ($tier -and $tier -cnotin 'auto','default') -or
+                    !$part.TryGetProperty('completion_window',[ref]$nodeValue) -or $nodeValue.ToString() -cnotin '2h','8h') {
+                    Stop-LocalApiSetup 'A completion window requires compatible background processing with 2h or 8h.'
+                }
+            }
+            if ($argsObject.TryGetProperty('reasoning',[ref]$part) -and $part.ValueKind -ne 'Null') {
+                if ($part.ValueKind -ne 'Object') { Stop-LocalApiSetup 'reasoning must be an object.' }
+                $hasEffort = $part.TryGetProperty('effort',[ref]$nodeValue)
+                if ($hasEffort -and $nodeValue.ValueKind -ne 'Null' -and $nodeValue.ToString() -cnotin 'low','medium','high','xhigh','max' -and
+                    ($astra63 -or $nodeValue.ToString() -cnotin 'none','minimal')) { Stop-LocalApiSetup 'Unsupported reasoning effort.' }
+                if ($astra63 -and $part.TryGetProperty('mode',[ref]$nodeValue) -and $nodeValue.ToString() -ceq 'pro') {
+                    Stop-LocalApiSetup 'Unsupported Astra 6.3 reasoning mode.'
+                }
+                $exp = [System.Text.Json.JsonElement]::new()
+                $persist = [System.Text.Json.JsonElement]::new()
+                if ($part.TryGetProperty('experimental',[ref]$exp) -and $exp.ValueKind -eq 'Object' -and
+                    $exp.TryGetProperty('persistent',[ref]$persist) -and $persist.ValueKind -ne 'Null') {
+                    $clock = $false
+                    if ($argsObject.TryGetProperty('tools',[ref]$part) -and $part.ValueKind -eq 'Array') {
+                        foreach ($tool in $part.EnumerateArray()) {
+                            if ($tool.ValueKind -eq 'Object' -and $tool.TryGetProperty('type',[ref]$nodeValue) -and $nodeValue.ToString() -ceq 'clock') { $clock=$true }
+                        }
+                    }
+                    if (!$astra63 -or $hasEffort -or !$clock -or $persist.ValueKind -ne 'Object' -or
+                        !$persist.TryGetProperty('deadline',[ref]$nodeValue) -or $nodeValue.ToString() -cne '24h') {
+                        Stop-LocalApiSetup 'Persistent reasoning requires Astra 6.3, a clock, a 24h deadline and no effort.'
+                    }
+                }
             }
         }
         if ($Operation -eq 'Responses' -and !$background -and ($storeNull -or !$fields.Contains('store'))) {

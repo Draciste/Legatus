@@ -215,7 +215,7 @@ test('catalogued minimum fields reject omissions locally and canonical discovery
             assert.equal(attempt.exit, 1);
         }
     }
-    const aliases = { 'image generation': 'images.generate', 'obrázek': 'images.generate', 'převod textu na řeč': 'audio.speech.create',
+    const aliases = { 'image generation': 'images.generate', 'obrázek': 'images.generate', 'převod textu na řeč': 'realtime.speech',
         'transcribe audio': 'audio.transcriptions.create', 'job recovery': 'jobs', 'job status': 'jobs',
         'obnovit úlohu': 'jobs', 'obnov výsledek': 'jobs', 'delayed processing': 'estimate' };
     for (const [query, action] of Object.entries(aliases)) assert.equal(discover(query).matches[0]?.action, action, query);

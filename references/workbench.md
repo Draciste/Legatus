@@ -544,3 +544,40 @@ required. Review missing trace identifiers separately from returned content.
 For a selective retry inspect `invalidRetryReasons`, check the original upload,
 input bytes, terminal receipt and error file together, and resolve conflicts
 before preparing a file. Submission remains a separate decision.
+
+## Planning with model and price observations
+
+For `estimate` supply `modelObservation` with the exact `id` and
+`shutdown_date` from a model read. Add a zoned `expectedFinish` to assess
+overlap. A missing date field is unknown. An explicit null means no date was
+announced in that observation. A calendar date does not specify the hour of
+shutdown. Recheck availability, access, credit eligibility and pricing
+before moving a queued or recovered job. No model is silently substituted.
+
+A single GPT-6.3 Astra request above 272,000 input tokens needs the long
+rate for the full request, including cached reads and output. Supply
+`pricing.longPerMillion` alongside `pricing.perMillion`. For a matching
+public Standard USD card the estimator also knows the schedule reviewed
+on 18 December 2026. Check [current prices](https://developers.openai.com/api/docs/pricing).
+Model each call separately when the aggregate crosses the threshold.
+With `background: true` use `background_options.completion_window` of
+`2h` or `8h` for eligible Standard work. The modeled token factors are
+0.7 and 0.6. Set `pricing.discountIncluded` to true for already discounted
+rates. With explicit `service_tier: "auto"` confirm the actual tier first.
+File, sandbox and other tool charges remain separate.
+
+Inspect `unusedFields` and `planningWarnings`. Supported snake_case
+capacity and forecast fields map to their camelCase equivalents. Conflicting
+values are rejected. For observed capacity use the concrete source action
+and method. An arithmetic fit does not override a spending or funding block.
+
+For a Batch preview set `preview` to true in the plan JSON and omit
+`retryPath`. Extra CLI options and misspelled plan keys are rejected.
+For recovery trust only a contiguous, identified, verified journal prefix.
+A recorded cursor can survive in the receipt even when it is unsafe to resume.
+Restart pagination after changing the directory or filters.
+
+For a benchmark include a locator per supported finding, such as a file
+and line, artifact digest or document anchor. Inspect `samples[].references`.
+Scoring checks the supplied location and finding ID. It does not retrieve the
+location or prove the claim. Use stable, distinct case and profile names.

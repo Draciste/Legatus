@@ -106,6 +106,7 @@ const typed = value => value !== null && typeof value === 'object' && !Array.isA
 // Store only digests of observed content. Hash UTF-16 code units so a JS
 // surrogate pair split across events compares identically to the final field.
 export function trackResponseContent({ resumed = false } = {}) {
+    const summaries = new Map();
     const parts = new Map();
     const itemIdentities = new Map();
     const finishedItems = new Map();
@@ -210,7 +211,18 @@ export function trackResponseContent({ resumed = false } = {}) {
                 if (created) issue ??= 'stream-reopened';
                 created = true;
             }
-            if (event.response) for (const k of ['model','store']) {
+            if (event.type==='response.reasoning_summary_text.done') {
+                const {output_index:o, summary_index:i, item_id:id, text}=event;
+                const key=o+':'+i;
+                if(![o,i].every(v=>Number.isSafeInteger(v)&&v>=0)||!visibleText(id)||typeof text!=='string') issue??='stream-summary-shape';
+                else if(summaries.size>=4096) incomplete=true;
+                else {
+                    const proof=fingerprint(text), old=summaries.get(key);
+                    if(old && (proof!==old.proof||id!==old.id)) issue??='stream-summary-conflict';
+                    summaries.set(key,{o,i,id,proof});
+                }
+            }
+            if (event.response) for (const k of ['model','store','created_at']) {
                 const v = event.response[k];
                 if (v == null) continue;
                 if (metadata.has(k) && metadata.get(k) !== v) issue ??= 'stream-response-' + k + '-mismatch';
@@ -315,6 +327,11 @@ export function trackResponseContent({ resumed = false } = {}) {
             if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
             for (const [k,v] of metadata) if (response[k] != null && response[k] !== v)
                 issue ??= 'stream-response-' + k + '-mismatch';
+            for(const {o,i,id,proof} of summaries.values()){
+                const item=response.output[o], part=item?.summary?.[i];
+                if(item?.type!=='reasoning'||item.id!==id||part?.type!=='summary_text'||
+                    typeof part.text!=='string'||fingerprint(part.text)!==proof) issue??='stream-summary-mismatch';
+            }
             for (const {out,part,field,length,proof,annotations} of prefixes) {
                 const p = response.output[out]?.content?.[part];
                 if (typeof p?.[field] !== 'string' || fingerprint(p[field].slice(0,length)) !== proof)
@@ -390,8 +407,8 @@ export function trackResponseContent({ resumed = false } = {}) {
                 ...(issue.startsWith('stream-response-') ? { observed: Object.fromEntries([...metadata].filter(([key,v]) =>
                     key === 'store' ? typeof v === 'boolean' : typeof v === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(v))) } : {}) } :
                 { state: incomplete || !contiguous ? 'partial' :
-                    parts.size || finishedItems.size ? 'observed-parts-match' : 'not-assessed',
-                    observedParts: parts.size };
+                    parts.size || summaries.size || finishedItems.size ? 'observed-parts-match' : 'not-assessed',
+                    observedParts: parts.size+summaries.size };
         },
     };
 }
@@ -454,6 +471,8 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
             if (itemIds.has(item.id)) return 'output-duplicate-item-id';
             itemIds.add(item.id);
         }
+        if (item.type==='message' && item.phase!=null && !['commentary','final_answer'].includes(item.phase))
+            return 'output-message-phase';
         if (!allowReplayMessages && item.type === 'message') {
             if (Object.hasOwn(item, 'role') && item.role !== 'assistant' ||
                 response.status === 'completed' && item.role !== 'assistant') return 'output-message-role';
@@ -498,7 +517,10 @@ function encodedData(value, allowBare=false) {
     return /^[A-Za-z0-9+/]+={0,2}$/.test(raw) && (raw.endsWith('=') ? raw.length%4===0 : raw.length%4!==1);
 }
 export const mediaUrl = v => urlTarget(v) || encodedData(v);
-export const inputPart = p => p?.type === 'input_text' && visibleText(p.text) ||
+export const inputPart = p =>
+    p?.type==='input_audio' && (p.audio_url==null ? identified(p.file_id) : p.file_id==null && mediaUrl(p.audio_url)) ||
+    p?.type==='input_video_reference' && (p.execution==='server' && identified(p.file_id) && p.video_id==null ||
+        p.execution==='client' && identified(p.video_id) && p.file_id==null) || p?.type === 'input_text' && visibleText(p.text) ||
     p?.type === 'input_image' && (p.detail===undefined || ['low','high','auto','original'].includes(p.detail)) &&
         (identified(p.file_id) || mediaUrl(p.image_url)) && (p.image_url==null || mediaUrl(p.image_url)) ||
     p?.type === 'input_file' && (identified(p.file_id) || encodedData(p.file_data,true) || urlTarget(p.file_url)) &&
@@ -669,7 +691,6 @@ export function responseOutputKinds(response) {
             else kinds.add('structured');
             continue;
         }
-        if (item.phase!=null && !['commentary','final_answer'].includes(item.phase)) kinds.add('tool-unverified');
         for (const part of item.content) {
             if (item.phase==='commentary' && part.type==='output_text') continue;
             if (part.type === 'refusal') kinds.add('refusal');

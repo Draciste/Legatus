@@ -88,7 +88,7 @@ async function output(file, args, probeEnv = {}) {
 function semver(text) {
   return text?.match(/(?:^|[^0-9])v?(\d+\.\d+\.\d+)(?:$|[^.0-9])/i)?.[1] ?? null;
 }
-function versionText(value) {
+export function versionText(value) {
   return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9.+_:-]{0,95}$/.test(value) ? value : null;
 }
 function hostNewer(latest, installed) {

@@ -12,8 +12,10 @@ import { responseOutputIssue, responseOutputKinds, trackResponseContent } from '
 import { transcriptMatches, buildClient, runInvocation } from '../openai-agents.mjs';
 import { planBatchRecovery } from '../openai-batch-recovery.mjs';
 
-test('discovery preserves the exact child and the allowed read in mixed clauses', () => {
-    for (const {action} of compactCatalog()) {
+test('discovery preserves the exact child and the allowed read in mixed clauses', async t => {
+    const catalog=compactCatalog();
+    let checked=0;
+    for (const {action} of catalog) {
         for (const prefix of ['prosím','please','akce','action']) {
             const query = prefix+' '+action;
             assert.deepEqual(discover(query).matches.map(m => m.action),[action],query);
@@ -21,6 +23,7 @@ test('discovery preserves the exact child and the allowed read in mixed clauses'
         for (const prefix of ['nepřeji si','neprováděj','do not','never','nikdy','není povoleno']) {
             const query = prefix+' '+action;
             assert.deepEqual(discover(query).matches,[],query);
+            checked++;
         }
     }
     for (const q of ['only explain delete file','how can I delete file?','what happens if I delete file?']) {
@@ -42,6 +45,10 @@ test('discovery preserves the exact child and the allowed read in mixed clauses'
             assert.deepEqual(ids(q),['batches.list'],q);
         for (const q of ['nikoliv files.list','files.list? Ne!','do not list files','it is forbidden to list files']) assert.deepEqual(ids(q),[],q);
     }
+    await t.test('catalogue assertions completed', () => {
+        assert.ok(checked>0);
+        assert.equal(checked,catalog.length*6);
+    });
 });
 
 test('value time wins over reread time, daily credit and grant expiry have distinct boundaries', () => {
@@ -163,8 +170,8 @@ test('retry publication needs coherent receipts and typed input on every line', 
     const config={preview:true,
         inputReceiptPath:json('input',{receipt:{action:'files.content',requestedId:data.fileId},data}),
         waitReceiptPath:json('wait',{receipt:{action:'batches.wait',requestedId:'batch_f'},data:{batch,files:[{...errors,type:'error'}]}})};
-    const cli=opts=>spawnSync(process.execPath,[fileURLToPath(new URL('../openai-workbench.mjs',import.meta.url)),
-        'batch.plan',json('config',opts)],{encoding:'utf8'});
+    const cli=(opts,...extra)=>spawnSync(process.execPath,[fileURLToPath(new URL('../openai-workbench.mjs',import.meta.url)),
+        'batch.plan',json('config',opts),...extra],{encoding:'utf8'});
     const dry=cli(config);
     assert.equal(dry.status,0,dry.stderr);
     const result=JSON.parse(dry.stdout);
@@ -175,6 +182,12 @@ test('retry publication needs coherent receipts and typed input on every line', 
     assert.equal(result.decisions.at(-1).retryCandidate,false);
     assert.match(result.decisions.at(-1).reason,/^invalid-/);
     const retryPath=join(root,'unwanted.jsonl');
+    const {preview:ignored,...exportPlan}=config;
+    for(const flag of ['--preview','--dry-run','--read-only',null]){
+        const rejected=cli({...exportPlan,retryPath,...(!flag?{preveiw:true}:{})},...flag?[flag]:[]);
+        assert.equal(rejected.status,1);
+        assert.equal(existsSync(retryPath),false);
+    }
     const invalid=cli({...config,retryPath});
     assert.equal(invalid.status,1);
     assert.match(invalid.stderr,/omit retryPath/);

@@ -237,6 +237,20 @@
     "retry publication needs coherent receipts and typed input on every line",
     "transcript and benchmark comparisons preserve meaningful distinctions"
   ],
+  "scripts/tests/repair-029.test.mjs": [
+    "retired prompt and incompatible reasoning never reach either dispatch path",
+    "Astra pricing applies long rates to the whole request and never stacks automatic discounts",
+    "a session goal needs a verdict for the correct turn and iteration even after retries",
+    "outcome recovery binds SDK list and detail to the requested parent",
+    "usage endpoints accept their own units and reject a foreign metric and negative counts",
+    "reasoning summary and creation time cannot change behind a completed stream",
+    "lifecycle and tool evidence preserve the boundary between absent and confirmed",
+    "Realtime speech publishes only complete audio from the matching response",
+    "discovery distinguishes a veto on another read from a veto on the only action",
+    "dependency cache preserves a healthy offer across partial failures and raw host versions",
+    "environment prewarm carries an idempotency header and input fingerprint but no isolation guarantee",
+    "schema assertions distinguish structural mismatches from unresolved keywords and refusal"
+  ],
   "scripts/tests/result-contract-matrix.test.mjs": [
     "cursor checks cover all item routes, including compatible nullable item IDs",
     "Admin interval checks preserve raw overlapping pages and distinguish group totals",

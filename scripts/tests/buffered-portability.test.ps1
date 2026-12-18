@@ -5,7 +5,11 @@ $ErrorActionPreference = 'Stop'
 $script:completedChecks = [Collections.Generic.HashSet[string]]::new()
 function Assert-Equal($Actual, $Expected, [string]$Message) {
     [void]$script:completedChecks.Add($Message)
-    if ($Actual -cne $Expected) { throw $Message }
+    if ($Actual -is [array] -or $Expected -is [array] -or
+        ($Expected -is [string] -and $Actual -isnot [string]) -or
+        ($Expected -is [bool] -and $Actual -isnot [bool]) -or
+        ($Expected -is [ValueType] -and $Actual -isnot [ValueType]) -or
+        ($null -eq $Actual) -ne ($null -eq $Expected) -or $Actual -cne $Expected) { throw $Message }
 }
 
 function Assert-LocalApiFailure([scriptblock]$Run, [string]$Kind) {
@@ -180,7 +184,7 @@ $helper = Join-Path $scripts 'openai-api.ps1'
             Assert-Equal $failure.Data['OpenAiLocalApiResult'] $body 'Retain the rejected effect receipt body.'
         }
         $expected = @{ cancelled='confirmed'; cancelling='pending'; in_progress='unconfirmed'; completed='ended-without-confirmed-effect' }
-        Assert-Equal $effect $expected[$status] 'Batch Cancel did not classify the effect.'
+        Assert-Equal $effect $expected[$status] "Batch Cancel effect $status"
         Assert-Equal ($null -eq $failure) ($status -in 'cancelled','cancelling') 'Batch Cancel status returned the wrong exit behavior.'
     }
     foreach ($BatchAction in 'Get','Submit','Cancel','List') {
@@ -246,6 +250,13 @@ foreach ($operation in 'Responses','InputTokens') {
     } 'validation'
 }
 $doctorFields = 'powershell,transportSource,agentsEntry,cli,codexSecurity,wslExecutable,tokenizer'
+foreach ($invalidJson in @(
+    '{"prompt":{"id":"pmpt_old"}}',
+    '{"model":"gpt-6.3-astra","reasoning":{"mode":"pro"}}',
+    '{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}',
+    '{"model":"fixture","conversation":"c","previous_response_id":"r"}',
+    '{"background_options":{"completion_window":"2h"}}'
+)) { Assert-LocalApiFailure { & $helper -Operation Responses -Json $invalidJson } 'validation' }
 Assert-LocalApiFailure { & $helper -Operation Responses -Transport Cli -Json '{"model":"fixture","input":"text"}' } 'validation'
 Assert-LocalApiFailure { & $helper -Operation Models -AllowCliManagedRetries } 'validation'
 if ($IsWindows) {

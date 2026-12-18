@@ -210,6 +210,11 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         delete row.balanceEvidence;
         row.eligibleEstimateFits = row.balanceState==='observed' && row.availability==='available' &&
             !row.superseded && (row.kind!=='platform-grant'||row.grantId) ? row.estimateFits : null;
+        if(row.kind==='daily-sharing' && currentRows.some(p=>p.kind.startsWith('platform-') &&
+            (blocks.has(p)||p.availability==='conflicting'))) {
+            row.eligibleEstimateFits=null;
+            row.eligibilityIssue='billing-block-or-conflict';
+        }
         if (row.superseded) row.availability='unknown';
         if (current && row.kind==='platform-grant' && currentRows.includes(row) && row.unit===current.unit &&
             current.remaining != null && row.remaining>current.remaining && moment(current)>=moment(row)) {
