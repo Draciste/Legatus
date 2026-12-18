@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, mkdir, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -1109,10 +1109,20 @@ test('MCP paginates equal-time checkpoints while newer files arrive', {skip:pwsh
         assert.equal(result.nextCursor, null);
         await add('job-' + n, stamp);
     }
+    const direct = (cursor) => spawnSync('pwsh',['-NoProfile','-NonInteractive','-File',
+        path.join(path.dirname(mcpEntry),'openai-jobs.ps1'),'-Directory',dir,'-Page','-Limit','30',
+        ...(cursor?['-Cursor',cursor]:[])],{env:mcpTestEnv,encoding:'utf8',timeout:30000,windowsHide:true});
+    const before = direct();
+    assert.equal(before.status,0,before.stderr);
+    const cursor = JSON.parse(before.stdout).nextCursor;
+    assert.ok(cursor);
     const first = page();
     assert.equal(first.jobs.length, 30);
     assert.equal(first.hasMore, true);
     await add('novější', new Date(stamp.getTime()+10000));
+    const continued=direct(cursor);
+    assert.equal(continued.status,0,continued.stderr);
+    assert.deepEqual(JSON.parse(continued.stdout).jobs.map(j=>path.basename(j.checkpoint)),['job-30.jsonl']);
     const last = page(first.nextCursor);
     assert.deepEqual(last.jobs.map(j=>path.basename(j.checkpoint)), ['job-30.jsonl']);
     assert.equal(last.hasMore, false);
@@ -1121,6 +1131,21 @@ test('MCP paginates equal-time checkpoints while newer files arrive', {skip:pwsh
     }}]]);
     assert.equal(invalid.structuredContent?.code,'invalid_tool_input');
     assert.equal(new Set([...first.jobs,...last.jobs].map(j=>j.checkpoint)).size, 31);
+    // Keep the boundary name and time identical in a different directory.
+    const original=dir+'-original';
+    await rename(dir,original);
+    try {
+        await mkdir(dir);
+        await add('job-29',stamp);
+        await add('job-30',stamp);
+        const stale=direct(cursor);
+        assert.notEqual(stale.status,0);
+        assert.match(stale.stderr,/Restart pagination for this directory/);
+    } finally {
+        for(const name of await readdir(dir)) await unlink(path.join(dir,name));
+        await rmdir(dir);
+        await rename(original,dir);
+    }
 }));
 
 test('discovery scopes update status and a managed turn before ranking remote actions', () => {

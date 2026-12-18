@@ -554,10 +554,17 @@ function Get-KnownJobId($Job, [string]$Field, [string]$Pattern, [string]$Request
 $folder = Get-Item -LiteralPath $Directory
 if (!$folder.PSIsContainer -or $folder.PSProvider.Name -ne 'FileSystem') { throw 'Select a local checkpoint directory.' }
 # A page cursor belongs to one filesystem source and parsing contract.
-# Use the platform's file ID where available and recheck the boundary below.
-$scope = "jobs-v2`n$($folder.FullName)`n$($folder.CreationTimeUtc.Ticks)`n$MaxCheckpointMiB"
-if (!$IsWindows -and $folder.PSObject.Properties['UnixStat'] -and $folder.UnixStat -and $folder.UnixStat.PSObject.Properties['Inode']) {
-    $scope += "`n$($folder.UnixStat.Inode)"
+# On Unix CreationTimeUtc can fall back to change time and advance on
+# every insertion. Bind to the device and inode instead. Windows creation
+# time stays stable when another entry is appended.
+$scope = "jobs-v3`n$($folder.FullName)`n$MaxCheckpointMiB"
+if ($IsWindows) {
+    $scope += "`nwin:$($folder.CreationTimeUtc.Ticks)"
+} elseif ($folder.PSObject.Properties['UnixStat'] -and $folder.UnixStat -and
+          $folder.UnixStat.PSObject.Properties['DeviceId'] -and $folder.UnixStat.Inode) {
+    $scope += "`nunix:$($folder.UnixStat.DeviceId):$($folder.UnixStat.Inode)"
+} elseif ($Page) {
+    throw 'Cannot identify the checkpoint directory for paging. Use a local filesystem with stable device and inode values.'
 }
 $binding = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($scope)))
 $afterTicks = 0L
@@ -574,7 +581,7 @@ if ($Cursor) {
 }
 [IO.FileInfo[]]$files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Force |
     Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
-if ($Cursor -and !($files | Where-Object { $_.Name -ceq $afterName -and $_.LastWriteTimeUtc.Ticks -eq $afterTicks })) {
+if ($Cursor -and !($files | Where-Object { [string]::Equals($_.Name,$afterName,[StringComparison]::Ordinal) -and $_.LastWriteTimeUtc.Ticks -eq $afterTicks })) {
     throw 'Invalid job cursor. The boundary changed. Restart pagination.'
 }
 [Array]::Sort($files,[Comparison[IO.FileInfo]]{

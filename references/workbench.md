@@ -544,6 +544,9 @@ required. Review missing trace identifiers separately from returned content.
 For a selective retry inspect `invalidRetryReasons`, check the original upload,
 input bytes, terminal receipt and error file together, and resolve conflicts
 before preparing a file. Submission remains a separate decision.
+Older receipts may lack optional transfer metadata. An explicit unknown
+transfer status or an unverified download needs reconciliation. A terminal
+Batch state such as `expired` describes the job, not the download.
 
 ## Planning with model and price observations
 
@@ -575,7 +578,12 @@ For a Batch preview set `preview` to true in the plan JSON and omit
 `retryPath`. Extra CLI options and misspelled plan keys are rejected.
 For recovery trust only a contiguous, identified, verified journal prefix.
 A recorded cursor can survive in the receipt even when it is unsafe to resume.
-Restart pagination after changing the directory or filters.
+Restart pagination after changing the directory or filters, replacing the
+directory, changing the last entry on a page, or upgrading from an earlier
+cursor format. A newer arrival can appear before the cursor. Finish the
+current scan and refresh the first page to see it. Unix paging requires
+a stable device and inode. Windows uses the folder path and creation time.
+These checks detect ordinary replacement, not a filesystem snapshot.
 
 For a benchmark include a locator per supported finding, such as a file
 and line, artifact digest or document anchor. Inspect `samples[].references`.

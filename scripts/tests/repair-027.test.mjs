@@ -129,7 +129,7 @@ test('retry publication needs coherent receipts and typed input on every line', 
     };
     const model='fixture', input='čtení 🦊', req={model,input}, url='/v1/responses';
     let run=0;
-    async function plan(body,{override={},resourceStatus,endpoint=url,custom='B'}={}) {
+    async function plan(body,{override={},resourceStatus,transfer={},endpoint=url,custom='B'}={}) {
         const rows=[endpoint===url?req:{model,messages:[{role:'user',content:'x'}]},body].map((body,i)=>({custom_id:i?custom:'A',body,method:'POST',url:endpoint}));
         const data = file('file_in',rows);
         const errors = file('file_err',rows.map((r,i)=>({id:'line_'+i,custom_id:r.custom_id,response:null,error:{code:'batch_expired',message:'expired'}})));
@@ -137,7 +137,7 @@ test('retry publication needs coherent receipts and typed input on every line', 
             expires_at:100,expired_at:100,error_file_id:'file_err',request_counts:{total:2,failed:2,completed:0},...override};
         const wait={kind:'result',receipt:{action:'batches.wait',requestedId:'batch_f'},data:{batch,files:[{...errors,type:'error'}]}};
         const retryPath=join(root,'new'+(run++)+'.jsonl');
-        const options={wait,input:{receipt:{action:'files.content',requestedId:'file_in',resourceStatus},data},retryPath};
+        const options={wait,input:{receipt:{action:'files.content',requestedId:'file_in',resourceStatus,...transfer},data},retryPath};
         try {
             await assert.rejects(planBatchRecovery({...options,preview:true}),/omit retryPath/);
             await assert.rejects(planBatchRecovery({...options,preview:'false'}),/boolean preview/);
@@ -219,6 +219,10 @@ test('retry publication needs coherent receipts and typed input on every line', 
         assert.equal(await plan(body),false);
     await assert.rejects(plan(req,{override:{expired_at:1}}),/timeline/);
     await assert.rejects(plan(req,{resourceStatus:'error'}),/inconsistent/);
+    for(const transfer of [{status:'canceled'},{status:'FAILED'},{phase:'unknown'},
+        {verification:{state:'unverified'}},{resourceStatus:'future-state'},{ok:'false'}])
+        await assert.rejects(plan(req,{transfer}),/inconsistent/);
+    assert.equal(await plan(req,{transfer:{status:'completed',httpStatus:200,verification:{state:'verified'}}}),true);
     await assert.rejects(plan(req,{custom:'\u200b'}),/custom_id/);
     for(const calls of [[null],[{type:'function',id:'k',function:{name:'f',arguments:'{}'}}]]) {
         const body={model,messages:[{role:'assistant',tool_calls:calls}]};

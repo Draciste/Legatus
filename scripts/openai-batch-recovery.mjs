@@ -547,12 +547,20 @@ function conflictingRoles(batch) {
 function assertReceipt(result) {
     if (result?.kind != null && result.kind!=='result' || result?.ok===false || result?.success===false)
         throw Error('Batch transfer did not return a successful result envelope.');
+    const batch = result?.receipt?.action === 'batches.wait' ? result.data?.batch : null;
+    // A terminal resource (including an expired batch) and a successful
+    // file transfer are independent. Legacy receipts omit optional fields.
+    const success = ['completed','success','succeeded','processed','downloaded','verified','ok'];
+    const resource = v => v == null || (batch ? terminalStates.has(v) && v === batch.status : success.includes(v));
     for (const part of [result,result?.receipt,result?.data]) {
         if (part == null) continue;
-        if (part.error != null || part.ok === false || part.success === false ||
-            [part.status,part.phase].some(v => ['failed','cancelled','incomplete','error','in_progress','pending','queued','downloading'].includes(v)) || part.outcomeUnconfirmed === true ||
-            part.httpStatus != null && (!Number.isInteger(part.httpStatus) || ![200,201].includes(part.httpStatus)) ||
-            ['failed','cancelled','incomplete','error','in_progress','pending','queued'].includes(part.resourceStatus))
+        const verification = part.verification;
+        if (part.error != null || part.ok != null && part.ok !== true || part.success != null && part.success !== true ||
+            part.status != null && !success.includes(part.status) && !(batch && resource(part.status)) ||
+            part.phase != null && ![...success,'response_received','terminal_event','file_saved'].includes(part.phase) ||
+            !resource(part.resourceStatus) || part.outcomeUnconfirmed != null && part.outcomeUnconfirmed !== false ||
+            verification != null && !['verified','match','matched'].includes(verification?.state ?? verification) ||
+            part.httpStatus != null && (!Number.isInteger(part.httpStatus) || ![200,201].includes(part.httpStatus)))
             throw Error('Batch transfer evidence is inconsistent. Reconcile the original receipt before retrying.');
     }
 }
