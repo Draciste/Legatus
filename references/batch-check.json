@@ -1,0 +1,32 @@
+{
+  "batch": {
+    "object": "batch",
+    "id": "batch_demo",
+    "endpoint": "/v1/responses",
+    "status": "completed",
+    "input_file_id": "file-demoIn",
+    "output_file_id": "file-demoOut",
+    "error_file_id": null,
+    "request_counts": {
+      "total": 2,
+      "completed": 2,
+      "failed": 0
+    }
+  },
+  "input": {
+    "fileId": "file-demoIn",
+    "bytes": 233,
+    "sha256": "5ecdb27ef291d4442ca41f5dfed3b809360235d6588851723433e2949e3fc29d"
+  },
+  "output": {
+    "fileId": "file-demoOut",
+    "bytes": 619,
+    "sha256": "0dfc2b0d5e85628329e5578410f489cf7449cedc0ccdd2fd5e7542a6f6588955"
+  },
+  "target": {
+    "batchId": "batch_demo",
+    "inputSha256": "5ecdb27ef291d4442ca41f5dfed3b809360235d6588851723433e2949e3fc29d",
+    "kind": "after-prefix",
+    "prefix": "Return exactly: "
+  }
+}

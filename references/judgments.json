@@ -1,0 +1,34 @@
+{
+  "seed": "calibration1",
+  "perGroup": 1,
+  "rows": [
+    {
+      "id": "one",
+      "left": "pass",
+      "right": "pass",
+      "reference": "fail"
+    },
+    {
+      "id": "two",
+      "left": "pass",
+      "right": "pass"
+    },
+    {
+      "id": "three",
+      "left": "fail",
+      "right": "fail",
+      "reference": "pass"
+    },
+    {
+      "id": "four",
+      "left": "pass",
+      "right": "fail",
+      "reference": "pass"
+    },
+    {
+      "id": "five",
+      "left": "unverified",
+      "right": "pass"
+    }
+  ]
+}

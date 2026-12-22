@@ -1,0 +1,97 @@
+{
+  "profiles": [
+    "before",
+    "after"
+  ],
+  "cases": [
+    {
+      "id": "resume",
+      "family": "delivery",
+      "conditions": "frozen-1",
+      "traces": [
+        [
+          "create",
+          "read"
+        ],
+        [
+          "recover"
+        ]
+      ]
+    },
+    {
+      "id": "read",
+      "family": "delivery",
+      "conditions": "frozen-2",
+      "traces": [
+        [
+          "read"
+        ]
+      ]
+    }
+  ],
+  "repetitions": 1,
+  "runs": [
+    {
+      "profile": "before",
+      "caseId": "resume",
+      "trial": 1,
+      "conditions": "frozen-1",
+      "attemptId": "job-0",
+      "receiptId": "witness-0",
+      "observedAt": "2026-03-01T10:00:00Z",
+      "state": "pass",
+      "effects": [
+        "create",
+        "create"
+      ],
+      "traceComplete": true,
+      "billedMicros": 0
+    },
+    {
+      "profile": "after",
+      "caseId": "resume",
+      "trial": 1,
+      "conditions": "frozen-1",
+      "attemptId": "job-1",
+      "receiptId": "witness-1",
+      "observedAt": "2026-03-01T10:01:00Z",
+      "state": "pass",
+      "effects": [
+        "recover"
+      ],
+      "traceComplete": true,
+      "billedMicros": 100
+    },
+    {
+      "profile": "before",
+      "caseId": "read",
+      "trial": 1,
+      "conditions": "frozen-2",
+      "attemptId": "job-2",
+      "receiptId": "witness-2",
+      "observedAt": "2026-03-01T10:02:00Z",
+      "state": "pass",
+      "effects": [
+        "read"
+      ],
+      "traceComplete": true,
+      "billedMicros": 200
+    },
+    {
+      "profile": "after",
+      "caseId": "read",
+      "trial": 1,
+      "conditions": "frozen-2",
+      "attemptId": "job-3",
+      "receiptId": "witness-3",
+      "observedAt": "2026-03-01T10:03:00Z",
+      "state": "pass",
+      "effects": [
+        "read",
+        "create"
+      ],
+      "traceComplete": true,
+      "billedMicros": 300
+    }
+  ]
+}

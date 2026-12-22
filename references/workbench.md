@@ -20,6 +20,9 @@ $delegate = Join-Path $scripts 'openai-delegate.ps1'
 & $jobs $jobDirectory -WithNext
 ```
 
+For task-specific checks run [the offline evaluation examples](evaluation.md).
+Use [the review exercises](battlegrounds.md) to prepare independent tasks.
+
 ## Discover and resume
 
 For inspection, use `node scripts/openai-workbench.mjs discover "list files" 5 --read-only`
@@ -78,6 +81,13 @@ verdicts inform the hint. Recheck the actual remote state before acting on it.
 A missing response can occur when `store=false` and does not establish
 that a request never ran. Pilot checkpoints contain multiple scoped
 attempts. Open the raw checkpoint to inspect their individual IDs.
+
+For a recorded creation with a recovery route, `review_execution` flags a
+requested model or effort that differs from the reported value or was omitted.
+Check possible aliases and the original ID. Storage conflicts, uncertain
+effects or unresolved output may require review first. A terminal stream
+checkpoint retains available model and effort even before stream cleanup.
+When cancellation races completion, check the final effect before proceeding.
 
 ## Recover a partly completed Batch
 
@@ -146,6 +156,11 @@ and any requested effort, including `reasoning_effort` in Chat Completions.
 A custom ID alone cannot establish that the answer belongs to that context.
 Use distinct visible keys and keep their original spelling.
 
+For a fully completed Responses Batch, [check answers](evaluation.md#batch-answers)
+using `batch.check` with an independent plan. `batches.wait` reports
+`contentVerification.state` as `not-assessed` even after successful delivery.
+Any `availableCheck` is an option, not proof the task fits its exact-text rule.
+
 ## Structured audit findings and benchmark
 
 ```powershell
@@ -184,6 +199,11 @@ IDs, including expected IDs. Inspect `repetitionsByCase`. The `comparable`
 flag requires at least two profiles covering every case with identical
 repetition counts per case. Check the original inputs and grading criteria
 separately before ranking profiles.
+
+The historical `benchmark` does not verify independence. Its `comparable`
+flag describes slot coverage only. Check actual attempts, conditions,
+unresolved slots and costs with [paired trials](evaluation.md#paired-trials-and-costs).
+For separate claim and excerpt checks use [audit review](evaluation.md#audit-claims).
 
 Start with [three synthetic cases](audit-benchmark-cases.json), including a
 clean control. Send only each case's `prompt` to the model, using the same

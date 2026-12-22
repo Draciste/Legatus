@@ -52,6 +52,8 @@ test('Batch retains verified outputs when staging cleanup fails and preserves in
             const result = outcome.lines.at(-1);
             assert.equal(outcome.exit, status === 200 ? 0 : 1);
             assert.equal(result.data.artifactVerification.state, status === 200 ? 'input-ids-verified' : 'input-unavailable');
+            assert.equal(result.data.contentVerification.state, 'not-assessed');
+            assert.equal(result.data.contentVerification.availableCheck, status === 200 ? 'batch.check' : undefined);
             assert.equal(result.localWarnings[0].code, 'ENOTEMPTY');
             assert.equal(await readFile(result.data.files[0].path, 'utf8'), output);
             if (status !== 200) {

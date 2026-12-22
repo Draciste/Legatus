@@ -1,0 +1,19 @@
+{
+  "caseId": "resume",
+  "revision": "r1",
+  "attemptId": "trial-01",
+  "report": {
+    "findings": [
+      {
+        "id": "A1",
+        "title": "A duplicate submission is planned for A.",
+        "status": "observed",
+        "evidence": [
+          "ledger#L2"
+        ],
+        "uncertainty": ""
+      }
+    ]
+  },
+  "completed": true
+}

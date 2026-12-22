@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { parseApiJson } from './openai-json.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
@@ -39,7 +40,7 @@ function requireDownload(receipt, fileId) {
 }
 
 async function scanArtifact(artifact, onRow, signal) {
-    const file = await open(artifact.path, 'r');
+    const file = await open(artifact.path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     const checksum = createHash('sha256');
     const decoder = new TextDecoder('utf-8', { fatal: true });
     let bytes = 0;
@@ -475,7 +476,7 @@ function addOutputEvidence(observed, issues, endpoint, row, expected, index, rea
     return false;
 }
 
-async function batchInputs(artifact, endpoint, signal) {
+async function batchInputs(artifact, endpoint, signal, rules) {
     const original = new Map();
     await scanArtifact(artifact, row => {
         if (!validInputRow(row, endpoint) || original.has(row.custom_id)) throw Error('Invalid original request.');
@@ -491,12 +492,125 @@ async function batchInputs(artifact, endpoint, signal) {
             count: endpoint === '/v1/completions' ? (count < 1 ? -1 : count * promptCount(body.prompt)) : count,
             model: body.model, effort: body.reasoning_effort };
         else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store, previous: body.previous_response_id };
+        rules?.input(row);
         original.set(row.custom_id, expected);
     }, signal);
     return original;
 }
 
+// The delivery verifier stays useful for open-ended requests. An opt-in
+// content check observes the very same hash-checked streams, never a reopen.
 export async function verifyBatchArtifacts(batch, files, signal, input) {
+    return inspectBatch(batch, files, signal, input);
+}
+
+function requireKeys(value, keys) {
+    if (!object(value) || Object.keys(value).length !== keys.length || keys.some(k => !Object.hasOwn(value, k))) {
+        throw Error('Expected only ' + keys.join(', ') + ' in the Batch check.');
+    }
+}
+
+function expectedTexts(target) {
+    const suffix = target?.kind === 'after-prefix';
+    requireKeys(target, ['kind', 'batchId', 'inputSha256', suffix ? 'prefix' : 'rows']);
+    const desired = new Map(), pending = new Set();
+    if (suffix) {
+        if (!visibleText(target.prefix)) throw Error('Supply an exact input prefix.');
+    } else {
+        if (target.kind !== 'exact-text' || !Array.isArray(target.rows) || !target.rows.length || target.rows.length > maxRows)
+            throw Error('Select after-prefix or exact-text with one expected text per custom ID.');
+        for (const row of target.rows) {
+            requireKeys(row, ['customId', 'text']);
+            if (!visibleText(row.customId) || !visibleText(row.text) || desired.has(row.customId))
+                throw Error('Invalid or duplicate expected Batch item.');
+            pending.add(row.customId);
+            desired.set(row.customId, digestText(row.text));
+        }
+    }
+    const counts = { matched: 0, mismatched: 0, unverified: 0 };
+    const issues = [];
+    let invalidInput = false;
+    return {
+        input(row) {
+            if (!suffix) {
+                if (!pending.delete(row.custom_id)) invalidInput = true;
+                return;
+            }
+            const value = row.body.input;
+            if (typeof value !== 'string' || !value.startsWith(target.prefix) ||
+                !visibleText(value.slice(target.prefix.length))) invalidInput = true;
+            else desired.set(row.custom_id, digestText(value.slice(target.prefix.length)));
+        },
+        output(row) {
+            const body = row.response.body, parts = body?.output;
+            const messages = Array.isArray(parts) ? parts.filter(item => item?.type !== 'reasoning') : [];
+            const message = messages[0], content = message?.content;
+            const answer = messages.length === 1 && message?.type === 'message' && message.role === 'assistant' &&
+                message.status === 'completed' && (message.phase == null || message.phase === 'final_answer') &&
+                Array.isArray(content) && content.length === 1 && content[0]?.type === 'output_text'
+                ? content[0].text : null;
+            const wanted = desired.get(row.custom_id);
+            const state = !wanted || !visibleText(answer) ? 'unverified' :
+                digestText(answer) === wanted ? 'matched' : 'mismatched';
+            counts[state]++;
+            if (state !== 'matched' && issues.length < 12) issues.push({ customId: row.custom_id, state });
+        },
+        result(total) {
+            if (invalidInput || pending.size || desired.size !== total) throw Error('Target does not cover the exact input.');
+            return { ...counts, issues, omitted: counts.mismatched + counts.unverified - issues.length };
+        }
+    };
+}
+
+function digestText(text) {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function checkBatchTimeline(batch) {
+    const stamps = ['created_at','in_progress_at','finalizing_at','cancelling_at','expires_at','expired_at','completed_at','failed_at','cancelled_at'];
+    const terminal = {expired_at:'expired', completed_at:'completed',failed_at:'failed',cancelled_at:'cancelled'};
+    const end = Object.keys(terminal).find(k=>terminal[k]===batch.status);
+    for (const key of stamps) {
+        const v=batch[key];
+        if (v==null) continue;
+        if (!Number.isSafeInteger(v) || v<0 || v<batch.created_at || terminal[key] && terminal[key]!==batch.status ||
+            end && batch[end]!=null && key!=='expires_at' && v>batch[end] ||
+            key==='expired_at' && v<batch.expires_at || key==='finalizing_at' && v<batch.in_progress_at)
+            throw Error('Conflicting Batch timeline at '+key+'.');
+    }
+    if (batch.status==='expired' && (batch.error!=null || batch.errors!=null && (!object(batch.errors)||!Array.isArray(batch.errors.data)||batch.errors.data.length)))
+        throw Error('Inspect Batch errors before retrying.');
+}
+
+export async function checkBatchContent(plan, inputPath, outputPath, signal) {
+    requireKeys(plan, ['batch', 'input', 'output', 'target']);
+    const { batch, input, output, target } = plan;
+    for (const artifact of [input, output]) requireKeys(artifact, ['fileId', 'bytes', 'sha256']);
+    if (batch?.object !== 'batch' || typeof batch.id !== 'string' || !/^batch_[\w-]+$/.test(batch.id) ||
+        batch.id !== target?.batchId || batch.endpoint !== '/v1/responses' || batch.status !== 'completed' ||
+        batch.error_file_id != null || batch.error != null || batch.errors != null &&
+            (!Array.isArray(batch.errors.data) || batch.errors.data.length) ||
+        batchCountIssue(batch, true) || !batch.request_counts.total || batch.request_counts.failed ||
+        target.inputSha256 !== input.sha256 || typeof input.sha256 !== 'string' || typeof output.sha256 !== 'string') {
+        throw Error('Supply the original, fully completed Responses Batch and its input-bound target.');
+    }
+    checkBatchTimeline(batch);
+    const rules = expectedTexts(target);
+    const original = requireDownload({ ...input, path: inputPath }, batch.input_file_id);
+    const saved = requireDownload({ ...output, path: outputPath, type: 'output' }, batch.output_file_id);
+    const delivery = await inspectBatch(batch, [saved], signal, original, rules);
+    const summary = { batchId: batch.id, inputSha256: input.sha256, outputSha256: output.sha256,
+        scope: target.kind, delivery, retryAuthorized: false };
+    if (delivery.state !== 'input-ids-verified') return { ...summary, state: 'unverified', content: null };
+    const content = rules.result(batch.request_counts.total);
+    const bound = !delivery.binding.warnings.length && !delivery.binding.conflictingResponseRows &&
+        delivery.observed.verifiedResponseOutputs === batch.request_counts.total;
+    const state = !bound ? 'unverified' : content.mismatched ? 'mismatch' :
+        content.matched === batch.request_counts.total ? 'matches-key' : 'unverified';
+    return { ...summary, state, content };
+}
+
+async function inspectBatch(batch, files, signal, input, rules) {
     if (conflictingRoles(batch)) return { state: 'invalid-results' };
     const expected = { returned: batch.request_counts?.completed, errors: batch.request_counts?.failed };
     const observed = { returned: 0, errors: 0, expiredUnexecuted: 0 };
@@ -504,7 +618,7 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
     const ids = new Set();
     let original;
     if (input) {
-        try { original = await batchInputs(requireDownload(input, batch.input_file_id), batch.endpoint, signal); }
+        try { original = await batchInputs(requireDownload(input, batch.input_file_id), batch.endpoint, signal, rules); }
         catch { return { state: signal?.aborted ? 'deadline' : 'invalid-input', expected, observed, inputIdsCompared: false }; }
     }
     try {
@@ -516,7 +630,10 @@ export async function verifyBatchArtifacts(batch, files, signal, input) {
                 const result = classifyArtifactRow(row, batch.status, file.type);
                 observed[result === 'reviewError' ? 'errors' : result]++;
                 if (result !== 'returned') recordIds(index, row);
-                if (result === 'returned') addOutputEvidence(observed, outputIssues, batch.endpoint, row, original?.get(row.custom_id), index);
+                if (result === 'returned') {
+                    addOutputEvidence(observed, outputIssues, batch.endpoint, row, original?.get(row.custom_id), index);
+                    rules?.output(row);
+                }
             }, signal);
         }
     } catch {
@@ -611,19 +728,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         !terminalStates.has(batch.status)) {
         throw Error('A matching terminal Batch receipt with a valid endpoint and File identities is required.');
     }
-    const stamps = ['created_at','in_progress_at','finalizing_at','cancelling_at','expires_at','expired_at','completed_at','failed_at','cancelled_at'];
-    const terminal = {expired_at:'expired', completed_at:'completed',failed_at:'failed',cancelled_at:'cancelled'};
-    const end = Object.keys(terminal).find(k=>terminal[k]===batch.status);
-    for (const key of stamps) {
-        const v=batch[key];
-        if (v==null) continue;
-        if (!Number.isSafeInteger(v) || v<0 || v<batch.created_at || terminal[key] && terminal[key]!==batch.status ||
-            end && batch[end]!=null && key!=='expires_at' && v>batch[end] ||
-            key==='expired_at' && v<batch.expires_at || key==='finalizing_at' && v<batch.in_progress_at)
-            throw Error('Conflicting Batch timeline at '+key+'.');
-    }
-    if (batch.status==='expired' && (batch.error!=null || batch.errors!=null && (!object(batch.errors)||!Array.isArray(batch.errors.data)||batch.errors.data.length)))
-        throw Error('Inspect Batch errors before retrying.');
+    checkBatchTimeline(batch);
     for (const file of wait.data.files ?? []) {
         if (!file.error || !(file.type === 'error' ? error : output)) assertReceipt(file);
         if (!['output', 'error'].includes(file.type) || file.fileId !== batch[file.type + '_file_id'] ||

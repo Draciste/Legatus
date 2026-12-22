@@ -77,3 +77,7 @@ allows [independent parts](delegation.md#decide-whether-the-work-can-be-split).
 Surface a fallback that would materially
 change the expected price or delivery time before using it. Check completed
 results against the task and use project usage and billing for actual charges.
+
+For saved Responses batches with an exact answer key, use the local
+[Batch content check](evaluation.md#batch-answers). Delivery, request IDs
+and file hashes alone cannot establish that the answer satisfies the task.

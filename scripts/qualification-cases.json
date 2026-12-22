@@ -94,6 +94,21 @@
     "intent syntax, segmented speech and measurement thresholds retain meaning",
     "qualification permits callback comments but rejects empty and constant controls"
   ],
+  "scripts/tests/effect-ledger.test.mjs": [
+    "ledger separates preflight, lost acknowledgement, recovery and independent background jobs",
+    "server effect wins over a cancellation race and a late read never issues another cancellation",
+    "terminal streaming checkpoint alone retains the actual model and effort even before stream cleanup",
+    "fresh job reader and MCP preserve execution mismatches and never replay a request"
+  ],
+  "scripts/tests/evaluation.test.mjs": [
+    "a blind review needs the bound excerpt and claim even when the legacy ID matches",
+    "paired results expose gains, regressions, unknowns, true repeated successes and reused receipts",
+    "all pairs of known and unknown outcomes preserve the possible range including zero denominators",
+    "Batch grades actual saved answers across all 153 permutations and metadata controls",
+    "Batch never accepts incomplete keys, stale bytes, extra output or unsupported message shape",
+    "published examples work outside the checkout with strict argument counts and no unexpected writes",
+    "local readers reject non-files without waiting for a pipe writer"
+  ],
   "scripts/tests/evidence-contracts.test.mjs": [
     "model list and detail share a single safe segment without widening resource IDs",
     "completed contradictions retain identity and cannot feed the next consumer over JSON or SSE",
@@ -276,6 +291,13 @@
     "admin rows and vector search hits honor their request scope",
     "Live recording verifies stereo WAV while generic files preserve bytes",
     "acknowledgements and partial representations cannot certify a read or create a download"
+  ],
+  "scripts/tests/reviewer.test.mjs": [
+    "review suggestions cover agreements, dissent and abstentions without regrading labels",
+    "grader calibration detects shared errors and weights each stratum by its full population",
+    "permitted alternative paths preserve order and cannot erase an extra write by rollback",
+    "model discovery routes localized offline checks without starting jobs or disclosing a write path",
+    "valid media structure or cosmetic transcript alignment cannot attest to content identity"
   ],
   "scripts/tests/test-runner.test.mjs": [
     "ordinary Legatus runner includes nested suites and propagates a nested failure"

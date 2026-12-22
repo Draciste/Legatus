@@ -1,3 +1,5 @@
+import { auditSchema, validateAudit, idPattern, findingId, reviewAudit, compareTrials, reviewJudges } from './openai-evaluation.mjs';
+export { auditSchema, validateAudit, reviewAudit, compareTrials, reviewJudges };
 import { lifecycle } from './openai-observations.mjs';
 import { visibleText } from './openai-stream-integrity.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
@@ -6,7 +8,7 @@ import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseApiJson, exactZonedTime as zonedTime } from './openai-json.mjs';
 import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
-import { parseBatchJson, planBatchRecovery } from './openai-batch-recovery.mjs';
+import { parseBatchJson, planBatchRecovery, checkBatchContent } from './openai-batch-recovery.mjs';
 import { reviewAtHostTime } from './openai-funding.mjs';
 
 const maxDocumentBytes = 16 * 1024 * 1024;
@@ -22,7 +24,7 @@ export class LocalTextError extends Error {
 export async function localText(filename, maximum = maxDocumentBytes, expectedFile) {
     if (typeof filename !== 'string' || !filename) throw Error('Select a local file.');
     const noFollow = expectedFile ? (constants.O_NOFOLLOW ?? 0) : 0;
-    const file = await open(filename, constants.O_RDONLY | noFollow);
+    const file = await open(filename, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));
     try {
         const initial = await file.stat({ bigint: true });
         const sameFile = info => info.isFile() && info.dev === initial.dev && info.ino !== 0n && info.ino === initial.ino;
@@ -102,12 +104,20 @@ const recipes = {
     funding: ['Review balances, allowances and availability in supplied provider observations.', 'funding credits balance promo allowance grant kredit zůstatek'],
     'admin.health.alerts.retrieve': ['Read a recorded organization Health alert notification.', 'health alert diagnostics billing'],
     'admin.projects.health.alerts.retrieve': ['Read a recorded project Health alert notification.', 'health alert diagnostics billing'],
-    benchmark: ['Compare saved benchmark cases and observations.', 'benchmark evaluate tests měření případy'],
+    'audit.review': ['Check saved claims and excerpts against a separate audit key.', 'audit evidence claim support důkaz nález'],
+    'batch.check': ['Check exact text from a saved Responses Batch against an independent plan.', 'batch verify results output text kontrola výsledků'],
+    'judges.review': ['Compare two graders and sample agreements and disagreements for review.', 'evaluate judge labels rubrics hodnocení'],
+    'trials.compare': ['Compare paired trials, effects, missing observations and costs.', 'compare trials benchmark srovnání pokusů'],
+    benchmark: ['Compare saved finding IDs and references. Use audit.review for claims.', 'benchmark evaluate tests měření případy'],
 };
 
 const examples = {
     'models.list': '& $api models.list',
     'responses.inputtokens': '& $api responses.inputtokens -RequestPath $requestJsonPath',
+    'audit.review': '& $node $workbench audit.review $trustedKeyPath $recordPath',
+    'batch.check': '& $node $workbench batch.check $trustedPlanPath $inputJsonlPath $outputJsonlPath',
+    'judges.review': '& $node $workbench judges.review $judgmentsPath',
+    'trials.compare': '& $node $workbench trials.compare $trialsPath',
     'batch.plan': '& $node $workbench batch.plan $planJsonPath',
     jobs: '& $jobs $jobDirectory -WithNext',
     'batches.retrieve': '& $api batches.retrieve -Id $batchId',
@@ -132,6 +142,12 @@ const localActions = {
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
     estimate: { input: 'estimate JSON path', run: async filename => estimateWork(await readJson(filename)) },
     funding: { input: 'funding observations JSON path', run: async filename => reviewAtHostTime(await readJson(filename)) },
+    'audit.review': { input: 'trusted key JSON path, observation JSON path', argc: 2,
+        run: async (key, record) => reviewAudit(await readJson(key), await readJson(record)) },
+    'batch.check': { input: 'trusted plan JSON path, original input JSONL path, output JSONL path', argc: 3,
+        run: async (plan, input, output) => checkBatchContent(await readJson(plan), input, output) },
+    'judges.review': { input: 'paired judgments JSON path', run: async file => reviewJudges(await readJson(file)) },
+    'trials.compare': { input: 'paired trial JSON path', run: async file => compareTrials(await readJson(file)) },
     benchmark: { input: 'benchmark JSON path', run: async filename => benchmark(await readJson(filename)) },
     'batch.plan': { input: 'plan JSON path', run: async filename => {
         const input = await readBatchJson(filename);
@@ -325,7 +341,7 @@ export function compactCatalog() {
     });
 }
 
-const localReads = new Set(['audit.schema','audit.validate','benchmark','discover','estimate','funding','jobs',
+const localReads = new Set(['audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
     'result.list','result.read','update.status','update.verify']);
 
 export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) {
@@ -465,6 +481,10 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const targeted = [
         [/^(?:list (?:all |my )?results|find local results)$/, 'result.list'],
         [/^(?:precti vysledek ulohy|pokracuj ve cteni vysledku)$/, 'result.read'],
+        [/^(?:review audit evidence|check audit findings|(?:zkontroluj|over) (?:dukazy|nalezy) auditu)$/, 'audit.review'],
+        [/^(?:(?:verify|check) (?:saved )?batch (?:answers|content)|(?:over|zkontroluj) (?:obsah|odpovedi|vysledky) davky)$/, 'batch.check'],
+        [/^(?:compare (?:paired )?trials|porovnej (?:parove )?pokusy)$/, 'trials.compare'],
+        [/^(?:judge agreement|compare (?:judges|graders)|(?:vyhodnot|porovnej) hodnotitele)$/, 'judges.review'],
         [/^(?:ukaz stav ulohy|obnov nedokoncenou ulohu)$/, 'jobs'],
         [/^(?:naplanuj opakovani davky|priprav opakovani neuspesnych radku davky)$/, 'batch.plan'],
         [/^(?:vymaz nahrany soubor)$/, 'files.delete'],
@@ -613,49 +633,6 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
             : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
             : 'No action matched this intent and subject. Try an exact action name, the full catalog or openai explore.' } : {}) };
-}
-
-const idPattern = '^[A-Za-z0-9_.-]{1,128}$';
-const findingId = new RegExp(idPattern);
-const findingStatuses = ['observed', 'inferred', 'unverified'];
-const nonblank = { type: 'string', pattern: '\\S' };
-const findingProperties = {
-    id: { type: 'string', pattern: idPattern },
-    title: nonblank,
-    evidence: { type: 'array', items: nonblank },
-    status: { type: 'string', enum: findingStatuses },
-    uncertainty: { type: 'string' },
-};
-
-const requiredFindingFields = Object.keys(findingProperties);
-const findingVariant = (statuses, evidence) => ({ type: 'object', additionalProperties: false,
-    required: requiredFindingFields, properties: { ...findingProperties,
-        status: { type: 'string', enum: statuses }, evidence } });
-export const auditSchema = {
-    type: 'object', additionalProperties: false, required: ['findings'],
-    properties: { findings: { type: 'array', items: { anyOf: [
-        findingVariant(['observed'], { ...findingProperties.evidence, minItems: 1 }),
-        findingVariant(['inferred', 'unverified'], findingProperties.evidence),
-    ] } } },
-};
-
-export function validateAudit(report) {
-    if (!report || Object.keys(report).length !== 1 || !Array.isArray(report.findings)) {
-        throw Error('An audit report must contain a findings array.');
-    }
-    const ids = new Set();
-    for (const finding of report.findings) {
-        if (!finding || Object.keys(finding).length !== requiredFindingFields.length ||
-            typeof finding.id !== 'string' || !findingId.test(finding.id) ||
-            !visibleText(finding.title) ||
-            !Array.isArray(finding.evidence) || finding.evidence.some(value => !visibleText(value)) ||
-            !findingProperties.status.enum.includes(finding.status) || typeof finding.uncertainty !== 'string' ||
-            (finding.status === 'observed' && !finding.evidence.length) || ids.has(finding.id)) {
-            throw Error('Invalid or duplicate audit finding. Observed findings require evidence references.');
-        }
-        ids.add(finding.id);
-    }
-    return { findingCount: ids.size, ids: [...ids], scope: 'structure_only' };
 }
 
 function validCount(value) { return Number.isSafeInteger(value) && value >= 0; }
@@ -1065,7 +1042,9 @@ export function benchmark({ cases, runs }) {
     });
     const comparable = profiles.length > 1 && profiles.every(row => row.coveredCases === expected.size &&
         [...expected.keys()].every(id => row.repetitionsByCase[id] === profiles[0].repetitionsByCase[id]));
-    return { samples, profiles, comparable, scope: 'provided_results_only', note: 'Map equivalent findings to the same known IDs before grading. Compare profiles with the same cases and repetitions.' };
+    return { samples, profiles, comparable, scope: 'provided_results_only',
+        comparisonBasis: 'case-and-repetition-counts-only', independentAttemptsVerified: false,
+        note: 'Accepted counts matching IDs with supplied references. Check the claims separately with audit.review. Use trials.compare for paired attempts.' };
 }
 
 async function readJson(filename) { return parseApiJson(await localText(filename)); }
@@ -1075,8 +1054,11 @@ const entry = process.argv[1];
 const isMain = import.meta.main ?? (entry && existsSync(entry) && realpathSync(entry) === fileURLToPath(import.meta.url));
 if (isMain) {
     try {
-        const [action, value, filter] = process.argv.slice(2);
-        if (action!=='discover' && process.argv.length > (['catalog','audit.schema'].includes(action)?3:4))
+        const [action, ...args] = process.argv.slice(2);
+        const [value] = args;
+        const argc = Object.hasOwn(localActions, action) && localActions[action].argc;
+        if (argc && args.length !== argc) throw Error('Expected ' + localActions[action].input + '.');
+        if (!argc && action!=='discover' && process.argv.length > (['catalog','audit.schema'].includes(action)?3:4))
             throw Error('Unexpected argument. For a Batch preview set preview:true in the plan and omit retryPath.');
         let result;
         if (action === 'catalog' && value === undefined) result = compactCatalog();
@@ -1087,7 +1069,7 @@ if (isMain) {
             if (options.length > 1) throw Error('Use discover QUERY [LIMIT] [--read-only].');
             result = discover(value, options.length ? Number(options[0]) : undefined, { readOnly });
         }
-        else if (Object.hasOwn(localActions, action)) result = await localActions[action].run(value, filter);
+        else if (Object.hasOwn(localActions, action)) result = await localActions[action].run(...args);
         else throw Error('Choose one of catalog, ' + Object.keys(localActions).join(', ') + '.');
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } catch (error) {

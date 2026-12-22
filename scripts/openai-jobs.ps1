@@ -710,6 +710,11 @@ if ($WithNext) {
         }).Count -gt 0
         $reviewTools = $job.PSObject.Properties['responseOutputKinds'] -and
             @($job.responseOutputKinds | Where-Object { $_ -cin 'approval-required','tool-failed','tool-pending','tool-unverified','tool-call' }).Count -gt 0
+        $executionReview = $job.PSObject.Properties['operation'] -and $job.operation -cin 'responses.create','responses.multiagent.create','sessions.create' -and (
+            ($job.PSObject.Properties['requestedModel'] -and
+                (!$job.PSObject.Properties['reportedModel'] -or $job.reportedModel -cne $job.requestedModel)) -or
+            ($job.PSObject.Properties['requestedEffort'] -and
+                (!$job.PSObject.Properties['reportedEffort'] -or $job.reportedEffort -cne $job.requestedEffort)))
         if ($job.PSObject.Properties['storageVerification'] -and $job.storageVerification -eq 'conflicting') {
             $category = 'review_storage'
             $hint = 'Storage evidence conflicts with the original request. Inspect the same Response ID before considering any new work.'
@@ -726,6 +731,10 @@ if ($WithNext) {
             $job.actionEffect.state -in 'unconfirmed','ended-without-confirmed-effect') {
             $category = 'review_action_effect'
             $hint = 'Check the recorded resource again if needed. The observed state did not confirm the requested effect.'
+        }
+        if ($operation -and $category -eq 'reconcile' -and $executionReview) {
+            $category = 'review_execution'
+            $hint = 'Model or effort was different or unreported. Check the original ID and any model alias before relying on this result. Do not resubmit on that basis.'
         }
         if ($operation -and $category -eq 'reconcile') { $category = 'verify_remote' }
         $job | Add-Member -NotePropertyName next -NotePropertyValue @{

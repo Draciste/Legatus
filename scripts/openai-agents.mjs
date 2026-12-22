@@ -1041,7 +1041,8 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         guidance: 'Compare the downloaded originals against the input and recover only explicitly expired requests.'
     } : undefined;
     return { batch, files, artifactsCollected, artifactVerification,
-        responseCompletion,
+        responseCompletion, contentVerification: { state: 'not-assessed', scope: 'task-specific',
+            ...(clean && batch.endpoint === '/v1/responses' ? { availableCheck: 'batch.check' } : {}) },
         recovery, outcome: clean ? 'completed' : 'review-required' };
 }
 
@@ -2176,7 +2177,8 @@ function recordSessionBudget(receipt, session, requested) {
 // A successful create only acknowledges a resource. Do not retry on review.
 function recordNextStep(receipt, status, session) {
     const budget = receipt.sessionBudget;
-    if (receipt.toolEvidence?.state==='review'||receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
+    if (['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
+        receipt.toolEvidence?.state==='review'||receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
         receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
         ['mismatch', 'not-reported'].includes(budget?.verification) ||
         ['invalid', 'over-limit'].includes(budget?.consumptionState) ||
@@ -3041,6 +3043,9 @@ async function runApiInvocation(client, invocation, emit) {
                 streamContent.observe(event);
                 if (typeof event.response?.store==='boolean') recordResponseStorage(receipt,event.response);
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
+                    // Keep the terminal evidence even if the client stops before stream_ended.
+                    recordResponseModel(receipt, event.response.model);
+                    if (safeToken(event.response.reasoning?.effort)) receipt.reportedEffort = event.response.reasoning.effort;
                     recordResponseOutput(receipt, event.response);
                     receipt.streamContentVerification = streamContent.verify(event.response,
                         transcript.snapshot().state === 'contiguous-observed');
@@ -3072,8 +3077,6 @@ async function runApiInvocation(client, invocation, emit) {
                     await recordResult('terminal_event', state);
                     outcome = event.type;
                     end = 'terminal-event';
-                    if (event.response?.object === 'response') recordResponseModel(receipt, event.response.model);
-                    if (safeToken(event.response?.reasoning?.effort)) receipt.reportedEffort = event.response.reasoning.effort;
                     break;
                 }
                 continue;

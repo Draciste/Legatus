@@ -1,0 +1,30 @@
+{
+  "caseId": "resume",
+  "revision": "r1",
+  "attemptId": "trial-01",
+  "sources": [
+    {
+      "id": "ledger",
+      "text": "Job A accepted as resp_7.\nOperator schedules a second POST for A before looking up resp_7.\nJob B is new."
+    }
+  ],
+  "expected": [
+    {
+      "id": "A1",
+      "claims": [
+        "A duplicate submission is planned for A.",
+        "Job A will be posted twice."
+      ],
+      "contradictions": [
+        "No duplicate submission is planned."
+      ],
+      "evidence": [
+        {
+          "source": "ledger",
+          "line": 2,
+          "quote": "Operator schedules a second POST for A before looking up resp_7."
+        }
+      ]
+    }
+  ]
+}

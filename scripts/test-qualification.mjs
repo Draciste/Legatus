@@ -63,6 +63,7 @@ export default async function* qualify(events) {
     if (process.getuid?.() === 0) allowed.set('a real directory write denial leaves the selected release usable', maintenance);
   }
   if (process.env.LEGATUS_TEST_REQUIRE_POWERSHELL !== '1') {
+    allowed.set('fresh job reader and MCP preserve execution mismatches and never replay a request', canonicalIfPresent('scripts/tests/effect-ledger.test.mjs'));
     allowed.set('event file carries raw withheld observations and checkpoint advances after sync', canonicalIfPresent('scripts/tests/hardening.test.mjs'));
     allowed.set('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constrains result paths', canonicalIfPresent('scripts/tests/workbench.test.mjs'));
   }

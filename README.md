@@ -123,6 +123,14 @@ does not count as a final answer. Preparing a retry never submits it.
 [Checkpoints](references/agents-api.md#watch-continue-and-recover) ·
 [Batch recovery](references/workbench.md#recover-a-partly-completed-batch)
 
+**Check the contents of a result.** Compare an audit with a separately
+prepared set of claims and source excerpts. For exact-text Responses
+batches, check that each answer belongs to the right request even if rows
+arrive out of order. Compare paired runs to see individual gains, regressions,
+unknowns and costs. Sample agreements as well as disagreements when checking
+graders. All four checks run locally with files you select.
+[Worked examples](references/evaluation.md) · [Review exercises](references/battlegrounds.md)
+
 **Structured decisions and reports.** Use Decisions for typed classifications,
 choices, and scores that can route later work. Use Responses structured outputs
 for generated reports or records that follow a supplied JSON schema.
@@ -337,6 +345,10 @@ These checks use synthetic requests and local fixtures. The runtime repair
 test installs the pinned SDK in temporary state and needs the package registry
 or an npm cache. Python release tests require Git and Node.js. No project key
 or billable OpenAI work is needed.
+
+For hands-on checks use the [four offline examples](references/evaluation.md)
+and [forty review exercises](references/battlegrounds.md). The exercises
+include human judgments and optional live work outside the automated suite.
 
 `node scripts/run-tests.mjs --list` shows the files selected by discovery.
 Qualification checks them against an independent inventory, requires named

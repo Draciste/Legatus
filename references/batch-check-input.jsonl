@@ -1,0 +1,2 @@
+{"custom_id":"fr","method":"POST","url":"/v1/responses","body":{"model":"example","input":"Return exactly: coût"}}
+{"custom_id":"jp","method":"POST","url":"/v1/responses","body":{"model":"example","input":"Return exactly: 注文"}}

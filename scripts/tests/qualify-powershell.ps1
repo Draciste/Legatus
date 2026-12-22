@@ -13,7 +13,11 @@ foreach ($suite in 'delegation','buffered-portability') {
     $required = if ($platform -eq 'delegation') {
         @('Only one POST happened', 'Recovery reused the saved terminal result', 'A failed job never counts as running',
             'First request was accepted', 'Recovery used the checkpoint Response ID', 'One review admits no work',
-            'A legacy checkpoint still supports startup checks', 'An old receipt does not imply what was requested')
+            'A legacy checkpoint still supports startup checks', 'An old receipt does not imply what was requested',
+            'A retired ambiguous work ID cannot be replayed by Submit', 'Uncertain dispatch stays blocked',
+            'The launcher received the fingerprinted snapshot', 'Retrieval observed actual execution',
+            'Only exact comparison is claimed', 'A failed GET does not confirm current execution',
+            'The saved result prevented an uncertain release', 'Changed content is detected even with its Response ID and status intact')
     } else {
         @('An empty output array is valid.', 'Batch Cancel effect cancelled','Batch Cancel effect cancelling','Batch Cancel effect in_progress','Batch Cancel effect completed', 'Tool classification approval-required',
             'Tool classification tool-failed', 'Tool classification tool-pending', 'Tool classification tool-unverified',

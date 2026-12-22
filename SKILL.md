@@ -194,6 +194,14 @@ For inspection use `discover QUERY [LIMIT] --read-only` or MCP `find_action`
 with `readOnly: true`. For per-row Batch decisions use `preview: true` in
 the plan without `retryPath`. Check the whole plan before exporting.
 
+For task correctness use the [offline checks](references/evaluation.md).
+Separate schema and ID counts from evidence. Keep the answer key independent
+of the candidate. Use `audit.review` for predeclared claims and excerpts,
+`batch.check` for exact-text Responses batches, `trials.compare` for paired
+attempts and `judges.review` to check agreements as well as disagreements.
+Inspect the verdict even on exit zero. Review novel answers separately.
+A failed assessment never authorizes a retry. See [review exercises](references/battlegrounds.md).
+
 ## Buffered API calls
 
 Use the [PowerShell helper](scripts/openai-api.ps1) with PowerShell 7.4+

@@ -786,7 +786,8 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     let sent;
     const client = await buildClient('fixture', sdk, async (_url, options) => {
         sent = JSON.parse(options.body);
-        return Response.json({ object: 'response', id: 'resp_storage', status: 'completed', output: [] });
+        // Isolate storage. Missing execution evidence has its own recovery checks.
+        return Response.json({ object: 'response', id: 'resp_storage', model: sent.model, status: 'completed', output: [] });
     });
     const storageCases = [
         ['stored', 'responses.create', { store: true }, true, 'responses.retrieve'],
