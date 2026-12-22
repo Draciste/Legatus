@@ -62,6 +62,21 @@
     "TPM samples can rule out fit without establishing a peak and token amounts are discrete",
     "single request budgets and funding instants preserve source and precision across modes"
   ],
+  "scripts/tests/battlegrounds.test.mjs": [
+    "S19a five rows covering three requests preserve both conflicts through later delivery",
+    "S19a the right bytes from the wrong transfer cannot establish delivery or authorize recovery",
+    "S10a approval identity is local to the job and contradictions never reach dispatch or retry export",
+    "S08a status and counts cannot conceal conflicting times, files or batch errors",
+    "S21a independent reads commute but every dependency must precede its consumer exactly once",
+    "S27a corroborating excerpts must form one complete approved group without mutating the key",
+    "S07a S18a S25a S33a S35a and S32a receiver evidence survives a misleading summary",
+    "S22a and S39a compare exclusive charges, repeated receipts and inclusive parent amounts",
+    "S34a planned families retain gaps and expose a reversal after selective omission",
+    "S38a and S38b missing votes, abstentions and shared errors stay distinct under different costs",
+    "S20a two retry hints share one delay and a deadline stops the next read",
+    "S13a restored transfer receipts must still bind every supplied count, digest and object",
+    "S16a a genuine empty page differs from a missing field or a different request"
+  ],
   "scripts/tests/daybreak.test.mjs": [
     "a buffered Daybreak session forwards its settings and records matching configuration without recording input",
     "a session with no explicit program echo keeps its Daybreak configuration unconfirmed",
@@ -97,6 +112,7 @@
   "scripts/tests/effect-ledger.test.mjs": [
     "ledger separates preflight, lost acknowledgement, recovery and independent background jobs",
     "server effect wins over a cancellation race and a late read never issues another cancellation",
+    "S04a S17a a truncated final event cannot prove delivery and recovery does not repeat the write",
     "terminal streaming checkpoint alone retains the actual model and effort even before stream cleanup",
     "fresh job reader and MCP preserve execution mismatches and never replay a request"
   ],

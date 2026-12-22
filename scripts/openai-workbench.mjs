@@ -104,10 +104,10 @@ const recipes = {
     funding: ['Review balances, allowances and availability in supplied provider observations.', 'funding credits balance promo allowance grant kredit zůstatek'],
     'admin.health.alerts.retrieve': ['Read a recorded organization Health alert notification.', 'health alert diagnostics billing'],
     'admin.projects.health.alerts.retrieve': ['Read a recorded project Health alert notification.', 'health alert diagnostics billing'],
-    'audit.review': ['Check saved claims and excerpts against a separate audit key.', 'audit evidence claim support důkaz nález'],
+    'audit.review': ['Check claims and required excerpt groups against a separate audit key.', 'audit evidence claim support důkaz nález'],
     'batch.check': ['Check exact text from a saved Responses Batch against an independent plan.', 'batch verify results output text kontrola výsledků'],
-    'judges.review': ['Compare two graders and sample agreements and disagreements for review.', 'evaluate judge labels rubrics hodnocení'],
-    'trials.compare': ['Compare paired trials, effects, missing observations and costs.', 'compare trials benchmark srovnání pokusů'],
+    'judges.review': ['Compare graders, sample agreements and disagreements and bound error costs.', 'evaluate judge labels rubrics hodnocení'],
+    'trials.compare': ['Compare paired trials, event order, recipient observations, families and costs.', 'compare trials benchmark srovnání pokusů'],
     benchmark: ['Compare saved finding IDs and references. Use audit.review for claims.', 'benchmark evaluate tests měření případy'],
 };
 

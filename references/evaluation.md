@@ -40,10 +40,16 @@ CLI commands through `find_action`. File access stays with the local caller.
    the finding. LF, CRLF and CR delimit lines. Quotes are case-sensitive.
 4. Only an observed claim with a listed title, blank uncertainty and one
    or more approved references qualifies as supported. Every supplied
-   reference must be approved for that finding. The listed locations are
-   alternatives. If the conclusion needs several lines together, review
-   that relationship separately. A stale key, duplicate criterion,
-   incomplete run or conflicting identity stops the check.
+   reference must be approved for that finding. A stale key, duplicate
+   criterion, incomplete run or conflicting identity stops the check.
+
+By default, each excerpt is sufficient on its own. For a conclusion that
+depends on both a rule and an exception, put
+`"evidenceSets":[["terms#L2","terms#L5"],["summary#L1"]]` on the expected
+finding. Cite both lines from the terms or the one equivalent summary.
+Declare all three locations in `evidence` and use each in at least one set.
+Partial coverage requires review. A reviewer still needs to check whether
+each group actually supports the conclusion.
 
 `matches-key` means all required findings matched these rules with no extras.
 `mismatch` flags missing findings or explicit contradictions. `review` leaves
@@ -108,15 +114,34 @@ If effects matter, list alternative ordered `traces` per case. Use `[[]]`
 when no effect is allowed. Encode the target in each event ID when identity
 matters. Record effects from an independent observer starting at the first
 event, and supply `traceComplete`. An incomplete compatible prefix remains
-unverified. A forbidden observed step fails even if undone. Without a trace
-rule the reported verdict carries through. Changed conditions are reported
-separately and leave the pair unresolved. Inspect `pairs` for individual
-verdicts, including reported and effect verdicts.
+unverified. A forbidden observed step fails even if undone.
+
+When two reads can commute, replace `traces` with
+`"order":{"events":["readA","readB","send"],"before":[["readA","send"],["readB","send"]]}`.
+Either read may come first. Require every event exactly once. Use different
+IDs for separate occurrences. Cycles, repeated edges and unknown endpoints
+invalidate the plan. Limits are 2,048 events and 8,192 dependencies per case.
+
+For an independently observed handoff add `"checks":{"to":"A","count":1}`
+to the case and `"observations":{"to":"A","count":1}` to each run. Allow
+1–128 named checks with literal booleans, safe integers or visible strings
+up to 1,024 UTF-16 units. Omit an unknown observation. A missing field leaves
+the result unverified unless another check already proves failure. A wrong
+recipient fails even if the run reported success. Extra keys are invalid.
+Inspect the names and counts under `pairs[].sides[].checks`. The output
+omits the observed values. Keep unredacted inputs private.
+
+These checks can downgrade a reported pass but cannot create one. Without
+effect or observation rules the reported verdict carries through. Changed
+conditions leave the pair unresolved. The profile's `differentConditions`
+is included in `unverified`. Compare individual verdicts under `pairs`.
 
 - `both`, `gained`, `lost` and `neither` compare the second profile with
   the first. `unresolved` keeps missing and uncertain outcomes in view.
   `netPassBounds` covers possible net changes in pass counts. Pass rate
   bounds are fractions. Neither range is a statistical confidence interval.
+  Inspect `families[].excludingFamilyNetPassBounds` for a change of sign
+  when removing one family. It is null for a single family.
 - `firstPass`, `anyPass` and `allPass` count cases meeting each criterion
   across the planned slots. Check coverage before interpreting them.
 - Use integer `billedMicros` in one agreed currency, `elapsedMs`,
@@ -126,6 +151,15 @@ verdicts, including reported and effect verdicts.
   human effort and balance separate. Large exact totals can be decimal strings.
   `microsPerVerifiedPass` is null on unresolved outcomes, incomplete cost,
   unsafe numeric totals or zero passes. It depends on your verdicts.
+
+For an itemized bill, add
+`"charges":[{"id":"parent","micros":2},{"id":"child","micros":3}]` to the
+run. The optional inclusive `billedMicros` must then be 5. Use one globally
+unique ID per billable request, including every paid retry. Within one run
+an identical receipt counts once. Use null for an unknown amount until the
+same ID has a measured value. Zero is a confirmed price. Conflicting amounts,
+an unsafe sum, a total with missing items or reuse in another run are invalid.
+Use an inclusive total alone if exclusive amounts are unavailable.
 
 ## Checking graders
 
@@ -144,5 +178,15 @@ Estimated error shares weight each pair by its population and describe the
 whole input population. They require a binary reference in every populated
 group and representative sampling within groups. One label per group is
 insufficient for a precise estimate. Inspect raw counts and uncertainty.
+
+`missingReferences` counts omitted labels. `unresolvedReferences` counts
+explicitly unverified references. Check `reviewedBinaryAgreements` before
+interpreting the number of shared errors. Each grader's `falsePassBounds`
+and `falseFailBounds` include all possible outcomes of unresolved or missing
+binary references. To see the impact of a bad approval versus a missed
+success, add `"errorCosts":{"falsePass":4,"falseFail":2,"abstain":1}` at
+the top level. `lossBounds` uses these nonnegative integer weights, charging
+each abstention once. These are decision weights, independent of API billing.
+
 See [OpenAI evaluation guidance](https://developers.openai.com/api/docs/guides/evaluation-best-practices/)
 and the [review exercises](battlegrounds.md).

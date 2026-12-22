@@ -96,6 +96,11 @@ When cancellation races completion, check the final effect before proceeding.
    returns nonzero with `review-required`.
    `artifactsCollected` describes local collection independently of Batch status.
    `artifactVerification.inputError` describes a failed input download.
+   Check `receipt.batchEvidenceVerification` for conflicting timestamps,
+   reused file roles and errors on a completed or expired Batch. Review
+   these even when request counts match. On a throttled read the longer
+   valid delay from `retry-after` and `retry-after-ms` applies within the
+   original deadline. A local timeout does not cancel remote work.
    Local staging cleanup warnings appear alongside any confirmed result.
    Explicit refusals and empty Response output arrays are reported separately
    from artifact identity and count verification.
@@ -115,7 +120,10 @@ For an explicit preview, put `"preview": true` in the plan and omit
 `retryPath`. The two options conflict. After verifying the input and receipts,
 the planner returns `decisions` in original order with the exact `customId`,
 state, reason and `retryCandidate` for every row, including those beyond the
-first twelve examples. A row can qualify while `canPublish` is false for the
+first twelve examples. For duplicate IDs in a file, conflicts between output
+and error files or foreign IDs, the preview reports `invalid-results` and no
+decisions. Inspect `identities` for counts and samples of up to twelve distinct
+IDs per category, including missing requests. A row can qualify while `canPublish` is false for the
 whole batch. A malformed receipt or unreadable input can prevent a preview.
 To export, recheck the same inputs with preview omitted and a fresh path.
 Neither step submits the job. Keep the preview private if IDs are sensitive.
@@ -130,6 +138,11 @@ uploaded with `uploads.transfer`, its completed receipt plus
 bytes must still match the receipt. Legacy receipts without SHA-256
 need a fresh download. Check each returned response for application-level
 quality even when its HTTP status is successful.
+
+For [MCP decisions](https://developers.openai.com/api/docs/guides/tools-connectors-mcp/)
+supply a single boolean decision for each approval request ID in one input.
+A repeated ID needs review even when the decisions agree. This local check
+cannot certify that a remote approval is current or authorized.
 
 A retry file contains only rows explicitly classified by the server as
 `batch_expired` with a literal null `response`, provided the original and all referenced

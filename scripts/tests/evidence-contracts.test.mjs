@@ -120,7 +120,7 @@ test('Batch binds response identities across rows in both wait and recovery', as
         assert.equal(plan.tally.reviewOutput, same ? 2 : 0);
         assert.equal(plan.canPublish, false);
     }
-    const mixed = { type: 'output', ...await artifact('mixed', ids.map((custom_id, i) =>
+    const mixed = { type: 'output', ...await artifact('file_out', ids.map((custom_id, i) =>
         ({ custom_id, response: { status_code: 200, body: { ...completed, id: 'resp_' + custom_id,
             model: i ? 'other' : completed.model,
             usage: { input_tokens: 3, output_tokens: 1, total_tokens: i ? 1 : 4 } } } }))) };

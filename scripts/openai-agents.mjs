@@ -25,7 +25,7 @@ import { describeFileInputs } from './openai-file-coverage.mjs';
 import { visibleText, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
-import { batchCountIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
+import { batchCountIssue, batchEvidenceIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
 import { billingFailure, classifyOpenAiFailure, describeDaybreak, observeDaybreak, prepareDaybreak, responseSafetyOutcome,
     verifyDaybreakSession } from './openai-daybreak.mjs';
@@ -893,6 +893,7 @@ async function readJsonResponse(response, allowEmpty = false) {
 // The polling GET owns retries here. Creation, recovery and SDK retries stay separate.
 async function readBatchWithBackoff(client,id,options,record,observeDispatch,observeHttp) {
     for (let attempt=0;;attempt++) {
+        options.signal.throwIfAborted();
         observeDispatch('attempted');
         try {
             const response = await client.batches.retrieve(id,options).asResponse();
@@ -913,8 +914,12 @@ async function readBatchWithBackoff(client,id,options,record,observeDispatch,obs
             if (billing || options.signal.aborted || attempt>=2 || !(throttle || [408,425,500,502,503,504].includes(httpStatus))) throw error;
             const after=headers['retry-after'];
             const millis=headers['retry-after-ms'];
-            const standard=after && /^\d+$/.test(after) ? Number(after)*1000 : Date.parse(after)-Date.now();
-            const extension=millis && /^\d+$/.test(millis) ? Number(millis) : NaN;
+            // Some transports send fractional seconds. Date.parse accepts
+            // numeric strings as dates, which can quietly erase the delay.
+            const numeric = v => typeof v === 'string' && /^(?:\d+\.?\d*|\.\d+)$/.test(v);
+            const standard=numeric(after) ? Math.ceil(Number(after)*1000) :
+                after?.endsWith(' GMT') ? Date.parse(after)-Date.now() : NaN;
+            const extension=numeric(millis) ? Math.ceil(Number(millis)) : NaN;
             const suggested=Math.max(0, ...[standard, extension].filter(value => !Number.isNaN(value)));
             if (suggested===Infinity) throw error;
             const minimum=Number.isFinite(suggested) ? Math.max(0,suggested) : 0;
@@ -959,7 +964,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         Object.assign(receipt, safeState(batch));
         await record('batch_observed', { outputFileId: identifier(batch.output_file_id),
             errorFileId: identifier(batch.error_file_id) });
-        if (batchPending.has(batch.status) && batchCountIssue(batch)) {
+        if (batchPending.has(batch.status) && (batchCountIssue(batch) || batchEvidenceIssue(batch))) {
             recordBatchCountVerification(receipt, [batch]);
             return { batch, files: [], artifactsCollected: outputDirectory ? false : null, outcome: 'review-required' };
         }
@@ -968,9 +973,11 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
     }
     const files = [];
     if (!batchTerminal.has(batch.status)) return { batch, files, artifactsCollected: outputDirectory ? false : null, outcome: 'unconfirmed' };
-    if (batch.output_file_id != null && batch.output_file_id === batch.error_file_id) {
+    recordBatchCountVerification(receipt, [batch], batch.status === 'completed');
+    const verificationIssue = receipt.batchEvidenceVerification?.reason;
+    if (verificationIssue === 'conflicting-file-identities') {
         return { batch, files, artifactsCollected: outputDirectory ? false : null, outcome: 'review-required',
-            artifactVerification: { state: 'conflicting-file-identities' } };
+            verificationIssue, artifactVerification: { state: verificationIssue } };
     }
     for (const file of destinations) {
         const suppliedId = batch[file.name + '_file_id'];
@@ -982,6 +989,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         }
         let descriptor;
         try {
+            options.signal.throwIfAborted();
             const response = await client.files.content(fileId, options).asResponse();
             const saved = await saveDownload(response, file.path, options.signal, { target: targets.get(file.path) });
             descriptor = { ...saved, type: file.name, fileId, headers: headersOf(response.headers) };
@@ -999,7 +1007,6 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
         }
     }
     const counts = batch.request_counts;
-    recordBatchCountVerification(receipt, [batch], batch.status === 'completed');
     let artifactVerification = { state: 'not-requested' };
     if (outputDirectory && invocation.verifyInputIds) {
         const inputId = batch.input_file_id;
@@ -1009,6 +1016,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
             if (typeof inputId !== 'string' || !/^file[-_][A-Za-z0-9_-]+$/.test(inputId)) throw Error('Missing input identity.');
             staging = await mkdtemp(path.join(tmpdir(), '.legatus-batch-input-'));
             inputPath = path.join(staging, 'input.jsonl');
+            options.signal.throwIfAborted();
             const response = await client.files.content(inputId, options).asResponse();
             const input = await saveDownload(response, inputPath, options.signal);
             artifactVerification = await verifyBatchArtifacts(batch, files, options.signal, { ...input, fileId: inputId });
@@ -1032,15 +1040,15 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
     const responseCompletion = artifactVerification.outputIssues?.length ? 'review-required' :
         verified && observed.verifiedResponseOutputs > 0 && !observed.unassessedResponseOutputs &&
             !observed.unboundResponseOutputs && !observed.referenceResponseOutputs ? 'verified' : 'not-assessed';
-    const clean = batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
+    const clean = !verificationIssue && batch.status === 'completed' && !batchCountIssue(batch, true) && counts.total > 0 &&
         counts.completed === counts.total && counts.failed === 0 &&
         (!outputDirectory || verified && responseCompletion !== 'review-required');
     const artifactsCollected = outputDirectory ? files.length > 0 && !files.some(file => file.error) && verified : null;
-    const recovery = batch.status === 'expired' && outputDirectory ? {
+    const recovery = !verificationIssue && batch.status === 'expired' && outputDirectory ? {
         action: 'batch.plan',
         guidance: 'Compare the downloaded originals against the input and recover only explicitly expired requests.'
     } : undefined;
-    return { batch, files, artifactsCollected, artifactVerification,
+    return { batch, files, artifactsCollected, artifactVerification, ...(verificationIssue && { verificationIssue }),
         responseCompletion, contentVerification: { state: 'not-assessed', scope: 'task-specific',
             ...(clean && batch.endpoint === '/v1/responses' ? { availableCheck: 'batch.check' } : {}) },
         recovery, outcome: clean ? 'completed' : 'review-required' };
@@ -1455,6 +1463,14 @@ function recordVectorStoreVerification(receipt, stores, fileIds) {
 }
 
 function recordBatchCountVerification(receipt, batches, required = false) {
+    for (const batch of batches) {
+        const reason = batchEvidenceIssue(batch);
+        if (reason) {
+            receipt.batchEvidenceVerification = { state: 'unverified', reason, id: batch.id };
+            process.exitCode = 1;
+            break;
+        }
+    }
     for (const batch of batches) {
         const reason = batchCountIssue(batch, required);
         if (reason) {
@@ -2178,6 +2194,7 @@ function recordSessionBudget(receipt, session, requested) {
 function recordNextStep(receipt, status, session) {
     const budget = receipt.sessionBudget;
     if (['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
+        receipt.batchEvidenceVerification?.state === 'unverified' || receipt.batchCountVerification?.state === 'unverified' ||
         receipt.toolEvidence?.state==='review'||receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
         receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
         ['mismatch', 'not-reported'].includes(budget?.verification) ||

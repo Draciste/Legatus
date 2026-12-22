@@ -33,10 +33,21 @@ function requireDownload(receipt, fileId) {
     if (typeof fileId !== 'string' || !/^file[-_][A-Za-z0-9_-]+$/.test(fileId) ||
         !receipt || receipt.fileId !== fileId || receipt.error ||
         typeof receipt.path !== 'string' || !Number.isSafeInteger(receipt.bytes) ||
-        receipt.bytes < 0 || !/^[a-f0-9]{64}$/.test(receipt.sha256 ?? '')) {
+        receipt.bytes < 0 || typeof receipt.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.sha256)) {
         throw Error('Collect the matching file with its current files.content or batches.wait receipt, including SHA-256.');
     }
+    assertReceipt(receipt);
+    if ([receipt.requestedId, receipt.resourceId].some(id => id != null && id !== fileId)) {
+        throw Error('Conflicting File identity on download.');
+    }
     return receipt;
+}
+
+function assertBatchBinding(part, batch) {
+    for (const item of [part, part?.receipt, part?.data]) {
+        if (item?.batchId != null && item.batchId !== batch.id)
+            throw Error('Conflicting Batch identity on transfer.');
+    }
 }
 
 async function scanArtifact(artifact, onRow, signal) {
@@ -346,10 +357,19 @@ export function responseIssues(body,batch=false) {
     if(body.background_options!=null && (batch || body.background!==true || body.stream===true ||
         !['2h','8h'].includes(body.background_options.completion_window) ||
         body.service_tier!=null && !['auto','default'].includes(body.service_tier))) issue('background_options.completion_window');
+    const approvals = new Set();
     if(Array.isArray(body.input)) for(const [i,x] of body.input.entries()){
         const prefix='input['+i+']';
         if(!object(x)){issue(prefix);continue;}
         if(x.type!==undefined && !visibleText(x.type)) issue(prefix+'.type');
+        // A decision is scoped to this request. A later copy, even if it
+        // agrees, is not a second independent authorization.
+        if (x.type === 'mcp_approval_response') {
+            if (!visibleText(x.approval_request_id) || approvals.has(x.approval_request_id))
+                issue(prefix+'.approval_request_id');
+            else approvals.add(x.approval_request_id);
+            if (typeof x.approve !== 'boolean') issue(prefix+'.approve');
+        }
         if(batch && x.type==='function_call'){
             try{if(typeof x.arguments!=='string'||!object(parseApiJson(x.arguments))) issue(prefix+'.arguments');}
             catch{issue(prefix+'.arguments');}
@@ -575,11 +595,23 @@ function checkBatchTimeline(batch) {
         if (v==null) continue;
         if (!Number.isSafeInteger(v) || v<0 || v<batch.created_at || terminal[key] && terminal[key]!==batch.status ||
             end && batch[end]!=null && key!=='expires_at' && v>batch[end] ||
-            key==='expired_at' && v<batch.expires_at || key==='finalizing_at' && v<batch.in_progress_at)
+            key==='expired_at' && v<batch.expires_at || key==='finalizing_at' && v<batch.in_progress_at ||
+            key==='cancelling_at' && v<batch.in_progress_at)
             throw Error('Conflicting Batch timeline at '+key+'.');
     }
     if (batch.status==='expired' && (batch.error!=null || batch.errors!=null && (!object(batch.errors)||!Array.isArray(batch.errors.data)||batch.errors.data.length)))
         throw Error('Inspect Batch errors before retrying.');
+}
+
+// Do not infer completion from request counts in a contradictory envelope.
+// Check only fields supplied by the provider, including abbreviated receipts.
+export function batchEvidenceIssue(batch) {
+    if (conflictingRoles(batch)) return 'conflicting-file-identities';
+    if (['completed','expired'].includes(batch.status) && (batch.error != null ||
+        batch.errors != null && (!object(batch.errors) || !Array.isArray(batch.errors.data) || batch.errors.data.length)))
+        return 'batch-errors';
+    try { checkBatchTimeline(batch); }
+    catch { return 'conflicting-timeline'; }
 }
 
 export async function checkBatchContent(plan, inputPath, outputPath, signal) {
@@ -610,24 +642,58 @@ export async function checkBatchContent(plan, inputPath, outputPath, signal) {
     return { ...summary, state, content };
 }
 
+// Observe every usable line before diagnosing repeated custom IDs. A single
+// duplicate can otherwise hide an unrelated output/error conflict. Counts
+// refer to distinct IDs. Samples are bounded even for large deliveries.
+function resultIdentities() {
+    const roles = new Map(), duplicates = new Set(), conflicts = new Set();
+    return {
+        add(id, kind) {
+            const bit = kind === 'output' ? 1 : 2;
+            const previous = roles.get(id) ?? 0;
+            if (previous & bit) duplicates.add(id);
+            if (previous & (3 ^ bit)) conflicts.add(id);
+            roles.set(id, previous | bit);
+            return !previous;
+        },
+        summary(original) {
+            const missing = [], foreign = [];
+            if (original) {
+                for (const id of original.keys()) if (!roles.has(id)) missing.push(id);
+                for (const id of roles.keys()) if (!original.has(id)) foreign.push(id);
+            }
+            const describe = ids => ({ count: ids.length, sample: ids.slice(0, 12) });
+            return { distinct: roles.size, duplicates: describe([...duplicates]), conflicts: describe([...conflicts]),
+                ...(original ? { missing: describe(missing), foreign: describe(foreign) } : {}) };
+        },
+    };
+}
+
 async function inspectBatch(batch, files, signal, input, rules) {
-    if (conflictingRoles(batch)) return { state: 'invalid-results' };
+    const reason = batchEvidenceIssue(batch);
+    if (reason) return { state: 'invalid-results', reason };
     const expected = { returned: batch.request_counts?.completed, errors: batch.request_counts?.failed };
     const observed = { returned: 0, errors: 0, expiredUnexecuted: 0 };
     const outputIssues = [], index = bindings();
-    const ids = new Set();
+    const ids = resultIdentities(), supplied = new Set();
     let original;
     if (input) {
-        try { original = await batchInputs(requireDownload(input, batch.input_file_id), batch.endpoint, signal, rules); }
+        try {
+            assertBatchBinding(input, batch);
+            original = await batchInputs(requireDownload(input, batch.input_file_id), batch.endpoint, signal, rules);
+        }
         catch { return { state: signal?.aborted ? 'deadline' : 'invalid-input', expected, observed, inputIdsCompared: false }; }
     }
     try {
         for (const file of files) {
             if (file.error) return { state: 'incomplete-download', expected };
+            if (!['output','error'].includes(file.type) || supplied.has(file.type)) throw Error('Unexpected artifact role.');
+            supplied.add(file.type);
+            assertBatchBinding(file, batch);
+            requireDownload(file, batch[file.type + '_file_id']);
             await scanArtifact(file, row => {
-                if (ids.has(row.custom_id) || ids.size >= maxRows) throw Error('Invalid or excessive Batch result identities.');
-                ids.add(row.custom_id);
                 const result = classifyArtifactRow(row, batch.status, file.type);
+                if (!ids.add(row.custom_id, file.type)) return;
                 observed[result === 'reviewError' ? 'errors' : result]++;
                 if (result !== 'returned') recordIds(index, row);
                 if (result === 'returned') {
@@ -637,13 +703,17 @@ async function inspectBatch(batch, files, signal, input, rules) {
             }, signal);
         }
     } catch {
-        return { state: signal?.aborted ? 'deadline' : 'invalid-results', expected, observed };
+        // A digest or size check can fail after parsing every row. Do not
+        // publish provisional success counters from unverified bytes.
+        return { state: signal?.aborted ? 'deadline' : 'invalid-results', expected };
     }
-    const inputIdsCompared = Boolean(original);
-    if (original) {
-        if (Array.from(ids).some(id => !original.has(id)) || (batch.status === 'completed' && ids.size !== original.size)) {
-            return { state: 'input-id-mismatch', expected, observed, inputIdsCompared };
-        }
+    const inputIdsCompared = Boolean(original), identities = ids.summary(original);
+    if (identities.duplicates.count || identities.conflicts.count || identities.distinct > maxRows)
+        return { state: 'invalid-results', expected, inputIdsCompared, identities };
+    if (['output','error'].some(role => batch[role + '_file_id'] != null && !supplied.has(role)))
+        return { state: 'incomplete-download', expected, observed, inputIdsCompared, identities };
+    if (original && (identities.foreign.count || batch.status === 'completed' && identities.missing.count)) {
+        return { state: 'input-id-mismatch', expected, observed, inputIdsCompared, identities };
     }
     if (!['completed', 'expired'].includes(batch.status) || batchCountIssue(batch, true)) {
         return { state: 'counts-unconfirmed', expected, observed, inputIdsCompared };
@@ -651,9 +721,9 @@ async function inspectBatch(batch, files, signal, input, rules) {
     const rows = observed.returned + observed.errors + observed.expiredUnexecuted;
     const matches = rows === batch.request_counts.total && expected.returned === observed.returned &&
         [observed.errors, observed.errors + observed.expiredUnexecuted].includes(expected.errors) &&
-        (!original || ids.size === original.size);
+        (!original || identities.distinct === original.size);
     return { state: matches ? (inputIdsCompared ? 'input-ids-verified' : 'counts-verified') : 'count-mismatch',
-        expected, observed, inputIdsCompared, outputIssues, binding: finishBindings(index, observed, outputIssues) };
+        expected, observed, inputIdsCompared, identities, outputIssues, binding: finishBindings(index, observed, outputIssues) };
 }
 
 function conflictingRoles(batch) {
@@ -661,18 +731,20 @@ function conflictingRoles(batch) {
     return ids.some(id => !nonblank(id)) || new Set(ids).size !== ids.length;
 }
 
-function assertReceipt(result) {
+function assertReceipt(result, { embeddedFile = false } = {}) {
     if (result?.kind != null && result.kind!=='result' || result?.ok===false || result?.success===false)
         throw Error('Batch transfer did not return a successful result envelope.');
     const batch = result?.receipt?.action === 'batches.wait' ? result.data?.batch : null;
     // A terminal resource (including an expired batch) and a successful
     // file transfer are independent. Legacy receipts omit optional fields.
-    const success = ['completed','success','succeeded','processed','downloaded','verified','ok'];
+    const success = embeddedFile ? ['uploaded','processed'] :
+        ['completed','success','succeeded','processed','downloaded','verified','ok'];
     const resource = v => v == null || (batch ? terminalStates.has(v) && v === batch.status : success.includes(v));
     for (const part of [result,result?.receipt,result?.data]) {
         if (part == null) continue;
         const verification = part.verification;
         if (part.error != null || part.ok != null && part.ok !== true || part.success != null && part.success !== true ||
+            part.batchEvidenceVerification != null && part.batchEvidenceVerification.state !== 'verified' ||
             part.status != null && !success.includes(part.status) && !(batch && resource(part.status)) ||
             part.phase != null && ![...success,'response_received','terminal_event','file_saved'].includes(part.phase) ||
             !resource(part.resourceStatus) || part.outcomeUnconfirmed != null && part.outcomeUnconfirmed !== false ||
@@ -681,12 +753,23 @@ function assertReceipt(result) {
             throw Error('Batch transfer evidence is inconsistent. Reconcile the original receipt before retrying.');
     }
 }
+function checkTransferBytes(result, bytes, digest) {
+    for (const part of [result, result.receipt, result.data, result.data?.file]) {
+        if (!part) continue;
+        if ([part.bytes, part.sourceBytes].some(n => n != null && n !== bytes) ||
+            [part.sha256, part.sourceSha256].some(hash => hash != null && hash !== digest))
+            throw Error('Conflicting transfer byte count or SHA-256.');
+    }
+}
+
 function downloadFromResult(result) {
     assertReceipt(result);
     if (result?.receipt?.action !== 'files.content') return null;
-    if ([result.data?.fileId, result.receipt.resourceId].some(id => id != null && id !== result.receipt.requestedId)) {
+    if ([result.data?.fileId, result.receipt.resourceId, result.receipt.fileId, result.fileId, result.requestedId,
+        result.resourceId].some(id => id != null && id !== result.receipt.requestedId)) {
         throw Error('The result File ID disagrees with the requested File ID.');
     }
+    checkTransferBytes(result, result.data?.bytes, result.data?.sha256);
     return { ...result.data, fileId: result.receipt.requestedId };
 }
 
@@ -699,6 +782,10 @@ function inputFromResult(result, sourcePath) {
         result.data?.purpose != null && result.data.purpose !== 'batch')) throw Error('Conflicting Batch upload evidence.');
     if (result?.receipt?.action === 'uploads.transfer' && result.receipt.resourceStatus === 'completed' &&
         result.data?.file?.id === result.receipt.fileId && result.data.file.purpose === 'batch') {
+        const { file } = result.data;
+        // An Upload may have completed even if the embedded File failed.
+        assertReceipt(file, { embeddedFile: true });
+        checkTransferBytes(result, result.data.bytes, result.receipt.sourceSha256);
         return { path: sourcePath, bytes: result.data.bytes, fileId: result.receipt.fileId,
             sha256: result.receipt.sourceSha256 };
     }
@@ -720,7 +807,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     assertReceipt(wait);
     const batch = wait?.data?.batch;
     if (wait?.receipt?.action !== 'batches.wait' || batch?.object !== 'batch' ||
-        !/^batch_[A-Za-z0-9_-]+$/.test(batch.id ?? '') || batch.id !== wait.receipt.requestedId ||
+        typeof batch.id !== 'string' || !/^batch_[A-Za-z0-9_-]+$/.test(batch.id) || batch.id !== wait.receipt.requestedId ||
         (wait.receipt.resourceId != null && wait.receipt.resourceId !== batch.id) ||
         (wait.receipt.resourceStatus != null && wait.receipt.resourceStatus !== batch.status) ||
         typeof batch.endpoint !== 'string' || !/^\/v1(?:\/[A-Za-z0-9_-]+)+$/.test(batch.endpoint) ||
@@ -729,15 +816,19 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         throw Error('A matching terminal Batch receipt with a valid endpoint and File identities is required.');
     }
     checkBatchTimeline(batch);
+    if (batchEvidenceIssue(batch)) throw Error('Conflicting Batch evidence.');
+    for (const part of [wait, input, output, error]) assertBatchBinding(part, batch);
     for (const file of wait.data.files ?? []) {
+        assertBatchBinding(file, batch);
         if (!file.error || !(file.type === 'error' ? error : output)) assertReceipt(file);
         if (!['output', 'error'].includes(file.type) || file.fileId !== batch[file.type + '_file_id'] ||
-            (file.resourceId != null && file.resourceId !== file.fileId)) throw Error('Conflicting Batch artifact identity.');
+            [file.resourceId, file.requestedId].some(id => id != null && id !== file.fileId))
+            throw Error('Conflicting Batch artifact identity.');
     }
     const original = requireDownload(inputFromResult(input, inputSourcePath), batch.input_file_id);
     const constraints = await batchInputs(original, batch.endpoint);
     const reasons = preview ? new Map() : null;
-    const observed = new Map(), invalidTrace = new Set();
+    const observed = new Map(), invalidTrace = new Set(), identities = resultIdentities();
     const outputChecks = {}, outputIssues = [], index = bindings();
     for (const [kind, supplied] of [['output', output], ['error', error]]) {
         const fileId = batch[kind + '_file_id'];
@@ -750,8 +841,8 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             throw Error('Successful receipts disagree on the Batch artifact bytes.');
         }
         await scanArtifact(artifact, row => {
-            if (observed.has(row.custom_id)) throw Error('Duplicate or conflicting result custom_id.');
             const state = classifyArtifactRow(row, batch.status, kind);
+            if (!identities.add(row.custom_id, kind)) return;
             if (state !== 'returned') recordIds(index, row);
             const review = state === 'returned' && addOutputEvidence(outputChecks, outputIssues, batch.endpoint, row, constraints.get(row.custom_id), index, reasons);
             if (state === 'expiredUnexecuted' && Object.hasOwn(row,'id') && !nonblank(row.id)) invalidTrace.add(row.custom_id);
@@ -759,6 +850,14 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         });
     }
 
+    const reconciliation = identities.summary(constraints);
+    if (reconciliation.duplicates.count || reconciliation.conflicts.count || reconciliation.foreign.count) {
+        if (!preview) throw Error('Duplicate or conflicting result custom_id or result IDs do not match the original input.');
+        return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id,
+            preview: true, state: 'invalid-results', identities: reconciliation, decisions: [],
+            canPublish: false, submitted: false, retryPath: null, countsMatch: false,
+            note: 'Resolve result identities against the original input before selecting any row.' };
+    }
     const binding = finishBindings(index, outputChecks, outputIssues, observed);
     const invalidRetryIds = [], invalidRetryReasons = [];
     const tally = { returned: 0, expiredUnexecuted: 0, reviewError: 0, reviewOutput: 0, unresolved: 0 };
@@ -815,9 +914,8 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
-            ...(preview ? {preview:true,decisions} : {}),
-            timelineWarnings:batch.cancelling_at!=null && batch.in_progress_at!=null && batch.cancelling_at<batch.in_progress_at ?
-                ['cancellation-precedes-in-progress']:[],
+            identities: reconciliation, ...(preview ? {preview:true,decisions} : {}),
+            timelineWarnings:[],
             binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds, invalidRetryReasons,
             tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };

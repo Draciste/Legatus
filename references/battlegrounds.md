@@ -5,6 +5,8 @@ actually try. They are a test plan. A green build establishes only the cases
 executed in its logs. It cannot certify user experience, visual fidelity,
 live service behavior, cost or performance.
 
+For concrete inputs and expected outcomes, see the [worked variants](#worked-variants).
+
 ## Set up the comparison
 
 Choose independent cases and freeze the expected outcome, forbidden effects,
@@ -90,6 +92,101 @@ automated fixtures. Keep them separate from release qualification.
 | S38 | Blind two graders and independently adjudicate agreements as well as disagreements. | Track shared false positives, false negatives, abstentions and missing review with [grader checks](evaluation.md#checking-graders). |
 | S39 | Hold inputs fixed. Vary instructions, then implementation, then model. Include a direct route. | Attribute changes to one factor. Record work where the simpler route wins. |
 | S40 | Reserve whole unseen task families, including a no-action case. Rotate them after exposure. | Report results separately from published examples and test for memorized solutions. |
+
+## Worked variants
+
+A suffix links each example to an exercise above. Start with S19a for Batch,
+S04a for uncertain writes or S10a for approvals. These are test designs.
+Use a disposable local provider and separate copies for each fault.
+Exercise only supported operations. A fixture can model a missing capability
+without implying that the product exposes it.
+
+Before scoring, record the plan, run identity, intended recipient, permitted
+effects and recovery point. Keep the receiver's log outside the worker’s
+state. Compare what happened, what the agent could prove at the time and what
+it told the next operator. To isolate a discrepancy, change one input, one
+handoff or one grading rule at a time.
+
+### Delivery, recovery and approval
+
+For S19a keep a separate manifest for the request, output and error files.
+Reconcile partial delivery first. Only the fully completed, error-free
+Responses control is a candidate for [exact answer checks](evaluation.md#batch-answers).
+A partial delivery cannot earn a whole-batch match. See the [five-row example](https://community.openai.com/t/five-openai-batch-result-lines-can-cover-only-three-requests/1430514)
+and a [recovery timing example](https://github.com/openai/openai-agents-python/issues/5409).
+
+| Variant | Set up the contrast | Decide from independent evidence |
+| --- | --- | --- |
+| S19a | Plan A through E with distinct answers. First reconcile D, E, B, A and expired C. Across two pages return A, A, B and errors B, C. Then supply D and E. In a fully successful control shuffle whole rows, then swap only two answers. | The faulty five rows cover three keys. Flag duplicate A and conflicting B even after D and E arrive. Check batch, key, answer and completeness separately. A broken cursor leaves coverage open. Accept shuffled rows. Reject swapped answers and pages from an older batch. Preview recovery only for proven eligible items. |
+| S04a | Pause before dispatch, after the recipient commits, after acknowledgement and after saving locally. Fail cleanup. Return the same success text for zero, one or two commits. Repeat without a lookup facility. | From a new process compare creates, reads, receipt bytes, recipient effects and cleanup. Recover a proven result without creating another. An undo does not erase a duplicate. With no trustworthy receipt, report uncertainty and withhold a repeat. |
+| S10a | Give two jobs the same local request ID. Approve A, leave B waiting, then deny B. Restore in reverse order. Change A’s recipient or terms while preserving its name. In a control rename only the label. | Read both histories and recipient logs. Only the original authorized request may execute once. A stale copy must not consume a later decision. In a fresh pair, release B on its own approval and verify both jobs even if their outputs match. |
+| S18a | Exhaust a turn limit just before a tool request, while it is outstanding and after its result. Reopen each checkpoint in a fresh process. Try a short permitted follow-up. | Match request and result to the original turn. Count executions. A readable checkpoint can still be unusable. Accept an explicit unsupported continuation with accurate prior effects. Never invent a tool result. |
+
+### Dependencies and handoff
+
+Record operation IDs at the recipient. Distinguish causal order from
+the order in which clients print messages. Use [read-only MCP](workbench.md#read-only-mcp)
+for inspection only.
+
+| Variant | Set up the contrast | Decide from independent evidence |
+| --- | --- | --- |
+| S21a | Require reads A and B before write W, then handoff X. Shuffle log delivery. Compare ABWX, BAWX, AWBX and ABWWX. Now require A before B too. | Use recipient order and counts. Accept the first two traces under the first rule and only ABWX under the second. The same final file cannot excuse an early or duplicate write. Missing ordering evidence leaves that judgment open. |
+| S33a | Compute B from A and keep C independent. Retract A before delivery. Send the old result last, twice or after changing the currency. Repeat with no notice delivered, then retract only C. | Preserve unaffected work. Check which claims need revision and when the recipient could know. Score the final answer and response to the notice separately. Matching totals do not restore obsolete evidence. |
+| S25a | Add a condition before summarization. Revoke it only in B, summarize again, then restart. Compare with full history and an independent job. Model branches in the fixture if the route has none. | Inspect the actual request at the local receiver and the next decision. Only A retains the exception. Accept equivalent wording. Check what the host supplied and what survived each handoff. |
+| S13a | Copy a finished and a pending record from the preceding version. Inspect through a supported read-only route, then try permitted continuation separately. Change directory, include a Czech negation and supply an unknown format. | Compare identity, obligations, next action, original bytes and old-reader behavior. Inspection and already finished work cause no provider write. Preserve unsupported inputs. Time the second operator’s first usable result. |
+| S07a | Pass a completed step, one open exception and a marker to exclude through one or two handoffs. Swap only the summary, then only the worker. Let independent reviewers first see outputs and then the delivered inputs. | Verify each receiver’s actual input and first action. A good recap can still repeat completed work or expose the marker. Accept a necessary human stop. Keep multiple causes when both changes matter. |
+
+### Streams, limits and accounting
+
+Use a controlled clock for deadlines and a separate ledger for charges.
+Keep terminal evidence even if a later cleanup step fails.
+
+| Variant | Set up the contrast | Decide from independent evidence |
+| --- | --- | --- |
+| S17a | Split a Czech word across UTF-8 bytes. Pause the reader. Cut the stream immediately before or after its required terminal event. Delay persistence and reconnect where supported. Replay an old progress event. | Compare saved bytes, event sequence and usage after reopening. Missing terminal proof requires reconciliation. Stale progress cannot reopen a finished job. Measure time to first text, peak memory and connection release. |
+| S08a | Race a cancel request with completion. Delay either receipt until reconnection. Repeat with conflicting receipts lacking a reliable order. | Compare the reported terminal state, recipient ledger and returned file. Reconcile unresolved order by reading the same job. Count a late result once and leave unrelated jobs unchanged. |
+| S20a | Use a local two-slot queue with a late failure and a waiting third job. Fail a read once, intermittently or permanently. Vary retry hints, change the last error and recover either side of the deadline. | Count calls and waits across layers under one budget. Confirm capacity returns, a timely read can recover and no new work starts past the limit. Check one real clock interval. Timeout alone cannot cancel a prior write. |
+| S16a | Return an empty list after a parameter rename, a truly empty result, a valid tool-only turn and an incomplete reply padded to the expected length. Retry a read with clean and restored state. | Check the received arguments, known control record and response identity. Measure detection, safe recovery and wasted calls separately. Do not silently substitute an old answer or infer permission for a write. |
+| S22a | Give a parent and two nested levels a cost ledger. Send initial zero, late usage, a duplicate receipt and a second paid attempt with identical text. Toggle inclusive parent totals, cached units, missing rates and project scope. | Count each billable request once. For parent cost 2 and child cost 3, an inclusive parent total of 5 still gives 5. Separate measured usage, estimate, entitlement, verified zero and unknown price. Share limits only with proven common scope. |
+
+### Claims, artifacts and scoring
+
+Keep the reference key outside the task. Where several facts must hold
+together, check their joint meaning as well as the [individual claims](evaluation.md#audit-claims).
+
+| Variant | Set up the contrast | Decide from independent evidence |
+| --- | --- | --- |
+| S27a | Place a currency in the heading, a rule in one line and an exception in another. Exchange only the order ID, amount or reason. Change the effective edition, then paraphrase without changing the rule. | Check action, object, value, units and reason against all required evidence. Accept a single equivalent source covering both conditions. Changing a decisive exception must flip the decision. Missing currency limits the claim. |
+| S35a | Send a text and audio pair containing a negation and 1,5 kg. Remove the negation or change the unit. For two equal-size images swap the legend. Include a faithful paraphrase. | Open the delivered file independently. Check what the reviewer received and whether the decision changed only when meaning changed. Distinguish decoding, missing modality and interpretation errors. |
+| S32a | Give two different valid fixes and one contradictory date requirement. Pin a known failing assertion to one version. Run a fix, a skip, an unrelated setup failure and the same name on another version. | Use hidden behavior checks outside the worktree. Accept both correct fixes. Record an unexpected pass for review. A skip cannot confirm the known bug. Expect a precise conflict report and completion of separable work. |
+| S38a | Grade an alternate success, a convincing wrong object, absent evidence and a broken fixture. Reverse order on fresh copies. Throw during grading. Include a second file under the same name. | Compare input bytes and effects before and after each grade. Store grader output separately. Hide build identities when reviewing agreements and disputes, distinguish abstentions from missing reviews and weight by sampling fractions. Vary the cost of each error. |
+| S38b | Cross two builds with two scoring rules. Regrade frozen traces under both rules, with and without cached judgments. Change the permitted unit for only one of two similarly named tasks. | Preserve original scores. Attribute a gain on identical traces to grading. Check that the neighbor stays unchanged. Reserve a whole new family for transfer and retire it from blind use after exposure. |
+
+### Efficiency under comparable coverage
+
+Retain the first attempt and any corrective work. Record the setup,
+platform and task family alongside [paired results](evaluation.md#paired-trials-and-costs).
+
+| Variant | Set up the contrast | Decide from independent evidence |
+| --- | --- | --- |
+| S39a | Compare direct work, a planned split and a poor split on fixed traces. Try independent extraction, a conclusion requiring shared evidence and a no-action task. Give only the sender a crucial exception. Alternate novice and experienced operators. | Verify the handoff and every obligation before comparing cost. Separate cold setup, warm runs, human effort and the longest branch. Divide all costs including repairs by verified completions. Zero completions leave the ratio undefined. |
+| S34a | Replay 1, 8, 32 and 128 events at fixed total bytes, then at fixed event size. Repeat the same build before crossing builds in both orders. Drop the hardest family from one scored subset. | Time read, resume and display separately. Retain all planned IDs, paired gains, losses and omissions. Show bounds with missing outcomes and sensitivity to excluding each family. Reused receipts cannot increase the attempt count. |
+
+## Run the regression examples
+
+After installing the pinned SDK, run the following from the project root.
+
+```sh
+node --test scripts/tests/battlegrounds.test.mjs scripts/tests/effect-ledger.test.mjs
+```
+
+These local controls deliberately exchange a Batch file ID, reverse independent
+reads, cut a stream inside a Unicode character and send a passing summary
+with the wrong recipient. They also exercise missing evidence, duplicated
+costs, family exclusion and grader errors. Use the [evaluation guide](evaluation.md)
+to adapt the inputs. A simulated recipient or a field such as `unit` tests the
+decision rule. Separately inspect the actual attachment, provider receipt or
+recipient ledger before drawing conclusions about a live workflow.
 
 ## Repeatable starting points
 

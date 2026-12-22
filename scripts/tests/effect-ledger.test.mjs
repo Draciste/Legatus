@@ -50,12 +50,17 @@ async function recipient() {
                 job.output = [message];
             }
             if (body.stream) {
+                if (['cut','whole'].includes(mode)) {
+                    job.output = [structuredClone(message)];
+                    job.output[0].content[0].text = 'Ž🪶東京';
+                }
                 const frames = [{ type: 'response.created', sequence_number: 0,
                     response: { ...job, output: [], status: 'in_progress' } },
                     { type: 'response.completed', sequence_number: 1, response: job }];
                 const data = Buffer.from(frames.map(x => 'data: ' + JSON.stringify(x) + '\n\n').join(''));
                 return new Response(new ReadableStream({ start(c) {
-                    for (const byte of data) c.enqueue(Uint8Array.of(byte));
+                    const end = mode === 'cut' ? data.indexOf(Buffer.from('🪶')) + 2 : data.length;
+                    for (const byte of data.subarray(0, end)) c.enqueue(Uint8Array.of(byte));
                     c.close();
                 } }), { headers: { 'content-type': 'text/event-stream' } });
             }
@@ -127,6 +132,32 @@ test('server effect wins over a cancellation race and a late read never issues a
     assert.deepEqual(service.calls.slice(2).map(c => [c.method, c.path]), [
         ['POST', '/v1/responses/' + second + '/cancel'], ['POST', '/v1/responses/' + first + '/cancel'],
         ['GET', '/v1/responses/' + second], ['GET', '/v1/responses/' + first]]);
+});
+
+test('S04a S17a a truncated final event cannot prove delivery and recovery does not repeat the write', async t => {
+    const dir = await temp(t), service = await recipient();
+    for (const mode of ['cut', 'whole']) {
+        const checkpointPath = join(dir, mode);
+        const first = await service.call({ ...create, request: { ...request, stream: true }, checkpointPath }, mode);
+        const job = [...service.jobs.values()].at(-1);
+        assert.equal(first.end.receipt.resourceId, job.id);
+        const events = (await readFile(checkpointPath, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+        assert.equal(events.some(e => e.phase === 'terminal_event'), mode === 'whole');
+        if (mode === 'cut') {
+            assert.notEqual(first.end.receipt.nextStep, 'inspect-output');
+            assert.equal(first.code, 1);
+        } else {
+            assert.equal(first.code, 0);
+            assert.equal(first.end.receipt.nextStep, 'inspect-output');
+            assert.ok(JSON.stringify(first.lines).includes('Ž🪶東京'));
+        }
+        const read = await service.call(retrieve(job.id));
+        assert.equal(read.code, 0);
+        assert.equal(read.end.receipt.nextStep, 'inspect-output');
+        assert.equal(read.end.data.output[0].content[0].text, 'Ž🪶東京');
+    }
+    assert.deepEqual(service.calls.map(c=>c.method), ['POST','GET','POST','GET']);
+    assert.equal(service.jobs.size, 2);
 });
 
 test('terminal streaming checkpoint alone retains the actual model and effort even before stream cleanup', async t => {

@@ -199,7 +199,10 @@ Separate schema and ID counts from evidence. Keep the answer key independent
 of the candidate. Use `audit.review` for predeclared claims and excerpts,
 `batch.check` for exact-text Responses batches, `trials.compare` for paired
 attempts and `judges.review` to check agreements as well as disagreements.
-Inspect the verdict even on exit zero. Review novel answers separately.
+Use `evidenceSets` when a claim needs several excerpts together. For handoffs
+declare `order` and `checks` before the run, then collect receiver observations
+independently. Reconcile `charges` by billable request ID. Inspect the verdict
+even on exit zero. Review novel answers separately.
 A failed assessment never authorizes a retry. See [review exercises](references/battlegrounds.md).
 
 ## Buffered API calls

@@ -280,7 +280,7 @@ test('verified Batch receipts expose refusal and empty output without changing i
         custom_id: ['filled', 'refused', 'empty'][i], error: null, response: { status_code: 200,
             body: { object: 'response', status: 'completed', output: content ? [{ id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed', content }] : [] } },
     })));
-    const result = await verifyBatchArtifacts({ status: 'completed', endpoint: '/v1/responses', input_file_id: input.fileId,
+    const result = await verifyBatchArtifacts({ status: 'completed', endpoint: '/v1/responses', input_file_id: input.fileId, output_file_id: output.fileId,
         request_counts: { total: 3, completed: 3, failed: 0 } }, [{ ...output, type: 'output' }], undefined, input);
     assert.equal(result.state, 'input-ids-verified');
     assert.equal(result.observed.refusalResponses, 1);

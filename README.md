@@ -127,8 +127,11 @@ does not count as a final answer. Preparing a retry never submits it.
 prepared set of claims and source excerpts. For exact-text Responses
 batches, check that each answer belongs to the right request even if rows
 arrive out of order. Compare paired runs to see individual gains, regressions,
-unknowns and costs. Sample agreements as well as disagreements when checking
-graders. All four checks run locally with files you select.
+unknowns and costs. Check the recipient and required order of actions, allow
+independent steps in either order and count each billed request once. See
+whether leaving out a task family reverses a comparison. Sample agreements
+as well as disagreements and bound the cost of grading errors when some
+references are missing. All four checks run locally with files you select.
 [Worked examples](references/evaluation.md) · [Review exercises](references/battlegrounds.md)
 
 **Structured decisions and reports.** Use Decisions for typed classifications,
