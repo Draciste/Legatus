@@ -660,6 +660,17 @@ function validTool(item) {
         default: return false;
     }
 }
+// The API can report structural completion without any deliverable output.
+// Direct reads retain the receipt and its 'empty' kind. Neither recovery nor
+// pricing can count empty or unfinished content as a usable handoff.
+export function responseHandoffIssue(response) {
+    return responseOutputIssue(response) ||
+        (responseOutputKinds(response).includes('empty') || response.output.some(item =>
+            (item.status != null && item.status !== 'completed') ||
+            (item.type === 'message' && !item.content.some(part=>visibleText(part.text)||visibleText(part.refusal))))
+            ? 'empty-or-incomplete' : null);
+}
+
 export function responseOutputKinds(response) {
     const kinds = new Set();
     for (const item of response.output ?? []) {

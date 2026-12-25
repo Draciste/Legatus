@@ -215,6 +215,16 @@ Run the [pinned scenarios](../scripts/tests/repair-033.test.mjs) and
 | O18 | Feed two distinct colors through an H264 loopback and pause playback at the receiver. | Distinguish negotiation, packets and actual decoded markers. The controls retain the original tracks. |
 | O19 | Change an agent choice and remove the old direct assertion at the same time. Empty a variant or remove every operational row. | Verify independent dispatch evidence, full inventory and review of changed test sources. |
 | O20 | Change the retirement date during a deferral and repeat after a failed refresh. | Re-arm the new date, label stale dates and leave the model selection unchanged. |
+| O21 | Return duplicate message IDs, then distinct IDs for the same text through direct GET, recovery, WebSocket and pricing. | Reject bad evidence at each boundary. A new valid read remains possible. Preserve the digest of a superseded legacy output. |
+| O22 | Interrupt before or after each receipt in a three-record handoff. Race independent processes and collide each key. | One durable decision. No unrelated receipt on a rejected decision. An unacknowledged handoff remains deliverable. |
+| O23 | Request no storage and no input forwarding. Omit a confirmation, contradict it and close the channel during start. | Clones remain muted until all requested choices are confirmed. Terminal events stop them without stopping native inputs. |
+| O24 | Discover a failed CI attempt with zero jobs. Change a PR patch, vault, budget, root turn or session during the final GitHub read. | Preserve selection and missing evidence. Withhold a stale match and do not send another job. |
+| O25 | Defer only one recipe issue. Vary endpoint, region, effective tier, date and watch schema across restarts. | Unrelated issues remain visible. Legacy context requests a refresh. |
+| O26 | Compare simultaneous 4 and 0 USD observations. Repeat after withdrawing the reader while retaining a caller descriptor. | Expose the conflict without a positive fit. A removed grant cannot validate a comparison. |
+| O27 | Compare preparing and performing reviews in Czech and English. Pair a forbidden cancellation with an allowed read. | Verify the first result and all side effects offered, with read-only mode on and off. |
+| O28 | Move backwards by one nanosecond and repeat the same instant using different offsets and fractions. | JSON and resumed SSE agree on order, duplicates and valid forward movement. |
+| O29 | Keep every test name but remove a decisive assertion. Substitute an empty inventory, a different consumer or a swapped outcome. | Reject the changed evidence. Require an independent observation per promised effect before claiming completion. |
+| O30 | Time Czech speech with a number and a name, then reverse two words or break speaker and subtitle alignment. | Check the waveform and transcript separately. Verify cue text, labels and times with another parser. |
 
 ## Repeatable starting points
 

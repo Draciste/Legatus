@@ -2,6 +2,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {exactZonedTime} from './openai-json.mjs';
 import {toolsIssue} from './openai-contracts.mjs';
 import {reviewCosts} from './openai-review.mjs';
+import {responseHandoffIssue} from './openai-stream-integrity.mjs';
 import {responseUsageIssue} from './openai-response-usage.mjs';
 import {hash} from './openai-recovery.mjs';
 
@@ -16,17 +17,22 @@ export function daybreakAccess({organization,project,model,observations=[],defau
     const supported=redOnly||['gpt-6-sol','gpt-6-luna','gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna'].includes(model);
     const required=cyber?'daybreak_red':'daybreak_blue';
     function observe(kind){
+        let disputed=false;
         const valid=observations.filter(o=>{
             const at=exactZonedTime(o?.checkedAt), clock=BigInt(now)*1000000n;
-            return o?.kind===kind&&o.organization===organization&&o.project===project&&o.model===model&&o.program===required&&
+            const scoped=o?.kind===kind&&o.organization===organization&&o.project===project&&o.model===model&&o.program===required&&
                 at!=null&&at<=clock&&clock-at<300000000000n&&
                 (kind==='visibility'?o.source==='models.retrieve':o.source==='organization-admin'||o.source==='developers-panel')&&
-                typeof o.allowed==='boolean'&&
-                (!o.allowed||!['organization','project'].includes(kind)||(cyber&&o.approval==null)||
-                    o.approval==='red'||(!redOnly&&o.approval==='blue'));
+                typeof o.allowed==='boolean';
+            if(scoped&&o.allowed&&['organization','project'].includes(kind)&&
+                !((cyber&&o.approval==null)||o.approval==='red'||(!redOnly&&o.approval==='blue')))disputed=true;
+            return scoped;
         });
-        if(valid.length===0||valid.some(o=>o.allowed!==valid[0].allowed))return {state:'unknown'};
-        return {state:valid[0].allowed?'reported':'denied',source:valid[0].source,checkedAt:valid[0].checkedAt};
+        const grants=valid.map(({source,checkedAt,approval,allowed})=>({source,checkedAt,allowed,
+            ...(['red','blue'].includes(approval)?{approval}:{})}));
+        if(disputed)return {state:'unknown',reason:'inconsistent-approval',grants};
+        if(valid.length===0||valid.some(o=>o.allowed!==valid[0].allowed))return {state:'unknown',grants};
+        return {state:valid[0].allowed?'reported':'denied',source:valid[0].source,checkedAt:valid[0].checkedAt,grants};
     }
     const checks={organization:observe('organization'),project:observe('project'),visibility:observe('visibility'),
         ...(model==='gpt-6.2-cyber'?{modelApproval:observe('modelApproval')}:{})};
@@ -34,7 +40,8 @@ export function daybreakAccess({organization,project,model,observations=[],defau
     const state=defaultProject===true||values.includes('denied')||supported&&program&&program!==required?'blocked':
         !supported||defaultProject!==false||values.includes('unknown')?'unknown':'reported-eligible';
     return {organization,project,model,program:supported?required:null,requiredApproval:!supported?null:redOnly?'red':'blue-or-red',
-        checks,state,dispatch:false,
+        checks,state,dispatch:false,programSource:program?'selected':'inferred-from-model',
+        evidencePolicy:'all-current-observations-must-agree',
         billing:{channel:'OpenAI API',defenseFactoryCreditsAssumed:false,coverage:'unknown'},
         accessVerifiedByRequest:false};
 }
@@ -55,9 +62,17 @@ export async function collectCosts({organization,projectId,startTime,endTime},cl
             group_by:['project_id','api_source','completion_window','model_family'],api_source:'agents_api',...(page?{page}:{})};
         let row;
         await runInvocation(client,{action:'admin.usage.costs',request},v=>{row=v;});
-        check(row?.receipt?.headers?.['openai-organization']===organization,'Missing or different organization on cost page.');
+        const issue=row?.receipt?.adminMetricVerification?.reason;
+        const invalid=message=>Error('Cost page '+(i+1)+' incomplete. '+message);
+        if(row?.receipt?.headers?.['openai-organization']!==organization)throw invalid('Missing or different organization.');
+        if(issue)throw invalid(issue);
+        check(row?.data&&typeof row.data.has_more==='boolean',
+            'Cost page '+(i+1)+' incomplete. Check project, currency, scope and response format.');
         pages.push({...row,organization});
-        if(row.data?.has_more===false)return {...reviewCosts({pages,organization,projectId,startTime,endTime}),pageCount:pages.length};
+        if(row.data.has_more===false){
+            try{return {...reviewCosts({pages,organization,projectId,startTime,endTime}),pageCount:pages.length,complete:true};}
+            catch(e){throw invalid(e.message);}
+        }
         page=row.data?.next_page;
         check(token(page)&&!seen.has(page),'Cannot verify the next page.');
         seen.add(page);
@@ -88,11 +103,13 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
         check(updates.length===1&&updates[0].tools&&Object.values(updates[0].tools).some(xs=>xs?.length)&&Object.keys(updates[0]).every(k=>['type','tools'].includes(k))&&
             !requestA.input.some(x=>x.type==='configuration_update')&&
             equal(requestA,{...requestB,input:requestB.input.filter(x=>x!==updates[0])}),'Keep the same history with one tool change.');
-        const rows=[control,changed].map(({request,response:r})=>{
+        const rows=[control,changed].map(({request,response:r,expectedId})=>{
             const usage=r?.usage, input=usage?.input_tokens,cached=usage?.input_tokens_details?.cached_tokens,output=usage?.output_tokens;
-            check(/^resp_[\w-]+$/.test(r?.id)&&token(request?.model)&&token(r?.service_tier)&&!seen.has(r.id)&&r.status==='completed'&&!r.error&&r.model===request.model&&
+            check(/^resp_[\w-]+$/.test(r?.id)&&token(request?.model)&&token(r?.service_tier)&&!seen.has(r.id)&&
+                (expectedId===undefined||expectedId===r.id)&&r.status==='completed'&&!responseHandoffIssue(r)&&r.model===request.model&&
+                (request.store===undefined||request.store===r.store)&&
                 r.service_tier===control.response.service_tier&&[input,cached,output].every(natural)&&cached<=input&&!responseUsageIssue(usage,{partial:true})&&
-                Array.isArray(r.output)&&r.output.every(o=>!o.status||o.status==='completed')&&r.output.filter(o=>o.type==='message'&&o.role==='assistant'&&o.phase!=='commentary')
+                r.output.filter(o=>o.type==='message'&&o.role==='assistant'&&o.phase!=='commentary')
                 .flatMap(o=>o.content).map(c=>c.type==='output_text'?c.text:'\0').join('')===expected,
                 'Unmatched result, usage, model or answer.');
             seen.add(r.id);

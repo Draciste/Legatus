@@ -65,6 +65,7 @@ import {selectedCli} from './update/inventory.mjs';
 import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook,reviewRecipes,decimalSum} from './openai-review.mjs';
 const recipes = {
     'cli.preview':['Inspect a redacted Responses preview or local schema check in the installed OpenAI CLI.',''],
+    'audio.captions':['Render local SRT or WebVTT from a saved timed transcript.','subtitles titulky časování'],
     'audio.estimate':['Separate audio context tokens, pricing units and decoded size limits for Responses.',''],
     'agent.review':['Preview, approve or collect a revision-bound CI diagnosis or pull request review.',''],
     'costs.collect':['Read all available Agents API cost pages for one organization, project and period.',''],
@@ -72,7 +73,7 @@ const recipes = {
     'webhook.reconcile':['Verify the signed delivery, record it and read the latest remote status.',''],
     'remote.recover':['Read an API ID and save the completed handoff in local project state.',''],
     'daybreak.access':['Check dated organization, project and model eligibility evidence locally.',''],
-    'recipes.watch':['Watch selected recipe models for new retirement dates.','model retirement alerts'],
+    'recipes.watch':['Monitor model, endpoint, region and tier notices for active recipes.','model retirement alerts'],
     'live.video':['Stream authorized audio and video tracks through a host WebRTC exchange.','live video h264'],
     'funding.scan':['Refresh balance reader discovery, no account requests.','discover credit support'],
     'agent.prepare': ['Prepare a pinned read-only GitHub CI diagnosis or pull request review locally.', ''],
@@ -178,14 +179,15 @@ const examples = {
 
 const localActions = {
     'cli.preview':{input:'Action and JSON request, for local CLI preview only',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).previewCli(await readJson(file))},
+    'audio.captions':{input:'format (srt or vtt) and transcript containing text, duration and timed segments',argc:1,run:async file=>(await import('./openai-captions.mjs')).captions(await readJson(file))},
     'audio.estimate':{input:'Responses model and all clips with durationMs, source and byte counts',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).estimateAudio(await readJson(file))},
     'agent.review': {input:'Preview, approve or collect a pinned GitHub review',argc:1,run:async file=>(await import('./openai-review-flow.mjs')).runReview(await readJson(file))},
     'daybreak.access': {input:'Review dated access evidence without dispatch',argc:1,run:async file=>(await import('./openai-paired.mjs')).daybreakAccess(await readJson(file))},
     'costs.collect': {input:'Read and reconcile a pinned period of Agents API costs',argc:1,run:async file=>(await import('./openai-paired.mjs')).collectCosts(await readJson(file))},
     'cache.compare': {input:'Compare response pairs with one dynamic tool change',argc:1,run:async file=>(await import('./openai-paired.mjs')).cacheComparison(await readJson(file))},
-    'remote.recover': {input:'Retrieve by pinned project and resourceId, optional turnId',argc:1,run:async file=>(await import('./openai-recovery.mjs')).recover(await readJson(file))},
+    'remote.recover': {input:'Retrieve by project and resourceId, optional turnId, expectedModel, acknowledge or supersedeDigest',argc:1,run:async file=>(await import('./openai-recovery.mjs')).recover(await readJson(file))},
     'webhook.reconcile': {input:'Verify a signed delivery, reconcile by API ID and deduplicate',argc:1,run:async file=>(await import('./openai-recovery.mjs')).reconcile(await readJson(file))},
-    'recipes.watch': {input:'Watch active recipe models or defer an exact retirement notice',argc:1,run:async file=>watchRecipes(await readJson(file))},
+    'recipes.watch': {input:'Watch active recipe risks or defer one exact dated notice',argc:1,run:async file=>watchRecipes(await readJson(file))},
     'funding.scan': {input:'Refresh public, SDK, CLI and host metadata, without invoking newly discovered tools',run:async()=>scanFunding((await updateContext()).stateDir,await selectedCli())},
     'agent.prepare': {input:'JSON path (see references/operations.md)',run:async file=>prepareAgent(await readJson(file))},
     'costs.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewCosts(await readJson(file))},
@@ -405,7 +407,7 @@ export function compactCatalog() {
     });
 }
 
-const localReads = new Set(['cli.preview','audio.estimate','daybreak.access','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
+const localReads = new Set(['cli.preview','audio.captions','audio.estimate','daybreak.access','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
     'result.list','result.read','update.status','update.verify']);
 
 export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) {
@@ -469,7 +471,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const hypothetical = explanation || /\b(?:nedovol\w*|nemus\w*|disabled|undo|(?:pouze|jen) ukaz,? jak|only show how)\b/.test(normalized) || /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
     const restriction = /\b(?:ne|nikoli[v]?|forbid(?:den)?|nepreji|nem[a]|nepovol\w*|neni (?:povoleno|dovoleno)|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
-    const denied = /\b(?:nevykon\w*|nevyzad\w*|nepovol\w*|v zadnem pripade|bez opravneni|neukaz\w*|nevypis\w*|lack(?:s|ing)? (?:the )?permission|not authorized|unauthori[sz]ed|permission denied|must not|no permission)\b/;
+    const denied = /\b(?:against (?:delet|remov|cancel|start|upload)\w*|nepripada v uvahu|didnt|wouldnt|neednt|isnt allowed|off[\s-]+limits|out of bounds|under no condition|do not allow|radsi ne|nepreju si|nedovoleno|nevykon\w*|nevyzad\w*|nepovol\w*|v zadnem pripade|bez opravneni|neukaz\w*|nevypis\w*|lack(?:s|ing)? (?:the )?permission|not authorized|unauthori[sz]ed|permission denied|must not|no permission)\b/;
     const negated = denied.test(normalized) || hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
@@ -554,16 +556,19 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     ].find(([re])=>re.test(phrase))?.[1];
     const targeted = [
         [/^(?:gpt live (?:1 2 )?video|live video|webrtc video|zive video)$/, 'live.video'],
+        [/^(?:local subtitles|srt|vtt|titulky|vytvor titulky)$/, 'audio.captions'],
         [/^(?:audio estimate|audio token budget|odhad tokenu zvuku)$/, 'audio.estimate'],
         [/^(?:local schema check|openai cli preview|nahled openai cli)$/, 'cli.preview'],
-        [/^(?:verify daybreak access|over pristup daybreak|daybreak access)$/, 'daybreak.access'],
+        [/^(?:verify daybreak access|over pristup (?:k )?daybreak|daybreak access)$/, 'daybreak.access'],
         [/^(?:collect agents costs|nacti naklady delegovani)$/, 'costs.collect'],
         [/^(?:compare cache|compare prompt cache|porovnej cache)$/, 'cache.compare'],
-        [/^(?:run pinned github review|spust pripnutou revizi)$/, 'agent.review'],
-        [/^(?:remote recovery|recover remote|obnov vzdalenou ulohu)$/, 'remote.recover'],
+        [/^(?:(?:run|start|launch) (?:a |an )?(?:github (?:actions )?ci diagnosis|openai ci diagnosis|openai code review|independent (?:pr|pull request) review)|(?:spust|proved|udelej) (?:diagnostiku (?:selhani )?(?:github actions|ci)|(?:nezavislou )?revizi (?:pr|pull requestu))|run pinned github review|spust pripnutou revizi)$/, 'agent.review'],
+        [/^(?:(?:diagnostikuj|prover) (?:beh |selhani )?ci|zkontroluj (?:pr|pull request) na githubu|review (?:a |the )?github pull request and retrieve (?:the )?agent report|start a review with agent\.review)$/, 'agent.review'],
+        [/^(?:priprav (?:jen )?navrh (?:kontroly|revize) (?:pr|pull requestu)|prepare (?:a )?(?:pr|pull request) review)$/, 'agent.prepare'],
+        [/^(?:remote recovery|recover remote|obnov vzdalenou ulohu|check remote task status|recover (?:a )?response by id|prevezmi vysledek vzdalene (?:odpovedi|ulohy))$/, 'remote.recover'],
         [/^(?:reconcile webhook|zpracuj webhook)$/, 'webhook.reconcile'],
-        [/^(?:watch models|hlidej modely)$/, 'recipes.watch'],
-        [/^(?:scan credit sources|najdi zdroje kreditu)$/, 'funding.scan'],
+        [/^(?:watch models|hlidej modely|sleduj modely v receptech|monitor model retirements)$/, 'recipes.watch'],
+        [/^(?:scan credit sources|najdi zdroje kreditu|detekuj budouci podporu cteni zustatku)$/, 'funding.scan'],
         [/^(?:project rate limits|rychlostni limity projektu)$/, 'admin.projects.rates.list'],
         [/^(?:project spend limit|vydajovy limit projektu)$/, 'admin.projects.spend.retrieve'],
         [/^(?:organization spend limit|vydajovy limit organizace)$/, 'admin.spend.retrieve'],

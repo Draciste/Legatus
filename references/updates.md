@@ -16,7 +16,10 @@ verification and recovery. An already connected MCP may need a restart.
 
 The [model watchlist and funding discovery](continuity.md#watch-services-and-access)
 share the dependency refresh. Only public reference URLs are fetched for
-these checks. Recipe identifiers and account data stay local.
+these checks. Recipe identifiers and account data stay local. Keep region,
+endpoint and project tier current when editing watched recipes. A deferral
+for a specific issue follows the recipe context, risk code and date.
+An older entry with missing context requires a fresh watch submission.
 
 The default is **notify**. Normal CLI and MCP use can check for new stable releases and installed dependencies in the background. A notification never installs software. No GitHub account, GitHub CLI, system service or administrator access is required.
 

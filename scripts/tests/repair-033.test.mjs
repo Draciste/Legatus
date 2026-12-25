@@ -133,7 +133,10 @@ test('Live 1.2 separates the SDP answer and the absence of media evidence',async
     const sdp='v=0\r\nm=audio 9 RTP/AVP 0 111\r\nm=video 9 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n';
     const session={model:'gpt-live-1.2',speech_eagerness:'low',delegation:{type:'responses',responses:{model,include_input_audio:true}}};
     const request={session,transport:{type:'webrtc',sdp}};
-    const answer={session:{id:'live_demo',model:session.model,speech_eagerness:'low'},transport:request.transport};
+    const answer={session:{...session,id:'live_demo'},transport:request.transport};
+    const partial=await wire('live.create',request,{...answer,session:{id:'live_demo',model:session.model,speech_eagerness:'low'}});
+    assert.equal(partial.receipt.liveConfiguration.state,'review');
+    assert.ok(partial.receipt.liveConfiguration.problems.includes('include_input_audio-unverified'));
     const good=await wire('live.create',request,answer);
     assert.equal(good.receipt.liveConfiguration.state,'observed');
     assert.equal(good.receipt.liveConfiguration.mediaFlow,'unverified');

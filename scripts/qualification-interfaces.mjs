@@ -38,12 +38,14 @@ export function compareInterfaces(){
     for(const [id,facts] of Object.entries(actions))
         for(const field of flags)assert.equal(index.get(id)?.[field],facts[field],id+' '+field);
     const cases=[
+        ['spusť diagnostiku selhání GitHub Actions','agent.review'],['spusť nezávislou revizi PR','agent.review'],
+        ["I would rather you didn't delete files",null],['Cancel batch is off limits',null],
         ['OpenAI CI Diagnosis','agent.prepare'],['OpenAI Code Review','agent.prepare'],
         ['ověř doručení webhooku','webhook.review'],['bez mazání vypiš soubory','files.list'],
         ...['admin.spend.retrieve','admin.projects.spend.retrieve','admin.projects.rates.list',
             'responses.pilot','responses.create','batches.retrieve','live.create','live.video',
             'recipes.watch','funding.scan','costs.collect','cache.compare','remote.recover','agent.review',
-            'daybreak.access','webhook.reconcile','audio.estimate','cli.preview'].map(id=>[id,id])
+            'daybreak.access','webhook.reconcile','audio.estimate','audio.captions','cli.preview'].map(id=>[id,id])
     ];
     const requests=[['initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'qualification',version:'1'}}],
         ...cases.map(([query])=>['tools/call',{name:'find_action',arguments:{query,limit:1}}])];
@@ -57,6 +59,7 @@ export function compareInterfaces(){
         assert.equal(result.version,version);
         assert.equal(result.catalogueRevision,revision);
         const first=result.matches[0];
+        if(id===null){assert.ok(result.matches.every(x=>!x.mutatesRemoteState&&!x.startsRemoteWork&&!['files.delete','batches.cancel'].includes(x.action)),q);continue;}
         assert.equal(first.action,id,q);
         for(const field of flags)assert.equal(first[field],index.get(id)[field],id+' '+field);
         if(id==='remote.recover')assert.equal(first.mcp.available,false);

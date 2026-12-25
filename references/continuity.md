@@ -19,6 +19,10 @@ set `readOnlyConfirmed` to true. A boolean in a file cannot check a vault.
 ```
 
 1. Run `node scripts/openai-workbench.mjs agent.review review.json`.
+   To find an attempt first, pass just `kind: "ci"`, `repository` and
+   `project`. This lists possible failures among the latest 100 completed
+   runs. Select an exact `runId` and `attempt` before previewing. A
+   `no-jobs-reported` result leaves the root cause unresolved.
    This reads GitHub and prints the target, observations, proposed invocation
    and digest. Use `LEGATUS_GITHUB_READ_TOKEN` only if needed. The GitHub
    token used here stays local. The remote agent uses the vault instead.
@@ -45,6 +49,17 @@ set `readOnlyConfirmed` to true. A boolean in a file cannot check a vault.
    the old session ID, retrieve its original result separately and prepare
    a new preview. Legatus never posts a review or reruns CI here.
 
+The final checks bind the current GitHub evidence, unique root turn, idle
+session, agent, vault and spending limit. Inspect `githubCheckedAt` and
+`sessionCheckedAt` separately. The services can change between reads.
+`patchDigests` cover only patch fragments returned by GitHub. Missing
+or truncated patches limit what can be checked. For optional single-line
+citations, `side` is `left` (old file) or `right` (new file), `line` is
+one-based and `evidence` must match the line exactly without its diff prefix.
+`citationChecks` distinguishes a matching line from a path or step alone.
+Inspect the actual artifact, surrounding code and conclusion yourself.
+`artifactVerified` and `correctnessVerified` remain false.
+
 Use `agent.prepare` with precollected facts if offline. Neither a GitHub read
 nor a generated template attests to the quality of an agent's answer.
 
@@ -60,11 +75,31 @@ A refusal or an incomplete job cannot establish task success.
 Reads use the project credential. A completed handoff lives under the
 Legatus state root in `handoff.relativePath`. Save this path and digest.
 A complete temporary file is synced and linked into place exactly once per
-project, resource and turn in this store. Re-reading checks the bytes.
+project, resource and turn in this store. The digest covers parsed JSON
+with sorted object keys. Whitespace outside strings and key order can
+change without changing the value. Preserve original bytes separately
+when byte identity matters.
 Unsupported hard links, conflicting evidence, oversize pages and incomplete
 pagination require inspection. Use dedicated export for large results.
 There is no automatic resubmission. Use persistent private storage with
 access limited to the intended account.
+
+**Processing and correction.** Pin `expectedModel` on the CLI if a specific
+returned model ID is mandatory. A structurally completed but empty response
+does not qualify for handoff. Rejection metadata under `.rejected` records a
+reason and digest without the rejected content. Retry the read by ID.
+For a legacy invalid response already on disk, inspect the original and the
+conflicting read. Put the exact old output digest from the diagnostic in
+`supersedeDigest` on `remote.recover`. The correction creates a separate
+record only if the legacy output fails validation. A valid original and an
+existing correction cannot be replaced this way.
+
+Use `handoff.key` and `handoff.digest` to deduplicate downstream work.
+`first` describes local publication. It can already be false after a crash.
+While `acknowledged` is false, reconcile the downstream effect. Once it is
+durable, repeat `remote.recover` with the same IDs and `acknowledge` set to
+that exact digest. The acknowledgement is shared by this local project
+store. Independent consumers need their own idempotency records.
 
 For **optional** MCP reads set `LEGATUS_MCP_REMOTE_PROJECT` and
 `LEGATUS_MCP_REMOTE_IDS` (comma-separated exact resource IDs) on the trusted
@@ -83,8 +118,11 @@ An existing webhook receiver can call
 from [the delivery example](operations.md#track-completion-and-delivery).
 Set `OPENAI_WEBHOOK_SECRET` locally. Verification precedes retrieval.
 Verified event and delivery IDs survive restarts. Repeated or reordered
-events still trigger a fresh API read. Use the current state and the
-handoff's `first` flag. Keep downstream effects idempotent. No listener is
+events still trigger a fresh API read. One local decision covers the event,
+delivery and result. Conflicting bindings fail before the decision. A later
+read can complete a pending decision in `.transactions`. Use the returned
+status and acknowledgement instead of inferring delivery from individual
+files. Keep the entire private state directory together. No listener is
 installed. Normal polling works independently.
 
 ## Choose a project credential
@@ -124,7 +162,11 @@ server. Validate the session options and return the response data containing
 `session` and `transport` to the same browser. An HTTP answer can contain
 only the session ID and SDP. The helper registers listeners before the offer,
 mutes the cloned tracks until the matching data-channel `session.started`
-confirms the ID and model, and returns that confirmation in `call.confirmed`.
+confirms the ID, model and explicitly requested storage, speech eagerness,
+delegation model and input-audio forwarding choices. This includes `false`.
+A missing confirmation or conflict blocks startup. A terminal event, lost
+channel or conflicting session update stops the clones. Check `call.confirmed`
+and `call.sample()` before relying on transmission.
 The host's `runAuthorizedSession` handles subsequent events, samples video
 repeatedly and closes the remote session as described in
 [GPT-Live](extended-workflows.md#gpt-live-and-recording). Local cleanup
@@ -157,6 +199,16 @@ Keep text, output and cached portions separate, and check actual usage.
 Unknown decoded sizes leave the capacity check open. Check the duration,
 individual source size and aggregate decoded size before reusing a recording.
 
+### Render local captions
+
+Save `{"format":"vtt","transcript":{"duration":2,"text":"Train 42","segments":[{"start":0,"end":1.8,"text":"Train 42"}]}}`
+in `cues.json`. Run `node scripts/openai-workbench.mjs audio.captions cues.json`.
+Write the returned `content` string as UTF-8. Use `srt` for SubRip. Supply
+seconds and a saved timed JSON transcript. All cues need labels if any
+cue has a `speaker`. Overlapping, missing, reversed or out-of-range timing
+and inconsistent text require review. Check names, numbers, speaker
+identity and cue alignment against the recording. Rendering is local.
+
 ## Measure cache and spending
 
 * Run `node scripts/openai-workbench.mjs cache.compare pairs.json` on
@@ -168,7 +220,9 @@ individual source size and aggregate decoded size before reusing a recording.
   adds initial tools. Supply optional `prices` with `model`,
   `currency: "USD"`, `input`, `cached`, `output`, `write30m` and `write12h`
   per million tokens for the applicable pricing tier. Delta means changed
-  minus control. Cache warmth can vary. Preserve missing prices as unknown.
+  minus control. Add `expectedId` to each run when independently recorded.
+  Output structure, terminal state, model, declared storage, usage and the
+  answer must agree. Cache warmth can vary. Preserve missing prices as unknown.
 * With `OPENAI_ADMIN_KEY`, run
   `node scripts/openai-workbench.mjs costs.collect period.json`. Provide
   `organization`, `projectId`, `startTime` and exclusive `endTime` in Unix
@@ -184,10 +238,15 @@ individual source size and aggregate decoded size before reusing a recording.
 * Run `node scripts/openai-workbench.mjs recipes.watch models.json` with
   `{"recipes":[{"id":"summary","model":"gpt-6.2-sol"}]}` to replace the
   watchlist. An empty array clears it. The updater checks published
-  retirement dates on refresh. Inspect `modelWatch` in update status.
+  retirement dates on refresh. Also supply `endpoint`, `region`,
+  `service_tier`, `projectTier` and `scope` when applicable. Re-submit
+  the watchlist when the project defaults change. Inspect `modelWatch`
+  in update status. Refresh older rows marked `incompleteContext`.
+  Each entry in `notices` describes one risk.
   Missing or last-known dates have limited evidentiary value. Defer one
-  exact notice with `{"defer":{"model":"MODEL","date":"YYYY-MM-DD","until":MILLISECONDS}}`
-  using a future Unix timestamp. Changed dates and reached deadlines
+  specific notice with `{"defer":{"id":"summary","model":"gpt-6.2-sol","code":"model","date":"YYYY-MM-DD","until":MILLISECONDS}}`
+  using the reported issue code, date and future Unix milliseconds.
+  Omitting both `id` and `code` defers that model date across recipes. Changed dates and reached deadlines
   deserve a fresh check. Test a replacement before changing a model.
 * `node scripts/openai-workbench.mjs funding.scan` checks official public
   metadata, installed SDK declarations and CLI help. The updater also
@@ -212,5 +271,7 @@ individual source size and aggregate decoded size before reusing a recording.
   For general-purpose models, include the actual `approval` (red or blue)
   in organization and project observations. Use the supported program for
   that model. Keep the approval tier separate from the requested program.
-  Missing or contradictory facts leave access uncertain. A positive
+  Check `grants` for sources and observation times. Refresh conflicting
+  approvals together. A superseded observation must leave the active input
+  set. Missing or contradictory facts leave access uncertain. A positive
   report neither dispatches work nor assigns Defense Factory credits.

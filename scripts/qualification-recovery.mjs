@@ -24,6 +24,9 @@ export async function exerciseRecovery(root) {
             return JSON.parse(child.stdout);
         };
         assert.equal(run('timeout').timedOut,true);
+        const unknown=await measureRecovery({project:'proj_trial',stored:true,disconnectedAt:performance.now()},null,dir);
+        assert.deepEqual([unknown.state,unknown.reads,unknown.resubmissions],['unconfirmed',0,0]);
+        assert.equal(await readFile(join(dir,'requests'),'utf8'),'POST ');
         const first=run('restart'),again=run('restart');
         assert.equal(first.result.handoff.first,true);
         assert.equal(again.result.handoff.first,false);

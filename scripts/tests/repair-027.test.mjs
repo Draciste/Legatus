@@ -39,11 +39,12 @@ test('discovery preserves the exact child and the allowed read in mixed clauses'
                 assert.deepEqual(ids(q),[],q);
         }
         for (const q of ['files.list, nikoliv files.delete','vypiš soubory, ale nemaž je','list files but do not delete them',
-            'list files, it is forbidden to delete files','vypsat soubory','list files'])
+            'list files, it is forbidden to delete files',"list files, I would rather you didn't delete files",
+            'list files, deleting files is off limits','vypsat soubory','list files'])
             assert.deepEqual(ids(q),['files.list'],q);
         for (const q of ['vypsat dávky','list batches','list batches, it is forbidden to cancel batch'])
             assert.deepEqual(ids(q),['batches.list'],q);
-        for (const q of ['nikoliv files.list','files.list? Ne!','do not list files','it is forbidden to list files']) assert.deepEqual(ids(q),[],q);
+        for (const q of ['nikoliv files.list','files.list? Ne!','do not list files','it is forbidden to list files','list files is off limits',"I would rather you didn't list files"]) assert.deepEqual(ids(q),[],q);
     }
     await t.test('catalogue assertions completed', () => {
         assert.ok(checked>0);

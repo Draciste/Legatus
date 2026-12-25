@@ -69,10 +69,14 @@ pull request review against the precise run or diff. Approve a bounded
 session explicitly and check its citations against GitHub again. Retrieve
 stored results by API ID through the CLI or opt in to remote reads in MCP.
 Existing webhook receivers can verify a delivery and reconcile it with
-current service state. [Review and recovery guide](references/continuity.md)
+current service state. Recover an interrupted delivery and acknowledge
+the result after the receiving application has processed it.
+[Review and recovery guide](references/continuity.md)
 
 **Measure what reached the other end.** The browser module sends authorized
-audio and H.264 video for GPT-Live 1.2. Check received markers separately.
+audio and H.264 video for GPT-Live 1.2 after checking the requested session
+settings. Check received markers separately. Create [SRT or WebVTT subtitles
+locally](references/continuity.md#render-local-captions) from timed transcripts.
 Compare matched prompt cache trials, track retirement dates for selected
 models, or reconcile paginated Agents costs for a project.
 [Examples and limits](references/continuity.md#measure-cache-and-spending)

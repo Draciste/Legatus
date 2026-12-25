@@ -243,7 +243,12 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         balanceCapabilities(capabilities).candidates.some(c=>c.name===comparison.name && c.version===comparison.version &&
             c.surface===comparison.surface);
     const comparisonState=!checked?'unverified':comparison.remaining===dashboard.row.remaining?'matched':'conflict';
-    if(comparisonState==='conflict')warnings.add('balance-reader-conflict');
+    if(comparisonState==='conflict'){
+        warnings.add('balance-reader-conflict');
+        dailyCoverage.state='unknown';
+        missing.push('resolve-balance-conflict');
+        for(const row of records)if(row.kind==='daily-sharing')row.eligibleEstimateFits=null;
+    }
     return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
         ...(workload === 'platform' ? { dailyCoverage, organizationBalance: {
             state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',
@@ -261,13 +266,16 @@ export async function reviewAtHostTime(input) {
     const checked = parseZonedTime(input?.panel?.checkedAt);
     const delta = checked - Date.now();
     if (delta >= 0 && delta <= 25) await new Promise(resolve => setTimeout(resolve, delta+20));
-    if(input?.workload==='platform'&&input.capabilities===undefined){
+    if(input?.workload==='platform'&&(input.capabilities===undefined||input.comparison)){
         // Re-read local contracts so a removed grant or descriptor is never revived by an old cache.
         try{
             const {context}=await import('./update/core.mjs');
             const {localCapabilities}=await import('./openai-watch.mjs');
-            input={...input,capabilities:await localCapabilities((await context()).stateDir)};
-        }catch{/* Absent updater or unreadable local contract leaves the original signed-in panel route. */}
+            const local=await localCapabilities((await context()).stateDir);
+            const explicit=input.capabilities===undefined?null:balanceCapabilities(input.capabilities).candidates;
+            input={...input,capabilities:explicit?local.filter(t=>explicit.some(e=>
+                e.name===t.name&&e.version===t.version&&e.surface===t.surface)):local};
+        }catch{input={...input,capabilities:[]};}
     }
     return fundingReview(input);
 }

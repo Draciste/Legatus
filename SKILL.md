@@ -46,7 +46,12 @@ For GitHub requests, distinguish offline preparation from `agent.review`
 (preview, explicit approval and recovery). Use the [continuity guide](references/continuity.md)
 for `remote.recover`, opt-in MCP `recover_remote`, `webhook.reconcile`,
 short-lived workload identity, `recipes.watch`, `funding.scan`, `costs.collect`,
-`cache.compare`, `daybreak.access`, `cli.preview`, `audio.estimate` and the browser `live.video` module.
+`cache.compare`, `daybreak.access`, `cli.preview`, `audio.estimate`, `audio.captions` and the browser `live.video` module.
+Check active Live choices before sending media. Compare all current funding
+sources before using an estimate. After recovery inspect `handoff.acknowledged`
+and reconcile downstream effects before recording an acknowledgement.
+Use `agent.prepare` for an offline plan and `agent.review` for selection,
+a live preview, authorized execution or collection.
 Keep approval, session and turn IDs together. If submission is uncertain,
 reconcile the original job before considering another paid call.
 Compare `find_action` version and catalogue against a new connection after updates.

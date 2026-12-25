@@ -101,7 +101,12 @@
     "Live sender releases cloned tracks on refusal, timeout and shutdown without affecting native inputs",
     "resumed SSE and buffered GET preserve the latest decision after a receipt round trip",
     "local previews redact even a noisy CLI and cannot turn an unsupported preview into a submission",
-    "general-purpose eligibility checks keep program, project and organization approval distinct"
+    "general-purpose eligibility checks keep program, project and organization approval distinct",
+    "receipt group restarts after every durable write and concurrent helpers elect a single first delivery",
+    "recovery quarantines invalid evidence, corrects one legacy digest and verifies acknowledgement across reads",
+    "GitHub selection never dispatches, empty startup and changing PR patches retain distinct evidence",
+    "watch restores endpoint and tariff risks and isolates deferrals by context code and date",
+    "local captions preserve Czech names, numbers, times and speaker labels and reject false timing"
   ],
   "scripts/tests/contract-proof.test.mjs": [
     "same consumer questions agree across module API, CLI, PowerShell and fresh MCP",

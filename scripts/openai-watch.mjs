@@ -53,33 +53,58 @@ export async function watchRecipes({recipes,defer},dir,now=Date.now()) {
             if(!Array.isArray(recipes)||recipes.length>512)throw Error('Expected up to 512 recipes.');
             if(recipes.length)reviewRecipes({recipes});
             if(recipes.some(x=>!valid(x.model)||!valid(x.id)))throw Error('Use plain, bounded watch identifiers.');
-            old.recipes=recipes.filter(x=>!['historical','example','migration-test'].includes(x.scope)).map(({id,model})=>({id,model}));
+            old.recipes=recipes.filter(x=>!['historical','example','migration-test'].includes(x.scope)).map(recipe=>{
+                const {id,model,region,service_tier,projectTier,endpoint,scope}=recipe;
+                if([region,service_tier,projectTier].some(s=>s!=null&&!valid(s))||
+                    (endpoint!=null&&!/^\/[a-zA-Z0-9._/-]{1,155}$/.test(endpoint)))throw Error('Use plain tier, region and endpoint names without parameters.');
+                return {id,model,region,service_tier,projectTier,endpoint,scope};
+            });
+            old.version=2;
         }
         if(defer){
             if(!valid(defer.model)||!iso(defer.date)||!Number.isSafeInteger(defer.until)||defer.until<=now||
                 !old.recipes.some(x=>x.model===defer.model))throw Error('Use a watched model, exact date and future Unix milliseconds.');
-            old.defer={...old.defer,[defer.model]:{date:defer.date,until:defer.until}};
+            if(defer.code!=null||defer.id!=null){
+                const recipe=old.recipes.find(x=>x.model===defer.model&&x.id===defer.id);
+                if(!recipe||!valid(defer.code))throw Error('Use a watched recipe ID and issue code.');
+                const key=noticeKey(recipe,defer.code,defer.date);
+                const nowActive=Object.entries(old.delays??{}).filter(([,until])=>until>now);
+                old.delays={...Object.fromEntries(nowActive),[key]:defer.until};
+                if(Object.keys(old.delays).length>2048)throw Error('Too many deferred notices.');
+            }else old.defer={...old.defer,[defer.model]:{date:defer.date,until:defer.until}};
         }
         await atomic(file,old);
         return {watched:old.recipes,changedModels:false};
     });
 }
 
+const noticeKey=(r,code,date)=>JSON.stringify([r.id,r.model,r.endpoint,r.service_tier,r.projectTier,r.region,code,date]);
 export async function modelWarnings(dir,cache,now=Date.now()) {
     const watch=await json(path.join(dir,noticeFile),{recipes:[]});
     const fresh=current(cache?.at,now,2*day)&&!cache.error;
-    const rows=watch.recipes.map(({model,id})=>{
+    if(!Array.isArray(watch.recipes)||watch.recipes.length>512||![undefined,2].includes(watch.version))
+        throw Error('Bad watchlist.');
+    const checked=watch.recipes.length?reviewRecipes({recipes:watch.recipes,asOf:new Date(now).toISOString()}).recipes:[];
+    const rows=watch.recipes.map((recipe,index)=>{
+        const {id,model}=recipe;
         if(!valid(model)||!valid(id))throw Error('Bad watchlist.');
-        const issues=reviewRecipes({recipes:[{id,model}],asOf:new Date(now).toISOString()}).recipes[0].issues;
-        const bundled=issues.find(x=>x.code==='model')?.date;
-        const date=cache?.dates?.[model];
-        const dateKnown=iso(date);
-        const deadline=dateKnown?date:bundled??null;
-        const delay=watch.defer?.[model];
-        const reached=deadline!=null&&now>=Date.parse(deadline+'T00:00:00Z');
-        return {id,model,date:deadline,source:dateKnown?(fresh?'public':'last-known'):bundled?'bundled':'unknown',
-            state:!deadline?'unknown':reached?'date-reached':'scheduled',
-            deferred:Boolean(!reached && deadline && delay?.date===deadline&&delay.until>now)};
+        const issues=checked[index].issues.slice();
+        const date=Object.hasOwn(cache?.dates??{},model)?cache.dates[model]:null;
+        if(iso(date)){
+            const at=issues.findIndex(x=>x.code==='model');
+            const change={code:'model',date,zone:'Z',source:fresh?'public':'last-known',
+                timing:now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'};
+            if(at>=0)issues[at]=change;else issues.unshift(change);
+        }
+        const notices=issues.map(issue=>{
+            const key=noticeKey(recipe,issue.code,issue.date);
+            const legacy=issue.code==='model'?watch.defer?.[model]:null;
+            return {...issue,source:issue.source??'bundled',
+                deferred:issue.timing==='scheduled'&&(watch.delays?.[key]>now||Boolean(legacy?.date===issue.date&&legacy.until>now))};
+        });
+        const main=notices.find(x=>!x.deferred)??notices[0];
+        return {id,model,notices,incompleteContext:watch.version!==2,
+            date:main?.date??null,source:main?.source??'unknown',state:main?.timing??'unknown',deferred:main?.deferred??false};
     });
     return {fresh,rows};
 }

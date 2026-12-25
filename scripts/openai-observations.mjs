@@ -1,5 +1,5 @@
 // Evidence here is local. No second request, code generation or external schema lookup.
-import { parseApiJson } from './openai-json.mjs';
+import { parseApiJson, exactZonedTime } from './openai-json.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const id=v=>typeof v==='string' && /^[A-Za-z0-9._-]{1,256}$/.test(v);
@@ -140,8 +140,8 @@ export function observeResponse(receipt,response,params){
             if(!time(item.deadline)||!['activated','updated','turn_start'].includes(item.reason)||
                (item.id!=null&&!id(item.id))) issues.push('deadline');
             else if((item.id && seenDeadlines.has(item.id)) ||
-                    (previous && (item.reason==='activated'||Date.parse(item.deadline)<Date.parse(previous.deadline)||
-                     (previous.reason===item.reason && item.deadline===previous.deadline)))) issues.push('deadline-order');
+                    (previous && (item.reason==='activated'||exactZonedTime(item.deadline)<exactZonedTime(previous.deadline)||
+                     (previous.reason===item.reason && exactZonedTime(item.deadline)===exactZonedTime(previous.deadline))))) issues.push('deadline-order');
             else {
                 if(item.id) seenDeadlines.add(item.id);
                 lastDeadline={deadline:item.deadline,reason:item.reason};

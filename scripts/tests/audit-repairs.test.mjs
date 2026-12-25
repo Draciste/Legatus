@@ -190,7 +190,8 @@ test('buffered Responses distinguish role and item identity from terminal state'
     for (const [output, reason, kinds] of [[[message], null, ['text']], [[{ ...message, role: 'user' }], 'output-message-role'],
         [[{ ...message, id: undefined }], 'output-item-id'], [[{ ...message, role: undefined }], 'output-message-role'],
         [[{ ...message, status: 'in_progress' }], 'output-item-status'], [[message, { ...message }], 'output-duplicate-item-id'],
-        [[{ ...message, content: [] }], null, ['empty']], [[], null, ['empty']]]) {
+        [[{ ...message, content: [] }], null, ['empty']],
+        [[{ ...message, content: [{type:'output_text',text:' \u200b'}] }], null, ['empty']], [[], null, ['empty']]]) {
         const client = await buildClient('fixture', sdkRoot, async () => Response.json({
             object: 'response', id: 'resp_fixture', status: 'completed', store: false, model: 'dated-model', output,
         }));

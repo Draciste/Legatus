@@ -315,7 +315,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         const disconnectedAt=performance.now();
                         const {measureRecovery}=await import('./openai-recovery.mjs');
                         row.recovery=await measureRecovery({resourceId:row.responseId,stored:common.store,disconnectedAt,
-                            project:recoveryProject,signal,expectedText},client);
+                            project:recoveryProject,signal,expectedText,expectedModel:model},client);
                     }
                     if (error.streamTypeConflict) row.streamTypeConflict = error.streamTypeConflict;
                     row.localCode = signal.aborted ? 'local_deadline' : error.pilotCode ??

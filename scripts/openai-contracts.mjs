@@ -98,18 +98,18 @@ function media(sdp,answer=false) {
     return {audio,video:video.length>0,h264};
 }
 
+import {liveChoices} from './openai-live-video.mjs';
 export function liveEvidence(receipt,q,answer){
     const session=q.session??{},d=session.delegation?.responses, reported=answer.session??{};
-    const problems=[];
-    for(const key of ['model','speech_eagerness']) if(session[key]!=null && reported[key]!==session[key])
-        problems.push(key+(reported[key]==null?'-unverified':'-mismatch'));
+    const problems=liveChoices(session,reported);
     const offer=media(q.transport?.sdp),accepted=media(answer.transport?.sdp,true);
     if (offer.video && !(offer.audio && offer.h264 && accepted.audio && accepted.video && accepted.h264))
         problems.push('video-unconfirmed');
     receipt.liveConfiguration={state:problems.length?'review':'observed',problems,
         speechEagerness:{requested:safe(session.speech_eagerness),reported:safe(reported.speech_eagerness)},
         ...(q.transport?{offer,accepted,mediaFlow:'unverified'}:{}),
-        ...(d?.include_input_audio?{delegatedAudio:{requested:true,model:safe(d.model),delivery:'unverified'}}:{})};
+        ...(session.store!=null?{storage:{requested:session.store,reported:reported.store??null}}:{}),
+        ...(d?.include_input_audio!=null?{delegatedAudio:{requested:d.include_input_audio,reported:reported.delegation?.responses?.include_input_audio??null,model:safe(d.model),delivery:'unverified'}}:{})};
     if(problems.length){receipt.reviewConfiguration=true;receipt.nextStep='review';}
 }
 

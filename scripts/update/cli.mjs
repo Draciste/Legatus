@@ -350,7 +350,11 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
   if (diagnostics) {
     if(s.modelWatch?.error) notes.push('Check the local model watch list.');
     for(const row of s.modelWatch?.rows??[]){
-      if(row.date&&!row.deferred) notes.push('Model '+row.model+' in '+row.id+' — '+row.state+' '+row.date+' ('+row.source+'). Review the recipe.');
+      if(row.incompleteContext)notes.push('Refresh recipe '+row.id+' with its region, tier and endpoint.');
+      for(const issue of row.notices??[]){
+        if(!issue.deferred)notes.push('Model '+row.model+' in '+row.id+' — '+issue.code+' '+issue.timing+
+          (issue.date?' '+issue.date+' '+issue.zone:'')+' ('+issue.source+'). Review the recipe.');
+      }
     }
     if(s.fundingDiscovery?.candidates?.length) notes.push('A possible balance reader needs a same-organization comparison.');
     if (s.notificationDiagnostic) notes.push(s.notificationDiagnostic);

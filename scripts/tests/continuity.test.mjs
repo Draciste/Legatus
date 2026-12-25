@@ -13,7 +13,7 @@ import {connectLiveVideo,compareVideoMarkers} from '../openai-live-video.mjs';
 import {daybreakAccess,collectCosts,cacheComparison} from '../openai-paired.mjs';
 import {projectClient,recover,reconcile,measureRecovery} from '../openai-recovery.mjs';
 import {exerciseRecovery} from '../qualification-recovery.mjs';
-import {githubSnapshot,runReview} from '../openai-review-flow.mjs';
+import {githubSnapshot,runReview,checkCitation} from '../openai-review-flow.mjs';
 import {watchRecipes,modelWarnings,retirementTable,platformRefresh,withLifecycle} from '../openai-watch.mjs';
 
 const root=fileURLToPath(new URL('../agents-sdk/',import.meta.url));
@@ -30,6 +30,10 @@ test('deadline evidence survives turn transitions, duplicates and clock regressi
     const check=output=>{const r={};observeResponse(r,{output},{});return r.toolEvidence;};
     const items=['activated','updated','turn_start'].map((reason,i)=>({reason,type:'reasoning_deadline',id:'rd_'+i,
         deadline:new Date(timestamp+i*10000).toISOString()}));
+    const instant=(suffix,id='rd_x')=>({...items[1],deadline:'2026-12-25T01:02:00.'+suffix+'Z',id});
+    for(const sameOrEarlier of ['1239','123900000','123899999'])
+        assert.equal(check([instant('123900','rd_1'),instant(sameOrEarlier)]).state,'review');
+    assert.equal(check([instant('123900','rd_1'),instant('123900001')]).state,'observed');
     assert.deepEqual(check(items).currentDeadline,{reason:'turn_start',deadline:items[2].deadline});
     assert.equal(check([items[2]]).state,'observed');
     for(const bad of [items[0],items[2],{...items[1],id:'rd_4'},{...items[0],reason:'other'}]){
@@ -143,7 +147,7 @@ test('signed deliveries are reconciled on replay with persistent receipt and one
     const answer={id,object:'response',status:'in_progress'};
     const client=()=>sdk(async()=>Response.json(answer));
     assert.equal((await reconcile({project,delivery},await client(),dir)).status,'in_progress');
-    answer.status='completed';answer.output=[{type:'message',role:'assistant',content:[{type:'output_text',text:'Hi'}]}];
+    answer.status='completed';answer.output=[{type:'message',id:'msg_result',status:'completed',role:'assistant',content:[{type:'output_text',text:'Hi'}]}];
     const a=await reconcile({project,delivery},await client(),dir);
     assert.deepEqual([a.duplicate,a.handoff.first],[true,true]);
     const b=await reconcile({project,delivery},await client(),dir);
@@ -177,7 +181,7 @@ test('cost collection binds both pages to the actual period and organization inc
 test('cache comparison rejects a changed answer, replay or different history',()=>{
     const request={model:'fixture',input:[{role:'user',content:'answer'}]};
     const response={model:request.model,service_tier:'default',status:'completed',
-        output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'yes'}]}],
+        output:[{type:'message',id:'msg_result',status:'completed',role:'assistant',content:[{type:'output_text',text:'yes'}]}],
         usage:{input_tokens:2000,output_tokens:1,input_tokens_details:{cached_tokens:1000,cache_write_tokens:0}}};
     const update={type:'configuration_update',tools:{add:[{definition:{type:'function',name:'test',parameters:{type:'object',properties:{}}}}]}};
     const runs=[{request,response:{...response,id:'resp_a'}},{request:{...request,input:[...request.input,update]},
@@ -200,7 +204,10 @@ test('cache comparison rejects a changed answer, replay or different history',()
     assert.ok(Math.abs(cacheComparison(staticPair).pairs[0].estimatedCostDeltaUSD-0.0005)<1e-10);
     assert.throws(()=>cacheComparison({...staticPair,mode:'configuration-update'}));
     assert.throws(()=>cacheComparison({...plan,expected:'no'}));
-    for(const change of [p=>p.response.id='resp_a',p=>p.request.instructions='other',p=>p.response.model='other']){
+    for(const change of [p=>p.response.id='resp_a',p=>p.request.instructions='other',p=>p.response.model='other',p=>p.expectedId='resp_not_b',
+        p=>p.response.incomplete_details={reason:'max_output_tokens'},
+        p=>p.response.output.push({...p.response.output[0],content:[{type:'output_text',text:''}]}),
+        p=>delete p.response.output[0].id,p=>delete p.response.output[0].status]){
         const copy=structuredClone(plan);change(copy.runs[1]);assert.throws(()=>cacheComparison(copy));
     }
 });
@@ -213,6 +220,7 @@ test('Daybreak model approval is separate from project visibility and billing',(
     const row=daybreakAccess(plan,timestamp);
     assert.equal(row.state,'reported-eligible');
     assert.equal(row.billing.defenseFactoryCreditsAssumed,false);
+    assert.equal(daybreakAccess({...plan,observations:[...observations,{...observations[0],approval:'blue'}]},timestamp).state,'unknown');
     for(const change of [{project:'proj_else'},{organization:'org_else'},{observations:observations.slice(0,3)}])
         assert.equal(daybreakAccess({...plan,...change},timestamp).state,'unknown');
     assert.equal(daybreakAccess({...plan,defaultProject:true},timestamp).state,'blocked');
@@ -241,7 +249,7 @@ const git=async(url,params)=>{
 test('review follows one exact CI attempt or PR to its cited answer and checks drift again',async t=>{
     const dir=await folder(t);
     for(const plan of [ci,pr,{...pr,kind:'security'}]){
-        let drift='',sends=0,session,wrong=false;
+        let drift='',sends=0,session,wrong=false,extra=false;
         const snapshot=async p=>{
             const x=await githubSnapshot(p,git,null);
             if(drift==='base')x.target.baseTip='d'.repeat(40);
@@ -272,7 +280,7 @@ test('review follows one exact CI attempt or PR to its cited answer and checks d
             }
             const turn={object:'agent.session.turn',id:'turn_1',agent_id:session.agent.id,session_id:'sess_p',status:'completed'};
             if(route.endsWith('/sessions/sess_p'))return Response.json(session);
-            if(route.endsWith('/sessions/sess_p/turns'))return Response.json({data:[turn],has_more:false});
+            if(route.endsWith('/sessions/sess_p/turns'))return Response.json({data:extra?[turn,{...turn,id:'turn_late'}]:[turn],has_more:false});
             if(route.endsWith('/turns/turn_1'))return Response.json(turn);
             assert.ok(route.endsWith('/turns/turn_1/items'));
             const report={target,assessment:'Result',citations:[{evidence:'fixture',...(isCI?{job:2,step:wrong?17:4}:{path:wrong?'other':'Ž東京.py'})}]};
@@ -293,6 +301,24 @@ test('review follows one exact CI attempt or PR to its cited answer and checks d
         let calls=0;
         const late=await runReview(resume,{...opts,snapshot:p=>{if(calls++)drift=isCI?'attempt':'head';return snapshot(p);}});
         assert.equal(late.state,'stale-review');
+        drift='';
+        for(const change of ['busy','vault','turn','limit']){
+            const origin=structuredClone(session);
+            let reads=0;
+            const job=runReview(resume,{...opts,snapshot:p=>{
+                if(++reads===2){
+                    if(change==='busy')session.status='in_progress';
+                    if(change==='vault')session.vault_ids=['vault_foreign'];
+                    if(change==='turn')extra=true;
+                    if(change==='limit')session.spend_control.limit=941;
+                }
+                return snapshot(p);
+            }});
+            if(change==='busy')assert.equal((await job).state,'check-session');
+            else await assert.rejects(job,change==='turn'?/Ambiguous review turn/:/scope/);
+            assert.equal(reads,2);
+            extra=false;session=origin;
+        }
         drift='';wrong=true;
         await assert.rejects(runReview(resume,opts),/conflicts/);
         assert.equal(sends,1);
@@ -304,7 +330,7 @@ test('MCP Tasks reconnects with an allowlisted remote ID without resubmitting th
     async function read(status,enable=true){
         const src="import {serve} from "+JSON.stringify(new URL('../openai-workbench-mcp.mjs',import.meta.url).href)+";"+
             "const client={beta:{agents:{}},responses:{retrieve:id=>({asResponse:async()=>Response.json({object:'response',id,status:'"+
-            status+"',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Good'}]}]})})}};await serve(null,null,null,client);";
+            status+"',output:[{type:'message',id:'msg_result',status:'completed',role:'assistant',content:[{type:'output_text',text:'Good'}]}]})})}};await serve(null,null,null,client);";
         const proc=spawn(process.execPath,['--input-type=module','-e',src],{windowsHide:true,stdio:['pipe','pipe','inherit'],
             env:{SystemRoot:process.env.SystemRoot,LEGATUS_UPDATE_DIR:dir,LEGATUS_UPDATE_MODE:'manual',
                 LEGATUS_MCP_REMOTE_PROJECT:project,LEGATUS_MCP_REMOTE_IDS:enable?'resp_1':''}});
@@ -384,7 +410,7 @@ test('WebSocket loss before and after acceptance measures the actual bounded rec
             reads++;
             assert.equal(new Headers(init.headers).get('openai-project'),project);
             assert.equal(init.method,'GET');
-            return Response.json({object:'response',id:'resp_'+mode,status:'completed',output:[{type:'message',role:'assistant',
+            return Response.json({object:'response',id:'resp_'+mode,model:'fixture',status:'completed',output:[{type:'message',id:'msg_result',status:'completed',role:'assistant',
                 content:[{type:'output_text',text:mode==='recovered'?'ORCHID-724':'wrong'}]}]});
         });
         client.WebSocketTransport=Socket;
@@ -424,9 +450,17 @@ test('credit reader appearance, conflicts, revocation and host clock prevent imp
     assert.equal((await reviewAtHostTime(input)).comparison.state,'matched');
     for(const change of [{authorized:false},{organization:'org_2'},{asOf:new Date(Date.now()-80000).toISOString()}])
         assert.equal((await reviewAtHostTime({...input,comparison:{...input.comparison,...change}})).comparison.state,'unverified');
+    const facts={...input,scope:{organization,project},estimatedAmount:5,modelGroup:'group',unit:'tokens',sharingEligible:true,
+        observations:[{kind:'daily-sharing',scopeId:project,source:'billing',evidence:'observed',unit:'tokens',remaining:8,
+            modelGroup:'group',available:true,checkedAt:asOf,validUntil:new Date(Date.now()+60000).toISOString()}]};
+    assert.equal((await reviewAtHostTime(facts)).dailyCoverage.state,'estimated-fit');
     input.comparison.remaining=6;
+    const disputed=await reviewAtHostTime(facts);
+    assert.equal(disputed.dailyCoverage.state,'unknown');
+    assert.equal(disputed.observations.find(x=>x.kind==='daily-sharing').eligibleEstimateFits,null);
     assert.equal((await reviewAtHostTime(input)).comparison.state,'conflict');
     await writeFile(file,JSON.stringify({observedAt:asOf,version,tools:[]}));
+    assert.equal((await reviewAtHostTime({...input,capabilities:[{...tool,version,surface:'mcp'}]})).comparison.state,'unverified');
     const revoked=await reviewAtHostTime(input);
     assert.equal(revoked.comparison.state,'unverified');
     assert.equal(revoked.organizationBalance.remaining,4);
@@ -534,17 +568,18 @@ test('disabled configuration update produces an explicit diagnostic without repl
 
 test('Live sender releases cloned tracks on refusal, timeout and shutdown without affecting native inputs',async t=>{
     const track=kind=>({kind,readyState:'live',enabled:true,clone(){return track(kind);},stop(){this.readyState='ended';}});
-    let accepted=false,closed,tracks=[],ready={id:'live_1',model:'gpt-live-1.2'};
+    let accepted=false,closed,terminate=false,channel,tracks=[],ready={id:'live_1',model:'gpt-live-1.2'};
     class Peer{
         connectionState='connected';
         addTransceiver(t){tracks.push(t);return {mid:t.kind,currentDirection:t.kind==='video'&&!accepted?'inactive':'sendrecv',setCodecPreferences(){}};}
         close(){closed=true;}
-        createDataChannel(){return this.events=Object.assign(new EventTarget(),{readyState:'open'});}
+        createDataChannel(){return channel=this.events=Object.assign(new EventTarget(),{readyState:'open'});}
         async createOffer(){return {sdp:'test'};}
         async setLocalDescription(x){this.localDescription=x;}
         async setRemoteDescription(){
             assert.ok(tracks.slice(-2).every(t=>!t.enabled));
             if(ready)this.events.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.started',session:ready})}));
+            if(terminate)this.events.dispatchEvent(new MessageEvent('message',{data:'{"type":"session.closed"}'}));
         }
         async getStats(){return new Map();}
     }
@@ -556,6 +591,19 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
     await assert.rejects(connectLiveVideo(args),/refused/);
     assert.ok(closed&&tracks.every(x=>x.readyState==='ended'));
     accepted=true;closed=false;
+    const requested={...args,session:{model:ready.model,store:false,delegation:{responses:{include_input_audio:false}}}};
+    for(const evidence of [{},{store:true},{store:false,delegation:{responses:{include_input_audio:true}}}]){
+        ready={id:'live_1',model:ready.model,...evidence};
+        await assert.rejects(connectLiveVideo(requested),/configuration/);
+        assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+    }
+    ready={...requested.session,id:'live_1'};terminate=true;
+    await assert.rejects(connectLiveVideo(requested),/matching/);
+    terminate=false;
+    const ok=await connectLiveVideo(requested);
+    channel.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.updated',session:{...ready,store:true}})}));
+    assert.equal((await ok.sample()).state,'closed');
+    assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
     const obj=await connectLiveVideo(args);
     assert.equal(obj.confirmed.model,'gpt-live-1.2');
     assert.ok(tracks.slice(-2).every(t=>t.enabled));
@@ -659,4 +707,147 @@ test('general-purpose eligibility checks keep program, project and organization 
         assert.equal(result.dispatch,false);
         assert.equal(result.billing.coverage,'unknown');
     }
+});
+
+test('receipt group restarts after every durable write and concurrent helpers elect a single first delivery',async t=>{
+    const {hash,commitRecords,publishOnce}=await importHelpers();
+    const records=['event','delivery','output'].map(k=>({key:hash(k),value:{k,text:'東京 📎'}}));
+    const child=async(dir,stop)=>{
+        const source=`
+            import {hash,publishOnce} from `+JSON.stringify(new URL('../openai-recovery.mjs',import.meta.url).href)+`;
+            import {commitRecords} from `+JSON.stringify(new URL('../openai-handoff.mjs',import.meta.url).href)+`;
+            let position=0;
+            const result=await commitRecords(`+JSON.stringify(dir)+','+JSON.stringify(records)+`,{
+                hash,publishOnce,observe:()=>{if(++position===`+stop+`)process.exit(41);}
+            });
+            process.stdout.write(String(result.size));`;
+        return new Promise((ok,fail)=>{
+            const c=spawn(process.execPath,['--input-type=module','-e',source],{windowsHide:true,timeout:30000});
+            let out='',err='';
+            c.stdout.on('data',x=>out+=x);c.stderr.on('data',x=>err+=x);
+            c.on('error',fail);
+            c.on('close',code=>code===(stop?41:0)?ok(out):fail(Error(String(code)+' '+err)));
+        });
+    };
+    for(let stop=1;stop<=4;stop++){
+        const dir=await folder(t);
+        await child(dir,stop);
+        assert.equal(await child(dir,0),'0');
+        for(const row of records)assert.deepEqual(JSON.parse(await readFile(join(dir,row.key+'.json'))),row.value);
+    }
+    const dir=await folder(t);
+    await assert.rejects(commitRecords(dir,[{key:records[0].key,value:{a:'x'.repeat(4194304)}}],{hash,publishOnce}),/explicit export/);
+    const results=await Promise.all(Array.from({length:6},()=>child(dir,0)));
+    assert.deepEqual(results.sort(),['0','0','0','0','0','3']);
+    for(const k of [0,1,2]){
+        const testDir=await folder(t);
+        await publishOnce(testDir,records[k].key,{different:true});
+        await assert.rejects(commitRecords(testDir,records,{hash,publishOnce}),/conflicts/);
+        for(const [i,r] of records.entries())if(i!==k)await assert.rejects(readFile(join(testDir,r.key+'.json')),{code:'ENOENT'});
+    }
+});
+
+async function importHelpers(){
+    return {...await import('../openai-handoff.mjs'),...await import('../openai-recovery.mjs')};
+}
+
+test('recovery quarantines invalid evidence, corrects one legacy digest and verifies acknowledgement across reads',async t=>{
+    const {hash,publishOnce}=await importHelpers();
+    const dir=await folder(t),resourceId='resp_legacy',plan={project,resourceId};
+    const message={type:'message',id:'msg_x',role:'assistant',status:'completed',content:[{type:'output_text',text:'Sensitive example'}]};
+    const response={id:resourceId,object:'response',model:'test',status:'completed',output:[message,message]};
+    const client=await sdk(async()=>Response.json(response));
+    const prior=structuredClone(response.output),supersedeDigest=hash(prior),key=hash([project,resourceId,null]);
+    await assert.rejects(recover(plan,client,dir),/duplicate/);
+    const {readdir}=await import('node:fs/promises');
+    const [rejected]=await readdir(join(dir,'.rejected'));
+    const reason=await readFile(join(dir,'.rejected',rejected),'utf8');
+    assert.match(reason,/duplicate/);
+    assert.ok(!reason.includes('Sensitive example'));
+    await assert.rejects(readFile(join(dir,key+'.json')),{code:'ENOENT'});
+    response.output=[{...message,content:[{type:'output_text',text:' \u200b'}]}];
+    await assert.rejects(recover(plan,client,dir),/empty/);
+    response.output=[message];
+    const clean=await folder(t);
+    await assert.rejects(recover({...plan,acknowledge:hash(response.output)},client,clean),/Acknowledge/);
+    assert.equal((await recover(plan,client,clean)).handoff.first,true);
+    await assert.rejects(recover({...plan,supersedeDigest:hash(response.output)},client,clean),/valid handoff/);
+    await publishOnce(dir,key,{project,id:resourceId,status:'completed',result:prior});
+    await assert.rejects(recover(plan,client,dir),new RegExp(supersedeDigest));
+    await assert.rejects(recover({...plan,supersedeDigest:'wrong'},client,dir),/digest/);
+    const repaired=await recover({...plan,supersedeDigest},client,dir);
+    assert.equal(repaired.supersedes,supersedeDigest);
+    assert.equal(repaired.handoff.acknowledged,false);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,key+'.json'))).result,prior);
+    await assert.rejects(recover({...plan,acknowledge:supersedeDigest},client,dir),/Acknowledge/);
+    const {handoff}=await recover({...plan,acknowledge:repaired.handoff.digest},client,dir);
+    assert.equal(handoff.first,false);
+    assert.equal(handoff.acknowledged,true);
+    assert.deepEqual((await recover(plan,client,dir)).handoff,handoff);
+    response.output=[{...message,id:'msg_diff'}];
+    await assert.rejects(recover({...plan,supersedeDigest},client,dir),/conflicts/);
+});
+
+test('GitHub selection never dispatches, empty startup and changing PR patches retain distinct evidence',async()=>{
+    const choose={kind:'ci',repository,project};
+    const proposal=await runReview(choose,{dir:'.',snapshot:p=>githubSnapshot(p,
+        async()=>Response.json({workflow_runs:[run,{...run,id:88,conclusion:'success'}]}),null)});
+    assert.equal(proposal.dispatch,false);
+    assert.deepEqual(proposal.attempts.map(x=>[x.runId,x.attempt]),[[71,2]]);
+    const missing=await githubSnapshot(ci,(url,opts)=>{
+        const route=new URL(url).pathname;
+        if(route.endsWith('/jobs'))return Response.json({total_count:0,jobs:[]});
+        if(route.endsWith('/attempts/2'))return Response.json({...run,conclusion:'startup_failure'});
+        return git(url,opts);
+    },null);
+    assert.equal(missing.evidence.missing,'no-jobs-reported');
+    assert.equal(missing.evidence.rootCause,'unverified');
+    assert.equal(missing.target.runId,71);
+    const observe=patch=>githubSnapshot(pr,(url,opts)=>new URL(url).pathname.endsWith('/files')?
+        Response.json([{filename:'Ž東京.py',patch}]):git(url,opts),null);
+    const [left,right]=await Promise.all(['+1','+2'].map(observe));
+    assert.deepEqual(left.evidence,right.evidence);
+    assert.notDeepEqual(left.patchDigests,right.patchDigests);
+    const patch='@@ -2,2 +4,3 @@\n shared\n-old\n+nový\n+next\n@@ -12 +22 @@\n-final\n+last';
+    const cite=(side,line,evidence)=>checkCitation(patch,{side,line,evidence});
+    assert.equal(cite('right',5,'nový'),'line-matched');
+    assert.equal(cite('left',3,'old'),'line-matched');
+    assert.equal(cite('right',22,'last'),'line-matched');
+    for(const args of [['right',3,'old'],['right',5,'novy'],['right',6,'nový'],[undefined,4,'shared']])
+        assert.equal(cite(...args),'unverified');
+    assert.equal(checkCitation(undefined,{line:1,side:'right',evidence:'x'}),'unverified');
+});
+
+test('watch restores endpoint and tariff risks and isolates deferrals by context code and date',async t=>{
+    const dir=await folder(t),file=join(dir,'model-watch.json');
+    const recipe={id:'voice',model:'whisper-1',endpoint:'/v1/audio/translations',region:'EU',service_tier:'auto',projectTier:'fast'};
+    const date='2027-01-30',cache={at:timestamp,dates:{[recipe.model]:date}};
+    await writeFile(file,JSON.stringify({recipes:[{id:recipe.id,model:recipe.model}]}));
+    const inspect=async()=>(await modelWarnings(dir,cache,timestamp+1)).rows[0];
+    assert.equal((await inspect()).incompleteContext,true);
+    await watchRecipes({recipes:[recipe]},dir,timestamp);
+    const row=await inspect();
+    assert.equal(row.incompleteContext,false);
+    assert.ok(row.notices.length>1);
+    const defer={id:recipe.id,model:recipe.model,code:'model',date,until:timestamp+3000};
+    await watchRecipes({defer},dir,timestamp);
+    const notices=(await inspect()).notices;
+    assert.deepEqual(notices.filter(x=>x.deferred).map(x=>x.code),['model']);
+    cache.dates[recipe.model]='2027-01-29';
+    assert.ok((await inspect()).notices.every(x=>!x.deferred));
+    cache.dates[recipe.model]=date;
+    await watchRecipes({recipes:[{...recipe,projectTier:'default'}]},dir,timestamp);
+    assert.ok((await inspect()).notices.every(x=>!x.deferred));
+});
+
+test('local captions preserve Czech names, numbers, times and speaker labels and reject false timing',async()=>{
+    const {captions}=await import('../openai-captions.mjs');
+    const transcript={duration:62,text:'Vlak 42. Jana Nováková 🌍',segments:[
+        {start:0,end:1.12345,speaker:'A',text:'Vlak 42.'},{start:60.9999,end:62,speaker:'B',text:'Jana Nováková 🌍'}]};
+    const render=(format='vtt',data=transcript)=>captions({format,transcript:data}).content;
+    assert.equal(render(),'WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.123\nA: Vlak 42.\n\n2\n00:01:01.000 --> 00:01:02.000\nB: Jana Nováková 🌍\n\n');
+    assert.match(render('srt'),/^1\n00:00:00,000 --> 00:00:01,123/);
+    for(const item of [{speaker:null},{text:'other'},{start:1},{start:61.999999},{end:63},{text:'-->'}])
+        assert.throws(()=>render('srt',{...transcript,segments:[transcript.segments[0],{...transcript.segments[1],...item}]}));
+    assert.throws(()=>render('json'));
 });

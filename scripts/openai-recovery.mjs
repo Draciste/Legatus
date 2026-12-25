@@ -5,6 +5,9 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
 
+import {responseHandoffIssue} from './openai-stream-integrity.mjs';
+import {responseUsageIssue} from './openai-response-usage.mjs';
+import {commitRecords,conflict,existing} from './openai-handoff.mjs';
 import {reviewWebhook} from './openai-review.mjs';
 import {parseApiJson} from './openai-json.mjs';
 
@@ -24,21 +27,19 @@ export async function archiveRoot(project) {
 
 // Complete a local handoff once. Concurrent readers can return the same artifact.
 // The hard link is atomic, cannot replace another publisher and exposes no partial bytes.
-export async function publishOnce(dir,key,value,observe=()=>{}) {
+export async function publishOnce(dir,key,value,observe=()=>{},limit=4*1024*1024) {
     check(valid(key,/^[a-f0-9]{64}$/),'Invalid recovery key.');
     await mkdir(dir,{recursive:true,mode:0o700});
     check((await lstat(dir)).isDirectory(),'Invalid handoff directory.');
     const file=path.join(dir,key+'.json'),tmp=path.join(dir,randomUUID()+'.tmp');
     const data=JSON.stringify(value);
-    check(Buffer.byteLength(data)<4*1024*1024,'Use explicit export for large results.');
+    check(Buffer.byteLength(data)<limit,'Use explicit export for large results.');
     const handle=await open(tmp,'wx',0o600);
     try {
         try{await handle.writeFile(data);observe('written');await handle.sync();observe('synced');}finally{await handle.close();}
         try {await link(tmp,file);observe('published');return {first:true,key};}
         catch(error){if(error.code!=='EEXIST')throw error;}
-        const stat=await lstat(file);
-        check(stat.isFile()&&stat.size<4*1024*1024,'Invalid existing handoff.');
-        check(hash(parseApiJson(await readFile(file,'utf8')))===hash(value),'Existing receipt conflicts with this handoff.');
+        if(hash(await existing(file,limit))!==hash(value))throw conflict();
         return {first:false,key};
     } finally {await unlink(tmp);}
 }
@@ -86,7 +87,7 @@ async function bodyOf(promise){
     return parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));
 }
 
-export async function readRemote(client,{resourceId:id,turnId:turn,project},signal=AbortSignal.timeout(30000)){
+export async function readRemote(client,{resourceId:id,turnId:turn,project,expectedModel},signal=AbortSignal.timeout(30000)){
     check(allowed(id)&&(!turn||turnId(turn)&&id.startsWith('sess_')),'Invalid API resource or turn.');
     const opts={signal,maxRetries:0,...(project?{headers:{'OpenAI-Project':project}}:{})};
     if(turn){
@@ -130,10 +131,8 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project},sign
     if(data.status==='completed'){
         check(!data.error,'Failed result.');
         if(object==='response'){
-            check(Array.isArray(data.output)&&data.output.length&&!data.incomplete_details&&
-                data.output.every(o=>o && valid(o.type,/^[\w-]+$/)&&(!o.status||o.status==='completed')&&
-                    (o.type!=='message'||o.role==='assistant'&&Array.isArray(o.content)&&o.content.length>0&&
-                     o.content.every(c=>c?.type==='output_text'&&typeof c.text==='string'||c?.type==='refusal'&&typeof c.refusal==='string'))),'Missing or incomplete response output.');
+            checkedOutput(data);
+            if(expectedModel!==undefined)check(data.model===expectedModel,'Response model mismatch.');
             result.result=data.output;
         }else{
             const c=data.request_counts;
@@ -147,40 +146,108 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project},sign
     return result;
 }
 
-export async function recover(plan,client,dir,{signal,expectedText}={}) {
-    const {project,resourceId,turnId:turn}=plan;
-    check(allowed(resourceId)&&projectId(project)&&(turn===undefined||turnId(turn)&&resourceId.startsWith('sess_')),'Pin API identity.');
-    dir??=await archiveRoot(project);
-    const remote=await readRemote(client??await projectClient(project),plan,signal);
+function checkedOutput(data){
+    const reason=responseHandoffIssue(data)||(data.usage!=null && responseUsageIssue(data.usage,{partial:true}));
+    if(reason)throw Object.assign(Error('Unverified response output: '+reason),{code:'UNVERIFIED_RESPONSE',digest:hash(data.output??null)});
+}
+
+async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={}){
+    const {project,resourceId,turnId:turn,acknowledge,supersedeDigest}=plan;
     const summary={project,resourceId,turnId:turn,status:remote.status,remoteStatusVerified:true,next:remote.next};
+    const records=[...bindings];
+    let ackKey;
     if(remote.result){
-        const key=hash([project,resourceId,turn??null]);
-        summary.handoff=await publishOnce(dir,key,{project,...remote});
-        summary.handoff.digest=hash(remote.result);
-        summary.handoff.kind=resourceId.startsWith('batch_')?'file-references':'output';
+        let key=hash([project,resourceId,turn??null]);
+        const value={project,...remote};
+        const digest=hash(remote.result);
+        const replacement=hash(['supersession',key]);
+        const prior=await existing(path.join(dir,key+'.json'));
+        const revised=await existing(path.join(dir,replacement+'.json'));
+        if(supersedeDigest!==undefined||revised!==undefined){
+            // A correction must name the exact previous invalid output. Never
+            // replace a valid value, a foreign receipt or the original bytes.
+            check(resourceId.startsWith('resp_')&&prior?.project===project&&prior.id===resourceId&&
+                prior.status==='completed'&&Array.isArray(prior.result),'No matching response to correct.');
+            const previous=hash(prior.result);
+            check((supersedeDigest===undefined||supersedeDigest===previous)&&
+                (!revised||revised.supersedes===previous),'Invalid prior output digest.');
+            let invalid=false;
+            try{checkedOutput({status:'completed',output:prior.result});}catch(e){if(e.code!=='UNVERIFIED_RESPONSE')throw e;invalid=true;}
+            check(invalid,'Cannot supersede a valid handoff.');
+            key=replacement;
+            value.supersedes=previous;
+            summary.supersedes=previous;
+        }
+        records.push({key,value});
+        ackKey=hash(['ack',key,digest]);
+        const ack={project,resourceId,turnId:turn??null,digest};
+        if(acknowledge!==undefined){
+            check(acknowledge===digest&&prior&&hash(revised??prior)===hash(value),'Acknowledge an existing, matching output digest.');
+            records.push({key:ackKey,value:ack});
+        }
+        summary.handoff={key,digest,kind:resourceId.startsWith('batch_')?'file-references':'output',
+            relativePath:path.join('recoveries',hash(project),key+'.json')};
         summary.contentVerified=false;
-        summary.handoff.relativePath=path.join('recoveries',hash(project),key+'.json');
         if(expectedText && resourceId.startsWith('resp_')){
             const answer=remote.result.filter(o=>o.type==='message'&&o.phase!=='commentary').flatMap(o=>o.content);
             summary.expectedOutput=answer.length>0&&answer.every(c=>c.type==='output_text')&&answer.map(c=>c.text).join('').trim()===expectedText;
         }
+    }else check(acknowledge===undefined&&supersedeDigest===undefined,'No completed result to acknowledge or correct.');
+    let first;
+    try{first=records.length?await commitRecords(dir,records,{hash,publishOnce,observe}):new Set();}
+    catch(error){
+        if(error.code==='HANDOFF_CONFLICT'&&summary.handoff){
+            const saved=await existing(path.join(dir,summary.handoff.key+'.json'));
+            if(saved?.project===project&&saved.id===resourceId&&Array.isArray(saved.result)&&hash(saved.result)!==summary.handoff.digest)
+                error.message+=' Prior output digest '+hash(saved.result)+'.';
+        }
+        throw error;
     }
-    return summary;
+    if(summary.handoff){
+        summary.handoff.first=first.has(summary.handoff.key);
+        const ack=await existing(path.join(dir,ackKey+'.json'));
+        summary.handoff.acknowledged=ack!==undefined&&hash(ack)===hash({project,resourceId,turnId:turn??null,digest:summary.handoff.digest});
+    }
+    return {summary,first};
 }
 
-export async function reconcile(input,client,dir) {
-    const {project,turnId,delivery}=input;
+async function readForHandoff(client,plan,dir,signal){
+    try{return await readRemote(client??await projectClient(plan.project),plan,signal);}
+    catch(error){
+        if(error.code==='UNVERIFIED_RESPONSE'){
+            // Isolate only the reason and fingerprints. Never retain rejected content.
+            const notice={project:plan.project,resourceId:plan.resourceId,issue:error.message,digest:error.digest};
+            await publishOnce(path.join(dir,'.rejected'),hash(notice),notice);
+        }
+        throw error;
+    }
+}
+
+export async function recover(plan,client,dir,{signal,expectedText,observe}={}) {
+    const {project,resourceId,turnId:turn}=plan;
+    check(allowed(resourceId)&&projectId(project)&&(turn===undefined||turnId(turn)&&resourceId.startsWith('sess_')),'Pin API identity.');
+    dir??=await archiveRoot(project);
+    const remote=await readForHandoff(client,plan,dir,signal);
+    return (await commitRemote(plan,remote,dir,{expectedText,observe})).summary;
+}
+
+export async function reconcile(input,client,dir,{observe}={}) {
+    const {project,turnId:turn,delivery}=input;
     const event=await reviewWebhook({...delivery,seen:[]});
     const resourceId=event.expectedId;
+    check(allowed(resourceId)&&projectId(project)&&(turn===undefined||turnId(turn)&&resourceId.startsWith('sess_')),'Pin API identity.');
     dir??=await archiveRoot(project);
-    // A replay still reads authoritative state. Only a verified read can close the entry.
-    const remote=await recover({project,resourceId,turnId},client,dir);
-    const first=await publishOnce(dir,hash(['event',project,event.eventId]),{project,resourceId,eventId:event.eventId,type:event.type});
-    const seen=await publishOnce(dir,hash(['delivery',project,event.delivery]),{project,resourceId,eventId:event.eventId});
-    return {...remote,eventId:event.eventId,duplicate:!first.first||!seen.first,reported:event.type,source:'retrieve'};
+    const plan={project,resourceId,turnId:turn};
+    const remote=await readForHandoff(client,plan,dir);
+    const bindings=[
+        {key:hash(['event',project,event.eventId]),value:{project,resourceId,eventId:event.eventId,type:event.type}},
+        {key:hash(['delivery',project,event.delivery]),value:{project,resourceId,eventId:event.eventId}}
+    ];
+    const {summary,first}=await commitRemote(plan,remote,dir,{bindings,observe});
+    return {...summary,eventId:event.eventId,duplicate:bindings.some(b=>!first.has(b.key)),reported:event.type,source:'retrieve'};
 }
 
-export async function measureRecovery({resourceId,project,stored,disconnectedAt,signal,expectedText,now=()=>performance.now()},client,dir) {
+export async function measureRecovery({resourceId,project,stored,disconnectedAt,signal,expectedText,expectedModel,now=()=>performance.now()},client,dir) {
     const start=now();
     if(!Number.isFinite(disconnectedAt)||disconnectedAt>start)throw Error('Use the monotonic disconnect time.');
     const measurement={resubmissions:0,resourceId,reads:0};
@@ -188,7 +255,7 @@ export async function measureRecovery({resourceId,project,stored,disconnectedAt,
     try {
         signal?.throwIfAborted();
         measurement.reads++;
-        const result=await recover({resourceId,project},client,dir,{signal,expectedText});
+        const result=await recover({resourceId,project,expectedModel},client,dir,{signal,expectedText});
         return {...measurement,state:result.handoff?(result.expectedOutput===false?'answer-mismatch':'recovered'):'not-complete',result,elapsedMs:now()-disconnectedAt};
     }catch{return {...measurement,state:'unconfirmed',elapsedMs:now()-disconnectedAt};}
 }

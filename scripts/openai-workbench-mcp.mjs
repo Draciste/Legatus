@@ -354,7 +354,12 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 if(!remoteEnabled||!remoteIds.has(args.resourceId)||Object.keys(args).some(k=>!['resourceId','turnId'].includes(k)))
                     throw new ToolInputError('Select an allowlisted API ID and optional session turn.');
                 const {recover}=await import('./openai-recovery.mjs');
-                return recover({project:remoteProject,...args},remoteClient);
+                try{return await recover({project:remoteProject,...args},remoteClient);}
+                catch(error){
+                    if(error.code==='UNVERIFIED_RESPONSE'||error.code==='HANDOFF_CONFLICT')
+                        throw new ToolInputError(error.message);
+                    throw error;
+                }
             }
             case 'review_funding':
                 validateFunding(args,tools.find(t => t.name === name).inputSchema);
