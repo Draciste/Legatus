@@ -131,11 +131,22 @@ export function observeResponse(receipt,response,params){
     }
     const calls=new Map(), issues=[], deadlines=[], ranges=[];
     let clockCount=0,videoCount=0;
+    const seenDeadlines=new Set();
+    let lastDeadline;
     for(const item of output){
         const type=item?.type;
         if(type==='reasoning_deadline'){
-            if(!time(item.deadline)||!['activated','updated'].includes(item.reason)) issues.push('deadline');
-            else deadlines.push({deadline:item.deadline,reason:item.reason});
+            const previous=deadlines.at(-1);
+            if(!time(item.deadline)||!['activated','updated','turn_start'].includes(item.reason)||
+               (item.id!=null&&!id(item.id))) issues.push('deadline');
+            else if((item.id && seenDeadlines.has(item.id)) ||
+                    (previous && (item.reason==='activated'||Date.parse(item.deadline)<Date.parse(previous.deadline)||
+                     (previous.reason===item.reason && item.deadline===previous.deadline)))) issues.push('deadline-order');
+            else {
+                if(item.id) seenDeadlines.add(item.id);
+                lastDeadline={deadline:item.deadline,reason:item.reason};
+                deadlines.push(lastDeadline);
+            }
         }
         if(type==='current_time_reminder'&&!time(item.current_time)) issues.push('clock-time');
         if(!['clock_call','clock_call_output','video_read_call','video_read_call_output'].includes(type)) continue;
@@ -155,19 +166,37 @@ export function observeResponse(receipt,response,params){
             videoCount++;
             const {start_seconds:a,end_seconds:b,execution}=ref.item;
             const frames=item.output?.frames, audio=item.output?.audio;
-            if(item.execution!==execution||item.status!=='completed'||ref.item.status!=='completed'||
+            const requested=ref.item.modalities;
+            const source={fileId:ref.item.file_id??null,videoId:ref.item.video_id??null};
+            if((source.fileId!==null&&!id(source.fileId))||(source.videoId!==null&&!id(source.videoId))||
+                (item.file_id!=null&&item.file_id!==source.fileId)||(item.video_id!=null&&item.video_id!==source.videoId))
+                issues.push('video-source');
+            const received=[...(Array.isArray(frames)&&frames.length?['frames']:[]),...(audio?['audio']:[])];
+            const validRequest=Array.isArray(requested)&&requested.length>0&&requested.length<=2&&
+                new Set(requested).size===requested.length&&requested.every(x=>x==='frames'||x==='audio');
+            if(!validRequest || requested.length!==received.length || !requested.every(x=>received.includes(x)))
+                issues.push('video-modality');
+            if(!['client','server'].includes(execution)||item.execution!==execution||item.status!=='completed'||ref.item.status!=='completed'||
                 !Number.isFinite(a)||a<0||!Number.isFinite(b)||b<=a||
                 !(Array.isArray(frames)&&frames.length||audio)||
                 frames!=null && (!Array.isArray(frames)||frames.some((f,i)=>!Number.isFinite(f?.timestamp_seconds)||
-                    f.timestamp_seconds<a||f.timestamp_seconds>b||i && f.timestamp_seconds<frames[i-1].timestamp_seconds))||
+                    f.timestamp_seconds<a||f.timestamp_seconds>b||i && f.timestamp_seconds<=frames[i-1].timestamp_seconds))||
                 audio!=null && (!Number.isFinite(audio.start_seconds)||audio.start_seconds<a||audio.start_seconds>b))
                 issues.push('video-result');
-            else ranges.push({start:a,end:b,frames:frames?.length??0,audio:Boolean(audio)});
+            else {
+                const count=frames?.length??0;
+                ranges.push({callId:item.call_id,source,start:a,end:b,requestedInterval:[a,b],requested:validRequest?requested:null,
+                    received,frames:count,audio:Boolean(audio),audioStart:audio?.start_seconds??null,
+                    frameTimes:(frames??[]).slice(0,128).map(f=>f.timestamp_seconds),frameTimesTruncated:count>128,
+                    observedDuration:null});
+            }
         }
     }
     if([...calls.values()].some(c=>!c.closed)) issues.push('missing-result');
     if(params.reasoning?.experimental?.persistent && !deadlines.length) issues.push('deadline-unobserved');
     if(calls.size||issues.length||deadlines.length)
         receipt.toolEvidence={state:issues.length?'review':'observed',issues:[...new Set(issues)],clockCount,videoCount,
-            deadlines:deadlines.slice(-4),ranges:ranges.slice(0,32),fullVideoCoverage:false};
+            deadlines:deadlines.slice(-4),deadlineCount:deadlines.length,
+            currentDeadline:issues.some(x=>x.startsWith('deadline'))?null:lastDeadline??null,
+            ranges:ranges.slice(0,32),rangesTruncated:ranges.length>32,fullVideoCoverage:false};
 }

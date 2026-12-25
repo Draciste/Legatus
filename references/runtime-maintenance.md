@@ -84,8 +84,10 @@ transport. It covers Unicode JSON, binary multipart, fragmented SSE,
 partial EOF, an accepted request with lost acknowledgement and a blocked
 preflight. These checks qualify local behavior. Check live access or provider
 behavior separately when relevant.
-The installer expects eight named checks, including Daybreak session
-serialization and SVG acceptance/rejection through the actual output path.
+The installer expects ten named checks, including Daybreak session
+serialization, SVG acceptance/rejection through the actual output path,
+a timed-out accepted request and recovery in fresh processes. These
+use a synthetic transport. A second recovery must reuse the first result.
 Each local qualification command has a 45-second deadline and a 64 KiB report budget. The npm install stage
 has a ten-minute local deadline and can be retained for inspection.
 

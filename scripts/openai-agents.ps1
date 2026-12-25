@@ -38,6 +38,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OpenAiChildEnvironment.ps1')
+. (Join-Path $PSScriptRoot 'OpenAiLocalJson.ps1')
 . (Join-Path $PSScriptRoot 'OpenAiPlatform.ps1')
 $launcherStarted = $false
 try {
@@ -63,7 +64,7 @@ if ($ClientRequestId -and $actionName -notin 'responses.create','responses.multi
 $hasStableText = $PSBoundParameters.ContainsKey('StableInstructionsText')
 if ($StableInstructionsPath -and $hasStableText) { throw 'Supply stable instructions by path or as an existing snapshot.' }
 $workspace = $actionName -in 'workspace.trigger', 'workspace.status'
-$admin = $actionName -in 'admin.usage.audio_speeches','admin.usage.audio_transcriptions','admin.usage.code_interpreter_sessions','admin.usage.decisions','admin.usage.embeddings','admin.usage.file_search_calls','admin.usage.images','admin.usage.moderations','admin.usage.vector_stores','admin.usage.web_search_calls','admin.usage.completions','admin.usage.costs','admin.health.alerts.retrieve','admin.projects.health.alerts.retrieve',
+$admin = $actionName -in 'admin.spend.retrieve','admin.projects.spend.retrieve','admin.projects.rates.list','admin.usage.audio_speeches','admin.usage.audio_transcriptions','admin.usage.code_interpreter_sessions','admin.usage.decisions','admin.usage.embeddings','admin.usage.file_search_calls','admin.usage.images','admin.usage.moderations','admin.usage.vector_stores','admin.usage.web_search_calls','admin.usage.completions','admin.usage.costs','admin.health.alerts.retrieve','admin.projects.health.alerts.retrieve',
     'admin.projects.modelpermissions.retrieve','admin.projects.hostedtoolpermissions.retrieve','admin.projects.tier.retrieve','admin.projects.retention.retrieve','admin.projects.keyexpiry.retrieve','admin.projects.health.rules.list','admin.health.rules.list',
     'admin.projects.watermark.retrieve','admin.watermark.retrieve'
 if ($admin -and $CredentialSource -eq 'WindowsCredentialManager') {
@@ -126,7 +127,6 @@ function Resolve-PathArgument([string]$Value) {
 }
 $stableInstructions = if ($hasStableText) { $StableInstructionsText }
 if ($StableInstructionsPath) {
-    . (Join-Path $PSScriptRoot 'OpenAiLocalJson.ps1')
     $stableInstructions = Read-OpenAiStableInstructions $StableInstructionsPath
 }
 if (($StableInstructionsPath -or $hasStableText) -and
@@ -190,7 +190,10 @@ $start.ArgumentList.Add($entry)
 $start.ArgumentList.Add($sdk)
 Clear-OpenAiChildEnvironment $start -Sdk
 if (!$offline) {
-    $useWindowsStore = !$admin -and $IsWindows -and ($CredentialSource -eq 'WindowsCredentialManager' -or
+    $wifNames = @('LEGATUS_WIF_PROVIDER','LEGATUS_WIF_ACCOUNT','LEGATUS_WIF_PROJECT','LEGATUS_WIF_TOKEN_FILE','LEGATUS_WIF_TYPE')
+    $wif = !$admin -and !$workspace -and @($wifNames | Where-Object { $null -ne [Environment]::GetEnvironmentVariable($_) }).Count -gt 0
+    if ($wif -and $CredentialSource -eq 'WindowsCredentialManager') { throw 'Choose one credential route.' }
+    $useWindowsStore = !$wif -and !$admin -and $IsWindows -and ($CredentialSource -eq 'WindowsCredentialManager' -or
         ($CredentialSource -eq 'Auto' -and (!$workspace -or (!$WorkspaceToken -and !$env:OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN))))
     if ($useWindowsStore) {
         $loadLock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
@@ -212,6 +215,11 @@ if (!$offline) {
             elseif ($useWindowsStore) { [OpenAiWindowsCredentialV2]::LoadWorkspaceAgent() }
         if (!$key -or $key -cmatch '\Ask-') { throw 'A separate Workspace Agents access token is required.' }
         $start.Environment['OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN'] = $key
+    } elseif ($wif) {
+        foreach ($name in $wifNames) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($null -ne $value) { $start.Environment[$name] = $value }
+        }
     } else {
         $key = if ($useWindowsStore) { [OpenAiWindowsCredentialV2]::Load() } else { $env:OPENAI_API_KEY }
         if (!$key -or $key -cnotmatch '\Ask-[A-Za-z0-9_-]{16,}\z') {

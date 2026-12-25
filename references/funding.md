@@ -1,5 +1,8 @@
 # Funding routes and evidence
 
+See [reader discovery and comparison](continuity.md#watch-services-and-access) for refresh sources and revocation.
+
+
 Read `dailyCoverage` for the overall daily-sharing decision. A positive
 observed organization balance, project and model eligibility, a current
 token allowance and an explicit estimate are all needed. Check again

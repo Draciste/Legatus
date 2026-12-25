@@ -360,7 +360,7 @@ Result inventory counts Unicode code points. A `contains` filter accepts up
 to 128, and a permitted result name can have up to 176 before its extension
 (`.json`, `.jsonl`, `.txt`, `.md`). The filesystem may impose tighter limits.
 
-MCP workbench operations read local inputs. A server using the default update policy can independently check for updates. For offline diagnostics set `LEGATUS_UPDATE_MODE=manual` before starting the process. A quiet console alone does not establish offline operation.
+By default MCP workbench operations read local inputs. A server using the default update policy can independently check for updates. For offline diagnostics set `LEGATUS_UPDATE_MODE=manual` before starting the process. A quiet console alone does not establish offline operation.
 
 The stdio MCP server ships with Legatus. Register it as `legatus-mcp` during standard Codex setup
 using the Node executable and an absolute path to `openai-workbench-mcp.mjs` in
@@ -456,8 +456,9 @@ an exact lookup before relying on it. Each segment is sorted separately.
 Cursors belong to the current MCP process and expire after two minutes of
 inactivity. Restart the scan if its directory changes. `hasMore` can include
 unscanned entries. This operation reports metadata without reading file contents.
-Use CLI or file tools when the entire file is needed in one read. The server reads local data and uses no API key
-or remote operations. Use the launchers to submit API work.
+Use CLI or file tools when the entire file is needed in one read. The default tools need no API key.
+[Opt-in recovery](continuity.md#recover-by-id) adds a project-scoped API read
+and saves terminal results on disk. Use the launchers to submit API work.
 
 The stdio server supports the `initialize` handshake for MCP `2024-11-05`,
 `2025-03-26`, `2025-06-18` and `2025-11-25`. Supply `clientInfo` and the
@@ -496,7 +497,7 @@ expected response. The bound includes reasoning and applies only to the
 pilot. The request takes `model`, optional `turns` and `order`. Local options
 are `checkpointPath`, `projectHint` and `timeoutSeconds` (1–3600).
 Choose an appropriate model. An incomplete turn is a failed trial,
-and its partial evidence remains visible. The pilot uses `store=false`,
+and its partial evidence remains visible. By default the pilot uses `store=false`,
 the standard service tier, no tools and one WebSocket. HTTP/SSE sends
 full replayable context. The WebSocket uses the same connection and last
 confirmed response ID with each new input. A lost connection or unknown
@@ -504,7 +505,11 @@ result stops that run. Examine the checkpoint before considering a fresh
 trial. Reversing order with `order = 'websocket-first'` helps check warmup.
 
 Both catalog and discovery mark the pilot as starting metered remote work.
-Its trials are synchronous and use unstored Responses. Check `transportComparable`
+Trials are synchronous. If approved, set `request.recoveryProject` to a
+project ID to **enable storage on both arms** and measure a bounded read
+after a WebSocket disconnect. Inspect the recovery time, expected-answer
+check and separate trial status. Unknown IDs cannot be recovered this way.
+The recovery check never resubmits. Check `transportComparable`
 separately from `comparisonAvailable`. Inspect `reportedModel` and `modelState`
 on each turn before treating the paths as equivalent. Reused response IDs and
 a contradictory parent ID stop the pilot. Compare application JSON

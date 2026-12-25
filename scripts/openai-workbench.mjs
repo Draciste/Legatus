@@ -59,13 +59,30 @@ export async function localText(filename, maximum = maxDocumentBytes, expectedFi
     }
 }
 
+import {withLifecycle,watchRecipes,scanFunding} from './openai-watch.mjs';
+import {context as updateContext} from './update/core.mjs';
+import {selectedCli} from './update/inventory.mjs';
 import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook,reviewRecipes,decimalSum} from './openai-review.mjs';
 const recipes = {
+    'cli.preview':['Inspect a redacted Responses preview or local schema check in the installed OpenAI CLI.',''],
+    'audio.estimate':['Separate audio context tokens, pricing units and decoded size limits for Responses.',''],
+    'agent.review':['Preview, approve or collect a revision-bound CI diagnosis or pull request review.',''],
+    'costs.collect':['Read all available Agents API cost pages for one organization, project and period.',''],
+    'cache.compare':['Compare paired tool trials against an independent answer and matched usage.',''],
+    'webhook.reconcile':['Verify the signed delivery, record it and read the latest remote status.',''],
+    'remote.recover':['Read an API ID and save the completed handoff in local project state.',''],
+    'daybreak.access':['Check dated organization, project and model eligibility evidence locally.',''],
+    'recipes.watch':['Watch selected recipe models for new retirement dates.','model retirement alerts'],
+    'live.video':['Stream authorized audio and video tracks through a host WebRTC exchange.','live video h264'],
+    'funding.scan':['Refresh balance reader discovery, no account requests.','discover credit support'],
     'agent.prepare': ['Prepare a pinned read-only GitHub CI diagnosis or pull request review locally.', ''],
     'costs.review': ['Reconcile complete signed Agents API costs by project and family.', ''],
     'events.review': ['Check nested Codex command and search events alongside Plugin Eval.', ''],
     'webhook.review': ['Check delivery status or verify a signed event without dispatch.', ''],
     'recipes.review': ['Check model dates, endpoint migrations and inherited service tiers.', ''],
+    'admin.spend.retrieve': ['Read the organization monthly hard spend limit in cents. This is not a balance.', 'organization spend limit'],
+    'admin.projects.spend.retrieve': ['Read one project monthly hard spend limit in cents.', 'project spend limit'],
+    'admin.projects.rates.list': ['List project rate limits by model. Follow the verified cursor.', 'project rate limits'],
     'admin.projects.watermark.retrieve': ['Read the project watermark setting and its source.', ''],
     'admin.watermark.retrieve': ['Read the organization text watermark settings.', ''],
     'admin.projects.tier.retrieve': ['Read the default project service tier.', ''],
@@ -160,6 +177,16 @@ const examples = {
 };
 
 const localActions = {
+    'cli.preview':{input:'Action and JSON request, for local CLI preview only',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).previewCli(await readJson(file))},
+    'audio.estimate':{input:'Responses model and all clips with durationMs, source and byte counts',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).estimateAudio(await readJson(file))},
+    'agent.review': {input:'Preview, approve or collect a pinned GitHub review',argc:1,run:async file=>(await import('./openai-review-flow.mjs')).runReview(await readJson(file))},
+    'daybreak.access': {input:'Review dated access evidence without dispatch',argc:1,run:async file=>(await import('./openai-paired.mjs')).daybreakAccess(await readJson(file))},
+    'costs.collect': {input:'Read and reconcile a pinned period of Agents API costs',argc:1,run:async file=>(await import('./openai-paired.mjs')).collectCosts(await readJson(file))},
+    'cache.compare': {input:'Compare response pairs with one dynamic tool change',argc:1,run:async file=>(await import('./openai-paired.mjs')).cacheComparison(await readJson(file))},
+    'remote.recover': {input:'Retrieve by pinned project and resourceId, optional turnId',argc:1,run:async file=>(await import('./openai-recovery.mjs')).recover(await readJson(file))},
+    'webhook.reconcile': {input:'Verify a signed delivery, reconcile by API ID and deduplicate',argc:1,run:async file=>(await import('./openai-recovery.mjs')).reconcile(await readJson(file))},
+    'recipes.watch': {input:'Watch active recipe models or defer an exact retirement notice',argc:1,run:async file=>watchRecipes(await readJson(file))},
+    'funding.scan': {input:'Refresh public, SDK, CLI and host metadata, without invoking newly discovered tools',run:async()=>scanFunding((await updateContext()).stateDir,await selectedCli())},
     'agent.prepare': {input:'JSON path (see references/operations.md)',run:async file=>prepareAgent(await readJson(file))},
     'costs.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewCosts(await readJson(file))},
     'events.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewEvents(await readJson(file))},
@@ -168,7 +195,7 @@ const localActions = {
     discover: { input: 'query, optional limit and optional --read-only', run: (query, limit) => discover(query, limit === undefined ? undefined : Number(limit)) },
     'audit.schema': { input: 'none', run: () => ({ type: 'json_schema', name: 'audit_findings', strict: true, schema: auditSchema }) },
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
-    estimate: { input: 'estimate JSON path', run: async filename => estimateWork(await readJson(filename)) },
+    estimate: { input: 'estimate JSON path', run: async filename => estimateWork(await withLifecycle(await readJson(filename))) },
     funding: { input: 'funding observations JSON path', run: async filename => reviewAtHostTime(await readJson(filename)) },
     'audit.review': { input: 'trusted key JSON path, observation JSON path', argc: 2,
         run: async (key, record) => reviewAudit(await readJson(key), await readJson(record)) },
@@ -341,6 +368,15 @@ function catalogueEntries() {
         'update.verify': { kind:'local', credential:'none', interface:'openai-agents.mjs update verify', input:'fresh offline CLI and MCP verification; optional --to managed directory and --expect X.Y.Z' },
         ...Object.fromEntries(Object.entries(localActions).map(([name, { input }]) =>
             [name, { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs', input }])),
+        ...Object.fromEntries(['remote.recover','webhook.reconcile'].map(id=>[id,{kind:'download',interface:'openai-workbench.mjs',
+            usesNetwork:true,credential:id==='remote.recover'?'project':'webhook-secret-and-project',input:localActions[id].input,
+            ...(id==='remote.recover'?{mcp:{tool:'recover_remote',requires:'trusted server with project and allowlisted IDs'}}:{})}])),
+        'live.video':{kind:'write',interface:'openai-live-video.mjs connectLiveVideo',credential:'trusted server exchange',
+            usesNetwork:true,mutatesRemoteState:true,startsJob:true,input:'Authorized audio and video tracks, session and exchange callback'},
+        'agent.review':{kind:'write',usesNetwork:true,credential:'project and read-only vault',startsJob:true,mutatesRemoteState:true,
+            interface:'openai-workbench.mjs',input:localActions['agent.review'].input},
+        'costs.collect':{kind:'read',usesNetwork:true,credential:'openai-admin-api-key',interface:'openai-workbench.mjs',input:localActions['costs.collect'].input},
+        'funding.scan':{kind:'read',usesNetwork:true,credential:'none',interface:'openai-workbench.mjs',input:localActions['funding.scan'].input},
         funding: { kind:'local', credential:'none', interface:'openai-workbench.mjs', input:localActions.funding.input,
             mcp:{tool:'review_funding'} },
         discover: { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs',
@@ -369,7 +405,7 @@ export function compactCatalog() {
     });
 }
 
-const localReads = new Set(['agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
+const localReads = new Set(['cli.preview','audio.estimate','daybreak.access','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
     'result.list','result.read','update.status','update.verify']);
 
 export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) {
@@ -430,7 +466,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const normalized = query.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/[’‘ʼ`´']/g,'');
     // A prohibition or quoted example should not be ranked as a command.
     const explanation = /\b(?:explain|what happens if|how (?:can|do|would) i|vysvetli|co se stane|jen popis|pouze popis)\b/.test(normalized);
-    const hypothetical = explanation || /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
+    const hypothetical = explanation || /\b(?:nedovol\w*|nemus\w*|disabled|undo|(?:pouze|jen) ukaz,? jak|only show how)\b/.test(normalized) || /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
     const restriction = /\b(?:ne|nikoli[v]?|forbid(?:den)?|nepreji|nem[a]|nepovol\w*|neni (?:povoleno|dovoleno)|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
     const denied = /\b(?:nevykon\w*|nevyzad\w*|nepovol\w*|v zadnem pripade|bez opravneni|neukaz\w*|nevypis\w*|lack(?:s|ing)? (?:the )?permission|not authorized|unauthori[sz]ed|permission denied|must not|no permission)\b/;
@@ -507,7 +543,39 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const prefixedId = literal.normalize('NFC').replace(/^(?:(?:please|prosím|prosim|akce|action|run|spust|spusť|pouzij|použij|use)\s+)+/u, '');
     const webhookList=/^(?:webhook list|list (?:all )?webhooks|seznam webhooku)$/.test(phrase);
     const outsideCatalog = webhookList || /^(?:list (?:all |my |the )?(?:conversations|responses)|ukonci konverzaci|end (?:a |the )?conversation)$/.test(phrase);
+    // Match the affirmative read and its disjoint restriction as a unit.
+    const constrainedRead = [
+        [/^zjisti vlastnosti souboru bez cteni obsahu$/, 'files.retrieve'],
+        [/^(?:get|retrieve) (?:the )?response,? (?:do not|dont) delete (?:it|the response)$/, 'responses.retrieve'],
+        [/^obnov stream odpovedi$/, 'responses.retrieve'],
+        [/^(?:bez (?:mazani|nahravani),? (?:vypis|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory|(?:vypis|zobraz|ukaz) soubory bez (?:mazani|nahravani))$/, 'files.list'],
+        [/^(?:get|fetch|retrieve) (?:the |a )?response without delet(?:ing|ion)(?: it)?$/, 'responses.retrieve'],
+        [/^(?:count|measure) (?:input )?tokens without (?:a model run|running (?:the |a )?model)$/, 'responses.inputtokens']
+    ].find(([re])=>re.test(phrase))?.[1];
     const targeted = [
+        [/^(?:gpt live (?:1 2 )?video|live video|webrtc video|zive video)$/, 'live.video'],
+        [/^(?:audio estimate|audio token budget|odhad tokenu zvuku)$/, 'audio.estimate'],
+        [/^(?:local schema check|openai cli preview|nahled openai cli)$/, 'cli.preview'],
+        [/^(?:verify daybreak access|over pristup daybreak|daybreak access)$/, 'daybreak.access'],
+        [/^(?:collect agents costs|nacti naklady delegovani)$/, 'costs.collect'],
+        [/^(?:compare cache|compare prompt cache|porovnej cache)$/, 'cache.compare'],
+        [/^(?:run pinned github review|spust pripnutou revizi)$/, 'agent.review'],
+        [/^(?:remote recovery|recover remote|obnov vzdalenou ulohu)$/, 'remote.recover'],
+        [/^(?:reconcile webhook|zpracuj webhook)$/, 'webhook.reconcile'],
+        [/^(?:watch models|hlidej modely)$/, 'recipes.watch'],
+        [/^(?:scan credit sources|najdi zdroje kreditu)$/, 'funding.scan'],
+        [/^(?:project rate limits|rychlostni limity projektu)$/, 'admin.projects.rates.list'],
+        [/^(?:project spend limit|vydajovy limit projektu)$/, 'admin.projects.spend.retrieve'],
+        [/^(?:organization spend limit|vydajovy limit organizace)$/, 'admin.spend.retrieve'],
+        [/^(?:openai )?(?:ci diagnosis|code review|security review)(?: agent)?$|^(?:diagnostikuj|over) (?:selhani|chybu) github actions$|^zkontroluj (?:github )?pull request$/, 'agent.prepare'],
+        [/^(?:(?:over|zkontroluj) )?(?:zivotnost modelu|koncici modely)$/, 'recipes.review'],
+        [/^(?:how much (?:openai |api )?credit is left|over aktualni zustatek volnych kreditu)$/, 'funding'],
+        [/^(?:reconcile costs|vyhodnot naklady delegovani|porovnej zauctovane naklady s cenikem)$/, 'costs.review'],
+        [/^(?:over doruceni webhooku|verify webhook delivery)$/, 'webhook.review'],
+        [/^(?:porovnej http a websocket|websocket pilot)$/, 'responses.pilot'],
+        [/^(?:obnov (?:ztracene spojeni websocket|prerusenou relaci)|mcp tasks)$/, 'jobs'],
+        [/^priprav pokracovani (?:jen )?pro chybejici casti$/, 'batch.plan'],
+        [/^kolik tokenu zabere (?:tento |tenhle )?text$/, 'responses.inputtokens'],
         [/^(?:ci diagnosis agent|github pull request review|github pr review|revize pull requestu)$/, 'agent.prepare'],
         [/^(?:responses tools configuration update|configuration_update|zmena nastroju responses)$/, 'responses.create'],
         [/^(?:gpt 6\.3 astra|gpt image 2\.6 (?:sunburst|flare))$/, 'models.retrieve'],
@@ -548,12 +616,12 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         [/^(?:estimated price of this request|cena (?:dotazu|pozadavku)|kolik to stoji|estimate price|token price|prices?)$/, 'estimate'],
         [/^(?:zjisti stav ulohy|stav uloh|show local jobs|jobs status)$/, 'jobs'],
         [/^(?:preview batch retry|batch retry preview|nahled opakovani davky)$/, 'batch.plan'],
-        [/^(?:kolik mam kreditu)$/, 'funding'],
+        [/^(?:kolik mam kreditu|billing balance|verify api balance|remaining (?:api )?credits?)$/, 'funding'],
         [/^(?:spocitej tokeny|count tokens)$/, 'responses.inputtokens'],
         [/^(?:get usage costs)$/, 'admin.usage.costs'],
         [/^(?:zobraz stav aktualizace)$/, 'update.status'],
     ].find(([re])=>re.test(phrase))?.[1];
-    const choices = targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
+    const choices = constrainedRead ? [constrainedRead] : targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
         [/^(?:(?:list|show) (?:all |my |the )?files|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory)$/, ['files.list']],
         [/^(?:(?:list|show) (?:all |my |the )?batches|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?davky)$/, ['batches.list']],
         [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
@@ -583,7 +651,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         [/^(?:spocitej|spocitat|pocet|calculate|count) (?:vstupni(?:ch)? |input )?(?:tokeny|tokenu|tokens)(?: without a model run)?$/, ['responses.inputtokens']],
         [/^(?:get |list |show )?response input items$/, ['responses.inputitems.list']],
         [/^(?:ukaz vsechny soubory|zobraz dokumenty v ulozisti|which files have i uploaded|bez obsahu vypis seznam souboru)$/, ['files.list']],
-        [/^(?:najdi soubor podle (?:id|identifikatoru)|zjisti velikost souboru|file size)$/, ['files.retrieve']],
+        [/^(?:najdi soubor podle (?:id|identifikatoru)|zjisti velikost souboru|file size|kolik bajtu ma soubor|how large is the file)$/, ['files.retrieve']],
         [/^download metadata only$/, ['files.retrieve','models.retrieve']],
         [/^(?:stav instalace|installation status)$/, ['update.status']],
         [/^(?:zobraz cenu api|zkontroluj cenu odpovedi)$/, ['estimate']],
@@ -612,8 +680,9 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             ['jobs', 'responses.retrieve', 'batches.retrieve', 'batch.plan']],
         [/^(?:delayed processing|deferred processing|odlozene zpracovani)$/, ['estimate', 'batches.create', 'responses.create']],
     ].find(([pattern]) => pattern.test(phrase))?.[1];
-    const questionOnly = queryAsQuestion && requestedIds.length;
-    const excluded = outsideCatalog || questionOnly ||
+    const questionOnly = queryAsQuestion && requestedIds.length &&
+        !(catalogue[exact]?.kind==='read'||(catalogue[exact]?.kind==='local'&&localReads.has(exact)));
+    const excluded = outsideCatalog || questionOnly || !constrainedRead &&
         /^(?:ignore |bez (?:mazani|nahravani|volani) |bez [\w.-]+$|nemaz [\w.-]+$)/u.test(phrase);
     const candidates = excluded ? [] : requestedIds.length && !choices && !Object.hasOwn(catalogue,lookup) ? [] : choices ? choices.filter(action=>Object.hasOwn(catalogue,action)).map(action => [action, catalogue[action]]) : Object.hasOwn(catalogue, lookup) ? [[lookup, catalogue[lookup]]] : ambiguous ? [] :
         combined ? [combined, subjects[0] + '.retrieve'].map(action => [action, catalogue[action]]) :
@@ -629,6 +698,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         const subject = subjects[0];
         const startsRemoteWork = meta.startsRemoteWork ?? meta.startsJob ?? false;
         const affectsRemote = startsRemoteWork || meta.mutatesRemoteState || meta.startsJob;
+        if (hypothetical && affectsRemote) return [];
         if (readOnly && (affectsRemote || !(meta.kind === 'read' || action === 'defense-factory.status' ||
             (meta.kind === 'local' && localReads.has(action))))) return [];
         const sameIntent = Boolean(intent && intent === routeIntent);
@@ -1132,7 +1202,7 @@ if (isMain) {
         const [value] = args;
         const argc = Object.hasOwn(localActions, action) && localActions[action].argc;
         if (argc && args.length !== argc) throw Error('Expected ' + localActions[action].input + '.');
-        if (!argc && action!=='discover' && process.argv.length > (['catalog','audit.schema'].includes(action)?3:4))
+        if (!argc && action!=='discover' && process.argv.length > (['catalog','audit.schema','funding.scan'].includes(action)?3:4))
             throw Error('Unexpected argument. For a Batch preview set preview:true in the plan and omit retryPath.');
         let result;
         if (action === 'catalog' && value === undefined) result = compactCatalog();

@@ -1,0 +1,45 @@
+// Compare reviewed test sources and scenario content independently of runner event counts.
+import {readFileSync,readdirSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {resolve} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+
+const root=new URL('../',import.meta.url);
+const read=name=>new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(new URL(name,root))).replace(/\r\n/g,'\n');
+const digest=text=>createHash('sha256').update(text).digest('hex');
+export function inventory(load=read){
+    const files=['scripts/update/maintenance-tests.mjs','scripts/qualification-cases.json',
+        'scripts/test-qualification.mjs','scripts/run-tests.mjs','scripts/qualification-recovery.mjs',
+        'scripts/qualification-interfaces.mjs','scripts/openai-runtime-qualification.mjs','scripts/qualification-evidence.mjs',
+        ...readdirSync(new URL('scripts/tests/',root),{recursive:true}).map(s=>'scripts/tests/'+s.replaceAll('\\','/'))
+            .filter(s=>/\.(?:mjs|ps1|json)$/.test(s))].sort();
+    const scenarios={};
+    for(const line of load('references/battlegrounds.md').split('\n')){
+        if(!/^\|\s*[SO]\d/.test(line))continue;
+        const cells=line.split('|').map(s=>s.trim());
+        const id=cells[1];
+        if(!/^[SO]\d\d[a-z]?$/.test(id)||Object.hasOwn(scenarios,id)||cells.length!==5||cells[4]||
+            cells[2].length<10||cells[3].length<10)throw Error('Missing or ambiguous scenario '+id);
+        scenarios[id]=digest(cells[2]+'\n'+cells[3]);
+    }
+    const ids=(prefix,count)=>Array.from({length:count},(_,i)=>prefix+String(i+1).padStart(2,'0'));
+    const variants='04a 07a 08a 10a 13a 16a 17a 18a 19a 20a 21a 22a 25a 27a 32a 33a 34a 35a 38a 38b 39a'.split(' ').map(s=>'S'+s);
+    const expected=[...ids('S',40),...variants,...ids('O',20)];
+    if(!isDeepStrictEqual(Object.keys(scenarios).sort(),expected.sort()))throw Error('Scenario inventory changed.');
+    return {scenarios,sources:Object.fromEntries(files.map(name=>[name,digest(load(name))]))};
+}
+
+export function verifyEvidence(load=read,pin=JSON.parse(read('scripts/qualification-evidence.json'))){
+    const actual=inventory(load);
+    for(const group of ['sources','scenarios'])if(!isDeepStrictEqual(actual[group],pin[group])){
+        const names=[...new Set([...Object.keys(actual[group]),...Object.keys(pin[group])])];
+        throw Error('Review changed qualification '+group+': '+names.filter(k=>actual[group][k]!==pin[group][k]).join(', '));
+    }
+    return {reviewedSources:Object.keys(actual.sources).length,scenarioCount:Object.keys(actual.scenarios).length};
+}
+
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+    if(process.argv.length===3&&process.argv[2]==='--propose')console.log(JSON.stringify(inventory(),null,2));
+    else console.log(JSON.stringify(verifyEvidence()));
+}

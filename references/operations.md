@@ -6,6 +6,9 @@ They use fictional data. Keep real receipts, event bodies and credentials
 outside the repository. Review current [API documentation](https://developers.openai.com/api/reference/)
 before dispatch. The examples below make no API calls.
 
+For online paths see [approval, result recovery and measurement](continuity.md).
+Keep the offline checks below available even without a webhook receiver or vault.
+
 ## Prepare a GitHub diagnosis
 
 `node scripts/openai-workbench.mjs agent.prepare run.json`
@@ -156,8 +159,8 @@ use a separate input with the exact raw UTF-8 body as `payload`, an object
 `headers` with only `webhook-id`, `webhook-signature`, `webhook-timestamp`,
 the original `expectedId` and an array `seen` of known delivery and event
 IDs. Provide `OPENAI_WEBHOOK_SECRET` locally. The SDK checks the signature
-and freshness before event parsing. The caller owns durable deduplication
-and ordering. Retrieve the current resource before acting on an event.
+and freshness before event parsing. For this offline check the caller owns durable deduplication
+and ordering. Use [webhook.reconcile](continuity.md#recover-by-id) to record verified events and check remote state. Retrieve the current resource before acting on an event.
 This command opens no listener and sends no acknowledgements.
 
 With an explicitly configured checkpoint directory, MCP clients negotiating
@@ -169,6 +172,7 @@ Normal reads remain available. On restart use the original `resp_`,
 same filter. The filter selects a checkpoint's next recovery ID. An empty
 page leaves the job unverified. A completed scan cannot certify remote work.
 Use the appropriate retrieve call to verify its state.
+The optional [recover_remote](continuity.md#recover-by-id) tool also supports Tasks.
 
 ## Check indexed files and skill versions
 

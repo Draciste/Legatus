@@ -59,6 +59,17 @@ async function npmRows(directory, available) {
   }
   return out;
 }
+async function doctorFile(relative) {
+  if(process.platform!=='win32'||!path.isAbsolute(process.env.LOCALAPPDATA??''))return null;
+  try {
+    const file=path.join(process.env.LOCALAPPDATA,'Programs',relative);
+    await access(file);
+    return file;
+  } catch { return null; }
+}
+export async function selectedCli(){
+  return (await doctorFile('OpenAI-CLI/bin/openai.exe'))??binary('openai');
+}
 async function binary(name) {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute)) {
     const file = path.join(dir, process.platform === 'win32' ? name + '.exe' : name);
@@ -188,10 +199,13 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
       ['openai', 'openai/openai-cli', true],
       ['codex-security', 'openai/codex-security', false]
     ]) {
-      const file = await binary(name);
+      const active=name==='openai'?await doctorFile('OpenAI-CLI/bin/openai.exe'):null;
+      const pathFile=await binary(name);
+      const file=active??pathFile;
       const row = {
         name: name === 'openai' ? 'OpenAI CLI' : name,
-        owner: 'selected executable on PATH',
+        owner: active?'OpenAI-CLI user installation':'selected executable on PATH',
+        ...(active && pathFile && active.toLowerCase()!==pathFile.toLowerCase()?{alternateOnPath:pathFile}:{}),
         required: req,
         source: file,
         installed: null,
@@ -220,12 +234,14 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
       }
       rows.push(row);
     }
+    const tokenizer=await doctorFile('OpenAI-Tiktoken/.venv/Scripts/python.exe');
     const interpreter =
-      process.env.LEGATUS_UPDATE_PYTHON ||
+      process.env.LEGATUS_UPDATE_PYTHON || tokenizer ||
       (await binary(process.platform === 'win32' ? 'python' : 'python3'));
     const py = {
       name: 'tiktoken',
-      owner: 'selected Python environment',
+      owner: tokenizer && interpreter===tokenizer?'OpenAI-Tiktoken user installation':'selected Python environment',
+      ...(tokenizer && tokenizer!==interpreter?{doctorInterpreter:tokenizer,selection:'explicit-override'}:{}),
       probe: 'isolated distribution metadata, not tokenizer execution',
       doctorScope: process.platform === 'win32' ? 'OpenAI-Tiktoken private venv, cached o200k_base known answer' : 'not probed',
       required: false,

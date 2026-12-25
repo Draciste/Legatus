@@ -712,7 +712,10 @@ With GPT-6.3 Astra use a supported fixed effort from `low` through `max`.
 For [persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
 use `{"experimental":{"persistent":{"deadline":"24h"}}}` as `reasoning`,
 omit `effort` and include `{"type":"clock"}` in `tools`. Check the observed
-deadline and completion reason. Waiting for tools consumes time. When moving a
+deadline and completion reason. A new `turn_start` may change the deadline.
+Check the ordered history and `currentDeadline` before using it. Waiting for tools consumes time.
+For video inspection distinguish the requested interval from frame points
+and audio start times. Review missing modalities and uncertain coverage. When moving a
 saved agent off Ultrafast, explicitly choose a compatible tier. Recheck
 regional availability before changing service tier or model.
 
@@ -722,5 +725,5 @@ JSON and mismatches require separate review. For Decisions triage, include
 known positive and negative controls and inspect a sample of rejected cases
 against the original evidence. Recheck the [current question limit](https://developers.openai.com/api/docs/guides/decisions).
 If available, the official OpenAI CLI's `schema check` can add a local
-diagnostic. Neither a schema check nor a request preview proves acceptance
+diagnostic. See [local CLI previews and audio estimates](continuity.md#local-previews-and-audio-planning). Neither a schema check nor a request preview proves acceptance
 of an actual request or its price.

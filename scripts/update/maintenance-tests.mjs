@@ -308,8 +308,8 @@ function fixtureStage(failure) {
         [product.cli]:
           'const action=process.argv[2];'+
           'const reply=action==="doctor"?'+JSON.stringify({version:v,ready:true,sdk:'7.74.0',actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true})+
-          ':action==="qualify"?'+JSON.stringify({version:v,sdk:'7.74.0',networkUsed:false,syntheticRequests:8,
-            passed: broken==='runtime'?['exact-json']:['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation']})+
+          ':action==="qualify"?'+JSON.stringify({version:v,sdk:'7.74.0',networkUsed:false,syntheticRequests:11,
+            passed: broken==='runtime'?['exact-json']:['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery']})+
           ':'+
           JSON.stringify({ name: product.name, version: broken === 'cli' ? '0.1.0' : v }) +
           ';console.log(JSON.stringify(reply));',
@@ -1234,8 +1234,8 @@ test('SDK qualification requires the same runtime and all distinct offline cases
   const {checkQualification}=await import('./process.mjs');
   const version='0.1.23', sdk='7.74.0';
   const doctor={version,sdk,ready:true,actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true};
-  const smoke={version,sdk,networkUsed:false,syntheticRequests:8,passed:['exact-json','multipart-bytes','split-utf8-sse',
-    'partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation']};
+  const smoke={version,sdk,networkUsed:false,syntheticRequests:11,passed:['exact-json','multipart-bytes','split-utf8-sse',
+    'partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery']};
   for(const candidate of ['7.69.0',sdk,'7.75.0'])
     assert.equal(checkQualification(version,{...doctor,sdk:candidate},{...smoke,sdk:candidate}).sdk,candidate);
   for(const delta of [{version:'0.1.20'},{sdk:'7.73.0'},{networkUsed:0},{syntheticRequests:'8'},{syntheticRequests:7},

@@ -1,0 +1,166 @@
+[
+  [
+    "obnov nedokončenou dávku",
+    "batch.plan"
+  ],
+  [
+    "připrav pokračování jen pro chybějící části",
+    "batch.plan"
+  ],
+  [
+    "obnov nedokončený batch",
+    "batch.plan"
+  ],
+  [
+    "obnov nedokončenou dávku prosím",
+    "batch.plan"
+  ],
+  [
+    "batch.plan",
+    "batch.plan"
+  ],
+  [
+    "openai-ci-v1",
+    "agent.prepare"
+  ],
+  [
+    "diagnose failed GitHub Actions run",
+    "agent.prepare"
+  ],
+  [
+    "OpenAI CI Diagnosis",
+    "agent.prepare"
+  ],
+  [
+    "CI Diagnosis",
+    "agent.prepare"
+  ],
+  [
+    "diagnostika GitHub Actions",
+    "agent.prepare"
+  ],
+  [
+    "Diagnostikuj selhání GitHub Actions",
+    "agent.prepare"
+  ],
+  [
+    "openai-code-review-v1",
+    "agent.prepare"
+  ],
+  [
+    "OpenAI Code Review",
+    "agent.prepare"
+  ],
+  [
+    "GitHub pull request review",
+    "agent.prepare"
+  ],
+  [
+    "Zkontroluj pull request",
+    "agent.prepare"
+  ],
+  [
+    "agent.prepare",
+    "agent.prepare"
+  ],
+  [
+    "končící modely",
+    "recipes.review"
+  ],
+  [
+    "model shutdowns",
+    "recipes.review"
+  ],
+  [
+    "ověř životnost modelu",
+    "recipes.review"
+  ],
+  [
+    "zkontroluj končící modely",
+    "recipes.review"
+  ],
+  [
+    "recipes.review",
+    "recipes.review"
+  ],
+  [
+    "zkontroluj zůstatek kreditů",
+    "funding"
+  ],
+  [
+    "zůstatek kreditů",
+    "funding"
+  ],
+  [
+    "ověř aktuální zůstatek volných kreditů",
+    "funding"
+  ],
+  [
+    "zůstatek kreditů",
+    "funding"
+  ],
+  [
+    "funding",
+    "funding"
+  ],
+  [
+    "costs.review",
+    "costs.review"
+  ],
+  [
+    "reconcile costs",
+    "costs.review"
+  ],
+  [
+    "vyhodnoť náklady delegování",
+    "costs.review"
+  ],
+  [
+    "porovnej zaúčtované náklady s ceníkem",
+    "costs.review"
+  ],
+  [
+    "webhook.review",
+    "webhook.review"
+  ],
+  [
+    "verify webhook",
+    "webhook.review"
+  ],
+  [
+    "ověření webhooku",
+    "webhook.review"
+  ],
+  [
+    "ověř doručení webhooku",
+    "webhook.review"
+  ],
+  [
+    "responses.pilot",
+    "responses.pilot"
+  ],
+  [
+    "porovnej HTTP a WebSocket",
+    "responses.pilot"
+  ],
+  [
+    "WebSocket pilot",
+    "responses.pilot"
+  ],
+  [
+    "list local jobs",
+    "jobs"
+  ],
+  [
+    "obnov ztracené spojení WebSocket",
+    "jobs"
+  ],
+  [
+    "obnov přerušenou relaci",
+    "jobs"
+  ],
+  [
+    "MCP Tasks",
+    "jobs"
+  ]
+]

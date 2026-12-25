@@ -123,8 +123,10 @@ export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
             throw error;
         });
         check(rejected.exit===1 && rejected.last?.receipt?.httpStatus===200 && missing && calls===8,'invalid SVG rejection');
-        return { passed: ['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight',
-            'daybreak-session-json','svg-validation'], syntheticRequests: calls, networkUsed: false };
+        const {exerciseRecovery}=await import('./qualification-recovery.mjs');
+        const recovery=await exerciseRecovery(sdkRoot);
+        return {recovery, passed: ['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight',
+            'daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery'], syntheticRequests: calls+recovery.syntheticRequests, networkUsed: false };
     } finally {
         process.exitCode=priorExit;
         for (const filename of [file, image, invalidImage]) {

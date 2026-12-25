@@ -25,6 +25,7 @@ export function prepareAgent(plan) {
     if(scope==='changed')return {scope,target,dispatch:false,next:'refresh-target'};
     const url='https://github.com/'+repository+(ci?'/actions/runs/'+runId+'/attempts/'+attempt:'/pull/'+pull);
     const task=ci?'Diagnose this completed GitHub Actions run. Compare earlier successes and retries, including other OS jobs. Distinguish runner setup, tests and changes. Cite the exact job, step and log evidence.':
+        kind==='security'?'Review only the authorized diff for defensive remediation. Check the target revision, identify relevant safeguards and cite evidence. Do not execute code or publish findings.':
         'Review this pull request from merge base to head. Check the base tip, head and file count. Cite affected files, changes, impact and verification limits.';
     return {scope,target,dispatch:false,requiresReview:true,invocation:{action:'sessions.create',request:{
         agent_id:templateIds[kind],environment:{type:'none'},vault_ids:[vaultId],spend_control:{limit:limitCents},

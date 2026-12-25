@@ -22,6 +22,7 @@ import { runLiveAudio } from './openai-live.mjs';
 import { runResponsesPilot } from './openai-responses-pilot.mjs';
 import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } from './openai-responses-steer.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
+import {identityConfig} from './openai-recovery.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { visibleText, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
@@ -124,8 +125,12 @@ for (const [label,name] of projectSettings) {
 expose('admin.watermark',{retrieve:[read]},'admin.organization.textWatermarking');
 expose('admin.health.rules',{list:[read,false,true]},'admin.organization.health.alertRules');
 expose('admin.projects.health.rules',{list:[read,true,true]},'admin.organization.projects.health.alertRules');
+expose('admin.spend',{retrieve:[read]},'admin.organization.spendLimit');
+expose('admin.projects.spend',{retrieve:[read,true]},'admin.organization.projects.spendLimit');
+operations.set('admin.projects.rates.list',{sdkPath:'admin.organization.projects.rateLimits',method:'listRateLimits',kind:read,id:true,params:true,required:[]});
+const limitActions=new Set(['admin.spend.retrieve','admin.projects.spend.retrieve','admin.projects.rates.list']);
 const rulesActions=new Set(['admin.health.rules.list','admin.projects.health.rules.list']);
-const adminActions = new Set([...adminUsageActions, ...adminAlertActions,...settingsActions,...rulesActions,'admin.watermark.retrieve']);
+const adminActions = new Set([...adminUsageActions, ...adminAlertActions,...settingsActions,...rulesActions,...limitActions,'admin.watermark.retrieve']);
 const providerWorkActions = new Set([
     'responses.compact', 'decisions.create', 'embeddings.create', 'moderations.create', 'provenance.create',
     'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
@@ -541,7 +546,12 @@ function parseInvocation(invocation) {
         (typeof cacheBaseline !== 'string' || !/^resp_[A-Za-z0-9_-]{1,251}$/.test(cacheBaseline))) {
         throw Error('Prompt-cache diagnostics require a valid baseline response ID.');
     }
-    if ((settingsActions.has(action)||action==='admin.projects.health.rules.list') &&
+    if(action==='admin.projects.rates.list' &&
+        (Object.keys(params).some(k=>!['after','limit'].includes(k)) ||
+         params.after!==undefined && !identifier(params.after) ||
+         params.limit!==undefined && (!Number.isSafeInteger(params.limit)||params.limit<1||params.limit>100)))
+        throw Error('Use an after cursor and limit from 1 to 100.');
+    if ((settingsActions.has(action)||action==='admin.projects.health.rules.list'||limitActions.has(action)&&action!=='admin.spend.retrieve') &&
         !/^proj_[A-Za-z0-9_-]{1,250}$/.test(id)) throw Error('Supply the project ID (proj_…).');
     if (action==='skills.versions.content.retrieve' && (typeof id!=='string' || !/^[1-9][0-9]{0,15}$/.test(id) ||
         Object.keys(params).some(k=>!['skill_id','expected_sha256'].includes(k)) ||
@@ -1677,6 +1687,28 @@ function verifyResult(action, id, params, result, operation, receipt) {
           ['failed', 'cancelled', 'expired', 'incomplete'].includes(result.status) && identifier(result.id))) {
         throw Error('API result contains an error alongside a success envelope.');
     }
+    if(limitActions.has(action)){
+        const valid=n=>Number.isSafeInteger(n)&&n>=0;
+        if(action==='admin.projects.rates.list'){
+            const rows=result.data, next=rows?.at?.(-1)?.id;
+            if(result.object!=='list'||!Array.isArray(rows)||typeof result.has_more!=='boolean'||
+                new Set(rows.map(row=>row?.id)).size!==rows.length||
+                rows.some(row=>row?.object!=='project.rate_limit'|| !identifier(row.id)|| !safeModel(row.model)||
+                    row.project_id!=null&&row.project_id!==id||row.id===params.after||
+                    !valid(row.max_requests_per_1_minute)||!valid(row.max_tokens_per_1_minute))||
+                result.last_id!=null&&result.last_id!==next||result.has_more&&!next)
+                throw Error('Invalid rate limit page, project or cursor.');
+            receipt.rateLimits={projectId:id,scope:'request-only',models:rows.length};
+            return {hasMore:result.has_more,nextPage:result.has_more?next:null};
+        }
+        const scope=action==='admin.spend.retrieve'?'organization':'project';
+        if(result.object!==scope+'.spend_limit'||result.interval!=='month'||result.currency!=='USD'||
+            !valid(result.threshold_amount)||!['inactive','enforcing'].includes(result.enforcement?.status)||
+            result.project_id!=null&&result.project_id!==id) throw Error('Invalid spend limit scope or terms.');
+        receipt.spendLimit={scope,projectId:id??null,cents:result.threshold_amount,interval:'month',
+            currency:'USD',enforcement:result.enforcement.status,remainingCredit:null};
+        return;
+    }
     if (action==='admin.watermark.retrieve') {
         if(result.object!=='organization.text_watermarking' || !Array.isArray(result.enabled_model_ids) ||
             !result.enabled_model_ids.every(v=>safeModel(v))) throw Error('Unexpected organization watermark settings.');
@@ -2608,7 +2640,7 @@ export function operationCatalog() {
     catalog['workspace.status'] = { kind: read, id: true, parameters: true, required: ['run_id'], credential: 'workspace-access-token',
         statusIssue: 'receipt.workspaceStatusIssue' };
     catalog['responses.pilot'] = { kind: 'pilot', id: false, parameters: true, required: ['model'],
-        optional: ['turns', 'order'], localOptions: pilotOptions, timeoutRangeSeconds: [1, 3600],
+        optional: ['turns', 'order', 'recoveryProject'], persistsRemoteResponse:'only with explicit recoveryProject', localOptions: pilotOptions, timeoutRangeSeconds: [1, 3600],
         syntheticOnly: true, syntheticInput: true, providerMetered: true };
     catalog['responses.steer'] = { kind: write, id: false, parameters: true, required: ['response'],
         optional: ['steer_input'], localOptions: steerOptions, transport: 'Responses WebSocket',
@@ -2638,7 +2670,7 @@ export function operationCatalog() {
     for (const action of adminUsageActions) {
         Object.assign(catalog[action], { required: ['start_time'], page: 'receipt.pagination.nextPage' });
     }
-    for (const action of [...settingsActions,...rulesActions,'admin.watermark.retrieve'])
+    for (const action of [...settingsActions,...rulesActions,...limitActions,'admin.watermark.retrieve'])
         catalog[action].scope=catalog[action].id?'project':'organization';
     catalog['skills.versions.content.retrieve'].localOptions=['request.expected_sha256'];
     for (const action of adminAlertActions) {
@@ -2705,6 +2737,8 @@ export function operationCatalog() {
             : entry.credential === 'openai-admin-api-key'
                 ? { node: 'OPENAI_ADMIN_KEY', powershell: 'OPENAI_ADMIN_KEY process environment only' }
                 : { node: 'OPENAI_API_KEY', powershell: 'environment or Windows Credential Manager according to CredentialSource' };
+        if(entry.credential==='openai-project-api-key'&&!['responses.pilot','responses.steer','live.audio','realtime.speech'].includes(name))
+            entry.credentialSources.workloadIdentity='Explicit LEGATUS_WIF_* project and token provider for SDK HTTP only';
         entry.cost = 'provider-dependent';
     }
     return catalog;
@@ -2738,7 +2772,7 @@ async function runApiInvocation(client, invocation, emit) {
     const sessionId = idsFor(action, id, params);
     const idempotencyKey = ['sessions.events.create','environments.create'].includes(action) ? invocation.idempotencyKey || randomUUID() : undefined;
     const receipt = { action, clientRequestId, sessionId, idempotencyKey, requestedId: id || undefined,
-        projectHint: safeToken(invocation.projectHint), credentialRoute: adminActions.has(action) ? 'openai-admin-api-key' : 'openai-project-api-key',
+        projectHint: safeToken(invocation.projectHint), credentialRoute: adminActions.has(action) ? 'openai-admin-api-key' : client?.legatusIdentity?'workload-identity':'openai-project-api-key',
         sourceMethod: operation.kind === 'wait' || adminActions.has(action) ||
             (operation.kind === read && ['list', 'retrieve'].includes(operation.method))
             ? 'GET' : (responseCreates.has(action) || ['sessions.create', 'responses.inputtokens'].includes(action)) ? 'POST' : undefined,
@@ -3173,7 +3207,7 @@ async function runApiInvocation(client, invocation, emit) {
         if (!streamMedia.test(response.headers.get('content-type') ?? '')) {
             throw Error('API returned an unexpected content type for an event stream.');
         }
-        const data = client.readResponseEvents ? client.readResponseEvents(response, signal) : await request;
+        const data = client.readResponseEvents ? client.readResponseEvents(response, signal, receipt) : await request;
         await recordResult('stream_open');
         await emit({ kind: 'receipt', receipt });
         let end = 'stream-ended';
@@ -3422,7 +3456,12 @@ async function runApiInvocation(client, invocation, emit) {
             Number.isInteger(observedHttp) && observedHttp >= 400) daybreak.acceptanceState = 'rejected';
         if (daybreak) receipt.daybreak = { ...receipt.daybreak, acceptanceState: daybreak.acceptanceState, failureCategory };
         if (failureCategory === 'provider-cyber-policy') receipt.safetyOutcome = 'provider-cyber-policy';
-        const next = ['model-program-mismatch', 'program-unsupported'].includes(failureCategory)
+        const disabledTools=observedHttp===400&&responseCreates.has(action)&&
+            Array.isArray(params.input)&&params.input.some(item=>item?.type==='configuration_update'&&item.tools)&&
+            /updates to ['"]?tools['"]? are not enabled for this organization/i.test(String(error.error?.message??error.message));
+        if(disabledTools)receipt.dynamicTools={state:'organization-not-enabled',autoRetry:false};
+        const next = disabledTools?'Use a separate fixed-tools trial if suitable. No automatic replay.':
+            ['model-program-mismatch', 'program-unsupported'].includes(failureCategory)
             ? 'Check the selected model and program in the current Daybreak API matrix.'
             : failureCategory === 'project-access-not-enabled'
                 ? 'Check approval, the named API project setting and the credential used for this request.'
@@ -3486,7 +3525,7 @@ async function resolveRuntimePackage(root, lockfile, name, resolver, requests) {
     }));
 }
 
-export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey = null) {
+export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey = null, workloadIdentity, project = null) {
     const root = await realpath(sdkRoot);
     const localRequire = createRequire(path.join(root, 'package.json'));
     const lockfile = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
@@ -3512,9 +3551,14 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     if (typeof SaxesParser !== 'function') throw Error('The runtime is missing the required SVG XML parser.');
     if (typeof _iterSSEMessages !== 'function') throw Error('The locked SDK is missing the required SSE framing reader.');
     const client = new OpenAI({
-        apiKey, baseURL: endpoint, adminAPIKey, organization: null, project: null, webhookSecret: null,
+        apiKey, baseURL: endpoint, adminAPIKey, organization: null, project, webhookSecret: null, workloadIdentity,
         maxRetries: 0, logLevel: 'off', fetch: async (url, init) => {
             const target = new URL(url);
+            if(workloadIdentity&&target.href==='https://auth.openai.com/oauth/token'&&init.method==='POST'){
+                const response=await fetcher(url,{...init,signal:AbortSignal.timeout(15000),redirect:'error'});
+                if(!response.ok)throw Error('Workload token exchange failed. No key fallback.');
+                return response;
+            }
             if (target.origin !== 'https://api.openai.com' || !target.pathname.startsWith('/v1/')) {
                 throw Error('Unexpected API destination.');
             }
@@ -3534,16 +3578,32 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
         },
     });
     client.runtimeVersion = installed;
-    client.readResponseEvents = async function* (response, signal) {
+    client.legatusIdentity=Boolean(workloadIdentity);
+    client.readResponseEvents = async function* (response, signal, receipt, limits={}) {
+        const start=performance.now();
+        const timing={bytes:0,events:0,progressEvents:0,firstByteMs:null,lastProgressMs:null};
+        const maxEvents=limits.maxEvents??100000;
+        const maxFrameBytes=limits.maxFrameBytes??maxResponseBytes;
+        if(![maxEvents,maxFrameBytes].every(v=>Number.isSafeInteger(v)&&v>0)||maxFrameBytes>maxResponseBytes||maxEvents>100000)
+            throw Error('Invalid event limits.');
+        const incoming=count=>{
+            if(count&&timing.firstByteMs===null)timing.firstByteMs=performance.now()-start;
+            timing.bytes+=count;
+        };
         const controller = new AbortController();
         const abort = () => controller.abort(signal.reason);
         if (signal.aborted) abort();
         else signal.addEventListener('abort', abort, { once: true });
         try {
-            const source = response.body ? { body: checkedSseBytes(response.body) } : response;
+            const source = response.body ? { body: checkedSseBytes(response.body, signal, incoming, maxFrameBytes) } : response;
             for await (const frame of _iterSSEMessages(source, controller)) {
                 if (frame.data === '[DONE]') break;
+                if(++timing.events>maxEvents)throw Error('API event count exceeds the local budget.');
                 const event = parseApiJson(frame.data, { preserveNumbers: true });
+                if(event?.type&&!['keepalive','ping','heartbeat'].includes(event.type)){
+                    timing.progressEvents++;
+                    timing.lastProgressMs=performance.now()-start;
+                }
                 if (frame.event && frame.event !== 'message' && plainObject(event) && event.type !== undefined &&
                     frame.event !== event.type) {
                     throw Object.assign(Error('SSE event name disagrees with the JSON event type.'), {
@@ -3556,6 +3616,10 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
             }
             signal.throwIfAborted();
         } finally {
+            timing.elapsedMs=performance.now()-start;
+            if(signal.aborted)timing.atDeadline=timing.firstByteMs===null?'first-byte':
+                !timing.progressEvents?'first-event':'after-progress';
+            if(receipt)receipt.streamTiming=timing;
             controller.abort();
             signal.removeEventListener('abort', abort);
         }
@@ -3565,8 +3629,11 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     return client;
 }
 
-function checkedSseBytes(body) {
+function checkedSseBytes(body, signal, incoming, maxFrameBytes) {
     const reader = body.getReader();
+    let lineSize=0,frameSize=0;
+    const abortRead=()=>void reader.cancel(signal.reason).catch(()=>{});
+    signal.addEventListener('abort',abortRead,{once:true});
     const decoder = new TextDecoder('utf-8', { fatal: true });
     let chunk = new Uint8Array();
     let offset = 0;
@@ -3575,6 +3642,7 @@ function checkedSseBytes(body) {
     function release(cancel = false) {
         if (released) return;
         released = true;
+        signal.removeEventListener('abort',abortRead);
         if (cancel) void reader.cancel().catch(() => {});
         reader.releaseLock();
     }
@@ -3587,7 +3655,9 @@ function checkedSseBytes(body) {
             try {
                 for (;;) {
                     if (offset === chunk.length) {
+                        signal.throwIfAborted();
                         const next = await reader.read();
+                        signal.throwIfAborted();
                         if (released) return;
                         if (next.done) {
                             validate(undefined, false);
@@ -3596,6 +3666,7 @@ function checkedSseBytes(body) {
                             return;
                         }
                         chunk = next.value;
+                        incoming(chunk.length);
                         offset = 0;
                     }
                     if (!chunk.length) continue;
@@ -3607,7 +3678,14 @@ function checkedSseBytes(body) {
                 let end = offset;
                 while (end < chunk.length && chunk[end] !== 10 && chunk[end] !== 13) end++;
                 let bytes = chunk.subarray(offset, end < chunk.length ? end + 1 : end);
+                lineSize+=end-offset;
                 offset += bytes.length;
+                frameSize+=bytes.length;
+                if(frameSize>maxFrameBytes)throw Error('API event frame exceeds the local budget.');
+                if(end<chunk.length){
+                    if(!lineSize)frameSize=0;
+                    lineSize=0;
+                }
                 validate(bytes, true);
                 // SSE treats LF, CRLF and CR alike. Normalize across packet boundaries before framing.
                 if (chunk[end] === 13) {
@@ -3702,10 +3780,15 @@ if (isMain && process.argv[2] === 'update') {
             if (admin && !/^sk-[A-Za-z0-9_-]{16,}$/.test(adminKey ?? '')) {
                 throw Error('A separate OPENAI_ADMIN_KEY is required in the process environment.');
             }
-            if (!admin && !knownCommands.has(invocation.action) && !/^sk-[A-Za-z0-9_-]{16,}$/.test(apiKey ?? '')) {
+            const identity=!admin && !knownCommands.has(invocation.action) ? identityConfig():undefined;
+            if(identity && (['responses.pilot','responses.steer','live.audio','realtime.speech'].includes(invocation.action) ||
+                !/^proj_[\w-]{1,190}$/.test(process.env.LEGATUS_WIF_PROJECT??'')))
+                throw Error('Workload identity needs a pinned project and a supported SDK HTTP operation.');
+            if (!identity && !admin && !knownCommands.has(invocation.action) && !/^sk-[A-Za-z0-9_-]{16,}$/.test(apiKey ?? '')) {
                 throw Error('A usable OPENAI_API_KEY is required in the process environment.');
             }
-            const client = await buildClient(admin ? null : (apiKey || 'offline-check'), sdkRoot, fetch, admin ? adminKey : null);
+            const client = await buildClient(admin || identity ? null : (apiKey || 'offline-check'), sdkRoot, fetch, admin ? adminKey : null,
+                identity,identity?process.env.LEGATUS_WIF_PROJECT:null);
             invocationStarted = !knownCommands.has(invocation.action);
             if (invocation.action === 'qualify') {
                 checkRuntimeOperations(client);

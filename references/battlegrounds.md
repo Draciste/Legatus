@@ -204,6 +204,17 @@ Run the [pinned scenarios](../scripts/tests/repair-033.test.mjs) and
 | O07 | Insert a negative adjustment, drop a costs page, switch organizations or cross midnight UTC. | Preserve signed sums. Keep costs, discounts, eligibility and remaining credit distinct. |
 | O08 | Remove one indexed file or truncate a skill ZIP after a valid prefix. | Inspect failed files, store identity and the final directory before consuming bytes. |
 | O09 | Offer audio and video, then refuse just the video stream. Check a retiring voice snapshot without a date. | Negotiation, actual media flow and the lifecycle of the exact model require separate evidence. |
+| O10 | Start a new reasoning turn after a deadline extension. Replay its event, then rewind the timestamp. | Keep the valid new deadline and flag contradictory histories. |
+| O11 | Request audio and video from one interval. Cross the call IDs and then omit audio. | Preserve frame times and the requested interval separately. Never infer continuous coverage. |
+| O12 | Run a signed event twice across a process restart. Deliver an earlier status last. | Fetch the current state each time. Verify one durable output and no second dispatch. |
+| O13 | Close a synthetic WebSocket before and after the ID. Repeat with explicit storage and a wrong answer. | Record the monotonic recovery interval, reads, result and resubmissions. Keep the interrupted arm partial. |
+| O14 | Resolve the same account through the panel and a new read contract. Remove permission or change the organization. | Unconfirmed or contradictory observations cannot promote the reader. |
+| O15 | Follow a failed run, a cancelled job with no steps and a PR with a moving base. | Bind the cited evidence to one attempt or diff, with fresh verification before use. |
+| O16 | Pair two fixed histories with and without a single tool update. Reverse their order on a repeat. | Check answers, model, tier and cached tokens. Report observed price deltas separately from causal claims. |
+| O17 | Rotate the workload subject. Present expired credentials alongside a usable personal key. | Use only the selected identity or stop before project access. |
+| O18 | Feed two distinct colors through an H264 loopback and pause playback at the receiver. | Distinguish negotiation, packets and actual decoded markers. The controls retain the original tracks. |
+| O19 | Change an agent choice and remove the old direct assertion at the same time. Empty a variant or remove every operational row. | Verify independent dispatch evidence, full inventory and review of changed test sources. |
+| O20 | Change the retirement date during a deferral and repeat after a failed refresh. | Re-arm the new date, label stale dates and leave the model selection unchanged. |
 
 ## Repeatable starting points
 

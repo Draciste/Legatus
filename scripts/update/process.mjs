@@ -365,7 +365,7 @@ async function checkMcp(entry, args, version, options, runtime) {
     ...(checkDiscovery ? { discoveryCall: 'verified' } : {}) };
 }
 const runtimeCases = ['exact-json', 'multipart-bytes', 'split-utf8-sse', 'partial-sse', 'unknown-write-once',
-  'blocked-preflight', 'daybreak-session-json', 'svg-validation'];
+  'blocked-preflight', 'daybreak-session-json', 'svg-validation','request-timeout','fresh-process-recovery'];
 // Do not accept an unrelated successful test, a stale receipt or a partial list.
 export function checkQualification(version, doctor, smoke) {
   const cases = smoke?.passed;
@@ -375,8 +375,8 @@ export function checkQualification(version, doctor, smoke) {
       smoke?.version !== version || smoke.sdk !== doctor.sdk || smoke.networkUsed !== false ||
       !Array.isArray(cases) || cases.some(name => typeof name !== 'string' || !name.trim()) ||
       new Set(cases).size !== cases.length || runtimeCases.some(name => !cases.includes(name)) ||
-      !Number.isSafeInteger(smoke.syntheticRequests) || smoke.syntheticRequests < 8 ||
-      (cases.length === runtimeCases.length && smoke.syntheticRequests !== 8))
+      !Number.isSafeInteger(smoke.syntheticRequests) || smoke.syntheticRequests < 11 ||
+      (cases.length === runtimeCases.length && smoke.syntheticRequests !== 11))
     throw fault('SDK_QUALIFICATION_FAILED', 'Incomplete or inconsistent offline doctor and SDK qualification results.');
   return { sdk: doctor.sdk, actionCount: doctor.actionCount, syntheticRequests: smoke.syntheticRequests };
 }

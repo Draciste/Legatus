@@ -77,6 +77,37 @@
     "S13a restored transfer receipts must still bind every supplied count, digest and object",
     "S16a a genuine empty page differs from a missing field or a different request"
   ],
+  "scripts/tests/continuity.test.mjs": [
+    "deadline evidence survives turn transitions, duplicates and clock regression are flagged",
+    "video result binds interval, modalities and frame points to the same call",
+    "Live video refuses missing media or missing receiver samples and preserves session binding",
+    "fresh runtime accepts once across timeout, process loss and two resumptions",
+    "retirement refresh re-arms a changed date and drops stale capability evidence",
+    "workload identity rotates, expires, and cannot use a personal key on failure",
+    "signed deliveries are reconciled on replay with persistent receipt and one committed handoff",
+    "cost collection binds both pages to the actual period and organization including corrections",
+    "cache comparison rejects a changed answer, replay or different history",
+    "Daybreak model approval is separate from project visibility and billing",
+    "review follows one exact CI attempt or PR to its cited answer and checks drift again",
+    "MCP Tasks reconnects with an allowlisted remote ID without resubmitting the job",
+    "admin limits and rate rows reach the correct read authority without implying available credit",
+    "WebSocket loss before and after acceptance measures the actual bounded recovery route once",
+    "credit reader appearance, conflicts, revocation and host clock prevent implicit promotion",
+    "SSE separates missing bytes, heartbeat, actual progress, per-frame and total event limits",
+    "restart after each handoff stage never exposes a partial artifact or replaces the winner",
+    "real watch command and updater use a single installation-specific directory",
+    "Agents and Batch recovery distinguish a session state from a turn and output file references",
+    "disabled configuration update produces an explicit diagnostic without replay or message disclosure",
+    "Live sender releases cloned tracks on refusal, timeout and shutdown without affecting native inputs",
+    "resumed SSE and buffered GET preserve the latest decision after a receipt round trip",
+    "local previews redact even a noisy CLI and cannot turn an unsupported preview into a submission",
+    "general-purpose eligibility checks keep program, project and organization approval distinct"
+  ],
+  "scripts/tests/contract-proof.test.mjs": [
+    "same consumer questions agree across module API, CLI, PowerShell and fresh MCP",
+    "reviewed suites and substantive Battleground variants survive independent deletion controls",
+    "public task vocabulary puts the intended operation first and keeps read and negative intent separate"
+  ],
   "scripts/tests/daybreak.test.mjs": [
     "a buffered Daybreak session forwards its settings and records matching configuration without recording input",
     "a session with no explicit program echo keeps its Daybreak configuration unconfirmed",

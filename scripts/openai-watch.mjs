@@ -1,0 +1,176 @@
+// Public notices only. Never include a user's model, recipe, or account in a request.
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import {metadataBytes, json, atomic, context, lock, day} from './update/core.mjs';
+import {balanceCapabilities} from './openai-funding.mjs';
+import {reviewRecipes} from './openai-review.mjs';
+import {exactZonedTime} from './openai-json.mjs';
+
+const valid=s=>typeof s==='string' && /^[a-zA-Z0-9][\w.-]{0,126}$/.test(s);
+const iso=d=>typeof d==='string' && /^\d{4}-\d\d-\d\d$/.test(d) && exactZonedTime(d+'T00:00:00Z')!=null;
+const current=(at,now,ttl=day)=>Number.isSafeInteger(at)&&at<=now&&now-at<ttl;
+const months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+const noticeFile='model-watch.json';
+export function retirementTable(text) {
+    const dates=new Map();
+    for(const line of text.split(/\r?\n/)){
+        const fields=line.split('|').map(f=>f.trim());
+        const match=/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$/.exec(fields[1]?.replace(/\*/g,''));
+        if(!match||!fields[2]||!/(deprecated|shutdown)/i.test(fields[3])) continue;
+        const date=[match[3],String(months.indexOf(match[1])+1).padStart(2,'0'),match[2].padStart(2,'0')].join('-');
+        if(!iso(date))throw Error('Invalid public date.');
+        for(const [,model] of fields[2].matchAll(/\x60([^\x60]+)\x60/g)){
+            if(!valid(model))continue;
+            if(dates.has(model)&&dates.get(model)!==date)throw Error('Ambiguous public date.');
+            dates.set(model,date);
+        }
+    }
+    if(!dates.size) throw Error('No dated model rows recognized.');
+    return Object.fromEntries(dates);
+}
+
+async function publicText(name) {
+    const response=await fetch('https://developers.openai.com/api/'+name,{
+        signal:AbortSignal.timeout(9000),redirect:'error',credentials:'omit'});
+    if(!response.ok)throw Error('Source unavailable.');
+    let size=0;
+    const chunks=[];
+    for await(const chunk of response.body) {
+        size+=chunk.length;
+        if(size>4*1024*1024)throw Error('Public metadata exceeded limit.');
+        chunks.push(chunk);
+    }
+    return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
+}
+
+export async function watchRecipes({recipes,defer},dir,now=Date.now()) {
+    dir??=(await context()).stateDir;
+    if(!recipes && !defer)throw Error('Provide recipes or defer an exact model date.');
+    return lock(dir,async()=>{
+        const file=path.join(dir,noticeFile);
+        const old=await json(file,{recipes:[],defer:{}});
+        if(recipes){
+            if(!Array.isArray(recipes)||recipes.length>512)throw Error('Expected up to 512 recipes.');
+            if(recipes.length)reviewRecipes({recipes});
+            if(recipes.some(x=>!valid(x.model)||!valid(x.id)))throw Error('Use plain, bounded watch identifiers.');
+            old.recipes=recipes.filter(x=>!['historical','example','migration-test'].includes(x.scope)).map(({id,model})=>({id,model}));
+        }
+        if(defer){
+            if(!valid(defer.model)||!iso(defer.date)||!Number.isSafeInteger(defer.until)||defer.until<=now||
+                !old.recipes.some(x=>x.model===defer.model))throw Error('Use a watched model, exact date and future Unix milliseconds.');
+            old.defer={...old.defer,[defer.model]:{date:defer.date,until:defer.until}};
+        }
+        await atomic(file,old);
+        return {watched:old.recipes,changedModels:false};
+    });
+}
+
+export async function modelWarnings(dir,cache,now=Date.now()) {
+    const watch=await json(path.join(dir,noticeFile),{recipes:[]});
+    const fresh=current(cache?.at,now,2*day)&&!cache.error;
+    const rows=watch.recipes.map(({model,id})=>{
+        if(!valid(model)||!valid(id))throw Error('Bad watchlist.');
+        const issues=reviewRecipes({recipes:[{id,model}],asOf:new Date(now).toISOString()}).recipes[0].issues;
+        const bundled=issues.find(x=>x.code==='model')?.date;
+        const date=cache?.dates?.[model];
+        const dateKnown=iso(date);
+        const deadline=dateKnown?date:bundled??null;
+        const delay=watch.defer?.[model];
+        const reached=deadline!=null&&now>=Date.parse(deadline+'T00:00:00Z');
+        return {id,model,date:deadline,source:dateKnown?(fresh?'public':'last-known'):bundled?'bundled':'unknown',
+            state:!deadline?'unknown':reached?'date-reached':'scheduled',
+            deferred:Boolean(!reached && deadline && delay?.date===deadline&&delay.until>now)};
+    });
+    return {fresh,rows};
+}
+
+export async function withLifecycle(input,dir,now=Date.now()) {
+    dir??=(await context()).stateDir;
+    if(input.modelObservation!=null||!valid(input.model))return input;
+    const data=await json(path.join(dir,'cache.json'),{}).catch(()=>({}));
+    const watch=data.platform;
+    const date=watch?.dates?.[input.model];
+    return current(watch?.at,now,2*day)&&!watch.error&&iso(date)?
+        {...input,modelObservation:{id:input.model,shutdown_date:date}}:input;
+}
+
+// Discover read contracts, never call a newly seen endpoint on a name match.
+export function discoverFunding({tools=[],schema={},cli='',sdk='',index='',version='unknown',cliVersion=version}) {
+    const descriptors=[];
+    for(const t of tools)descriptors.push({...t,surface:'mcp',version:t.version??version});
+    const fields=['remaining','organization','currency','asOf'];
+    for(const [route,op] of Object.entries(schema?.paths??{})){
+        if(!/^\/(?:v1\/)?organization\/api_credit_balance$/.test(route)||!op?.get)continue;
+        const payload=op.get.responses?.['200']?.content?.['application/json']?.schema;
+        if(payload)descriptors.push({name:'get_organization_api_credit_balance',surface:'plugin',version:schema.version??version,
+            annotations:{readOnlyHint:true},outputSchema:payload});
+    }
+    const candidates=balanceCapabilities(descriptors).candidates.map(c=>c.surface==='plugin'?{...c,surface:'api'}:c);
+    const hints=[];
+    for(const [surface,text] of Object.entries({cli,sdk,api:index})){
+        if(/\b(?:organization[ _./-]+(?:api[ _./-]+)?credit[ _./-]+balance|remaining api credits?|apiCreditBalance)\b/i.test(text))
+            hints.push({surface,version:surface==='cli'?cliVersion:version,reason:'check-read-contract'});
+    }
+    return {candidates,hints,required:fields,automaticInvocation:false};
+}
+
+async function localSources(dir,now,safe){
+    const host=await safe('connector',async()=>{
+        const data=await json(path.join(dir,'funding-tools.json'));
+        if(exactZonedTime(data.observedAt)==null||!current(Date.parse(data.observedAt),now)||!valid(data.version)||!Array.isArray(data.tools)||data.tools.length>256)throw Error();
+        return data;
+    },{tools:[]});
+    const schema=await safe('schema',async()=>{
+        const input=await json(path.join(dir,'funding-api.json'));
+        if(exactZonedTime(input.observedAt)==null||!current(Date.parse(input.observedAt),now)||!valid(input.version))throw Error();
+        return input;
+    });
+    return {host,schema};
+}
+
+export async function localCapabilities(dir,now=Date.now()) {
+    const {host,schema}=await localSources(dir,now,async(_key,fn,fallback='')=>{
+        try{return await fn();}catch{return fallback;}
+    });
+    return discoverFunding({tools:host.tools,version:host.version,schema}).candidates.map(c=>({...c,
+        readOnly:true,scope:'organization',meaning:'remaining-api-credit',fields:['remaining','organization','currency','asOf']}));
+}
+
+export async function scanFunding(dir,cliFile,now=Date.now(),read=publicText) {
+    const reports={};
+    const safe=async(key,fn,fallback='')=>{
+        try { const result=await fn(); reports[key]='checked'; return result; }
+        catch{reports[key]='unavailable';return fallback;}
+    };
+    const types=async p=>(await metadataBytes(fileURLToPath(new URL('./agents-sdk/node_modules/openai/'+p,import.meta.url)))).toString();
+    // metadataBytes accepts a filesystem path. Resolve package files locally.
+    const {host,schema}=await localSources(dir,now,safe);
+    const index=await safe('api',()=>read('reference/llms.txt'));
+    const sdk=await safe('sdk',async()=>[await types('client.d.ts'),await types('resources/admin/organization/organization.d.ts')].join('\n'));
+    let cliVersion='unknown';
+    const cli=await safe('cli',async()=>{
+        if(!cliFile)throw Error();
+        const {execFile}=await import('node:child_process');
+        const {promisify}=await import('node:util');
+        const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|SystemRoot|WINDIR|HOME|USERPROFILE|TMP|TEMP|LANG|LOCALAPPDATA)$/i.test(k)));
+        env.OPENAI_CLI_NO_UPDATE_CHECK='1';
+        env.OPENAI_CLI_NO_AUTO_UPDATE='1';
+        const run=async flag=>(await promisify(execFile)(cliFile,[flag],{windowsHide:true,timeout:4000,maxBuffer:500000,env})).stdout;
+        cliVersion=(await run('--version')).match(/\b\d+\.\d+\.\d+\b/)?.[0]??'unknown';
+        return run('--help');
+    });
+    const discovery=discoverFunding({tools:host.tools,version:host.version,schema,cli,sdk,index,cliVersion});
+    const sdkVersion=await safe('sdkVersion',async()=>JSON.parse(await types('package.json')).version,'unknown');
+    return {...discovery,hints:discovery.hints.map(h=>h.surface==='sdk'?{...h,version:sdkVersion}:h),
+        versions:{cli:cliVersion,sdk:sdkVersion,connector:host.version,api:schema?.version},reports,checked:now};
+}
+
+export async function platformRefresh(dir,old,cliFile,now=Date.now(),read=publicText){
+    const funding=await scanFunding(dir,cliFile,now,read).catch(()=>({error:'discovery-unavailable',candidates:[]}));
+    try{
+        const dates=retirementTable(await read('docs/deprecations.md'));
+        return {dates,at:now,checked:now,funding};
+    }catch{
+        return {dates:old?.dates??{},at:old?.at??null,checked:now,error:'retirement-source-unavailable',funding};
+    }
+}

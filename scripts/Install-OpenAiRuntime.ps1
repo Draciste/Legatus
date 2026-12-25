@@ -21,7 +21,7 @@ $node = Get-LegatusNode
 $npm = if ($IsWindows) { Join-Path ([IO.Path]::GetDirectoryName($node)) 'node_modules/npm/bin/npm-cli.js' }
     else { Find-LegatusProgram 'npm' }
 $entry = Join-Path $PSScriptRoot 'openai-agents.mjs'
-$expectedChecks = 'exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation'
+$expectedChecks = 'exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery'
 $loadLock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
 [Threading.Monitor]::Enter($loadLock)
 try {
@@ -86,7 +86,7 @@ function Test-LocalRuntime([string]$Directory) {
     if ($evidence.sdk -cne $runtime.Version -or $evidence.version -cne $report.version -or
         $evidence.networkUsed -isnot [bool] -or $evidence.networkUsed -or
         $evidence['syntheticRequests'] -isnot [long] -and $evidence['syntheticRequests'] -isnot [int] -or
-        $evidence['syntheticRequests'] -ne 8 -or
+        $evidence['syntheticRequests'] -ne 11 -or
         $passed -isnot [array] -or $passed.Count -ne $expectedChecks.Count -or
         @($expectedChecks | Where-Object { $_ -cnotin $passed }).Count) {
         throw 'Missing evidence for the candidate runtime fixture qualification.'

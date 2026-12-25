@@ -267,7 +267,10 @@ function emit(message) {
     });
 }
 
-async function serve(checkpoints, results, powerShell) {
+export async function serve(checkpoints, results, powerShell,remoteClient) {
+    const remoteProject=process.env.LEGATUS_MCP_REMOTE_PROJECT;
+    const remoteIds=new Set((process.env.LEGATUS_MCP_REMOTE_IDS??'').split(',').map(s=>s.trim()).filter(Boolean));
+    const remoteEnabled=/^proj_[\w-]{1,190}$/.test(remoteProject??'') && remoteIds.size>0;
     const maintenance = await import('./update/notice.mjs').catch(() => null);
     let initial;
     const levels = ['debug','info','notice','warning','error','critical','alert','emergency'];
@@ -279,6 +282,11 @@ async function serve(checkpoints, results, powerShell) {
             required: ['query'], additionalProperties: false },
         annotations: { readOnlyHint: true, openWorldHint: false },
     }];
+    if(remoteEnabled)tools.push({
+        name:'recover_remote',description:'Read an allowlisted API ID. A terminal output is saved once in private project state. Task completion refers to this read only.',
+        inputSchema:{type:'object',properties:{resourceId:{type:'string'},turnId:{type:'string'}},required:['resourceId'],additionalProperties:false},
+        annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true}
+    });
     if (checkpoints) tools.push({
         name: 'list_jobs', description: 'Read local checkpoints and suggest how to verify or resume. Entries do not attest to server state.',
         inputSchema: { type: 'object', properties: { resourceId:{type:'string',pattern:'^(resp|batch|sess)_[A-Za-z0-9_-]{1,240}$',
@@ -316,7 +324,7 @@ async function serve(checkpoints, results, powerShell) {
         description:'Compare sanitized credit observations and a signed-in Developers panel field offline. Never send keys, sessions or full panel text.',
         inputSchema:{type:'object',properties:{
             workload:{type:'string'},scope:{type:'object'},unit:{type:'string'},estimatedAmount:{type:'number'},
-            observations:{type:'array',items:{type:'object'}},capabilities:{type:'array',items:{type:'object'}},
+            comparison:{type:'object'},observations:{type:'array',items:{type:'object'}},capabilities:{type:'array',items:{type:'object'}},
             modelGroup:{type:'string'},sharingEligible:{type:'boolean'},panel:{type:'object',properties:{
                 label:{type:'string'}, value:{type:'string'},currency:{type:'string'},loaded:{type:'boolean'},
                 organization:{type:'string'},organizationAfter:{type:'string'},checkedAt:{type:'string'},
@@ -342,6 +350,12 @@ async function serve(checkpoints, results, powerShell) {
     }
     async function callTool({ name, arguments: args = {} }) {
         switch (name) {
+            case 'recover_remote': {
+                if(!remoteEnabled||!remoteIds.has(args.resourceId)||Object.keys(args).some(k=>!['resourceId','turnId'].includes(k)))
+                    throw new ToolInputError('Select an allowlisted API ID and optional session turn.');
+                const {recover}=await import('./openai-recovery.mjs');
+                return recover({project:remoteProject,...args},remoteClient);
+            }
             case 'review_funding':
                 validateFunding(args,tools.find(t => t.name === name).inputSchema);
                 try { return await reviewAtHostTime(args); }
@@ -482,8 +496,8 @@ async function serve(checkpoints, results, powerShell) {
                 return rpcError(-32602, 'Supply a capabilities object and clientInfo with a name and version.');
             }
             protocolVersion = versions.includes(requested) ? requested : versions[0];
-            canTask=Boolean(checkpoints && requested==='2025-11-25');
-            if(canTask) tools.find(t=>t.name==='list_jobs').execution={taskSupport:'optional'};
+            canTask=Boolean((checkpoints||remoteEnabled) && requested==='2025-11-25');
+            if(canTask) for(const tool of tools.filter(t=>['list_jobs','recover_remote'].includes(t.name))) tool.execution={taskSupport:'optional'};
             return reply({ protocolVersion,
                 serverInfo: { name: 'legatus-mcp', version: legatusVersion },
                 capabilities: { tools: {}, logging: {}, ...(canTask?{tasks:{requests:{tools:{call:{}}}}}:{}) } });
@@ -517,7 +531,7 @@ async function serve(checkpoints, results, powerShell) {
             if (!tools.some(tool => tool.name === params.name)) return rpcError(-32602, 'Unknown MCP tool.');
             try {
                 if(Object.hasOwn(params,'task')) {
-                    if(!canTask || params.name!=='list_jobs')return rpcError(-32601,'Task mode unavailable for this call.');
+                    if(!canTask || !['list_jobs','recover_remote'].includes(params.name))return rpcError(-32601,'Task mode unavailable for this call.');
                     const {task,...normal}=params;
                     if(!recordObject(task)||Object.keys(task).some(k=>k!=='ttl')||
                         task.ttl!==undefined && (!Number.isSafeInteger(task.ttl)||task.ttl<0))
@@ -532,10 +546,10 @@ async function serve(checkpoints, results, powerShell) {
                     const finish=result=>{
                         item.task.status=result.isError?'failed':'completed';
                         item.task.lastUpdatedAt=new Date().toISOString();
-                        item.task.statusMessage='Local checkpoint scan only. Remote execution is unverified.';
+                        item.task.statusMessage=params.name==='recover_remote'?'Remote read finished. Inspect result status and handoff separately.':'Local checkpoint scan only. Remote execution is unverified.';
                         return result;
                     };
-                    const failed={isError:true,content:[{type:'text',text:'Local checkpoint task failed.'}]};
+                    const failed={isError:true,content:[{type:'text',text:'Task failed. Check identity and read permissions.'}]};
                     item.done=request({...message,params:normal}).then(r=>finish(r?.result??failed),()=>finish(failed));
                     return reply({task:{...item.task}});
                 }
@@ -634,7 +648,7 @@ async function configuredDirectory(directory) {
     return canonical;
 }
 
-try {
+if(process.argv[1] && await realpath(process.argv[1]).catch(()=>null)===fileURLToPath(import.meta.url)) try {
     if (unexpected.length) throw Error('Supply checkpoint directory, result directory and optional PowerShell executable.');
     if (explicitPowerShell && !path.isAbsolute(explicitPowerShell)) throw Error('PowerShell path must be absolute.');
     await serve(await configuredDirectory(checkpointDir), await configuredDirectory(resultDir), explicitPowerShell);

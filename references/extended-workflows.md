@@ -217,7 +217,7 @@ via `live.sessions.downloadrecording`. Select an available version explicitly,
 such as `gpt-live-1.2` or `gpt-live-1.1`. For supported sessions set
 `speech_eagerness` to `low`, `medium` or `high`. Review the returned session
 and the SDP offer and answer in `receipt.liveConfiguration`. For video,
-check audio, H.264 and media direction. Verify actual flow with the peer.
+check audio, H.264 and media direction. Verify actual flow with the peer. See [the browser sender and receiver checks](continuity.md#send-and-verify-live-video).
 When opting into audio delegation, set `session.delegation.type` to
 `responses`, supply its `responses.model` and explicitly decide whether to
 enable `responses.include_input_audio`. Check consent before forwarding

@@ -64,6 +64,19 @@ directly to the OpenAI API, where OpenAI's usage charges may apply.
 
 **Autoupdate.** Notifications are the default. Skip one version or request a reminder without losing notices for future releases. The CLI and MCP share these choices separately for each product and dependency. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. An earlier or later SDK can qualify against its own lockfile and the required operations. [Update guide](references/updates.md)
 
+**Follow a job across restarts.** Preview a GitHub Actions diagnosis or a
+pull request review against the precise run or diff. Approve a bounded
+session explicitly and check its citations against GitHub again. Retrieve
+stored results by API ID through the CLI or opt in to remote reads in MCP.
+Existing webhook receivers can verify a delivery and reconcile it with
+current service state. [Review and recovery guide](references/continuity.md)
+
+**Measure what reached the other end.** The browser module sends authorized
+audio and H.264 video for GPT-Live 1.2. Check received markers separately.
+Compare matched prompt cache trials, track retirement dates for selected
+models, or reconcile paginated Agents costs for a project.
+[Examples and limits](references/continuity.md#measure-cache-and-spending)
+
 **Remote work and execution.** Delegate code review, research, or data analysis
 through Responses. When a task needs a terminal or Python, use Hosted Shell or
 Code Interpreter in an OpenAI-managed container. Legatus can retrieve files
@@ -156,7 +169,8 @@ saved event trace or signed webhook against the original resource ID.
 **Optional usage diagnostics.** A separate Admin credential enables twelve
 read-only usage and cost reports, including search, images, audio and storage.
 Reconcile recorded Agents costs across pages, including corrections and
-available list prices. Check project permissions, retention, default tier
+available list prices. Check organization and project spending limits, project rate limits,
+permissions, retention, default tier
 and key expiry with separate read-only calls. These reports cannot establish
 remaining credit.
 [Admin reports](references/platform-billing.md#optional-admin-usage-and-costs)
@@ -221,7 +235,9 @@ and automated tests are part of the project.
 Legatus ships its own [read-only stdio server](references/workbench.md#read-only-mcp)
 for action discovery, checkpoint inventory, and listing or reading saved results. Register
 it as `legatus-mcp` as part of standard Codex setup. Checkpoint and result
-access use dedicated local directories.
+access use dedicated local directories. The optional [remote recovery
+tool](references/continuity.md#recover-by-id) can retrieve selected IDs with
+project credentials and write a private local result. It cannot submit a job.
 
 Product and dependency updates default to notifications. Run `node scripts/openai-agents.mjs update check` for current versions. After a managed update, `node launch.mjs update verify --expect X.Y.Z` checks the CLI and MCP through the installed launcher. The [update guide](references/updates.md) covers update policies, rollback and checking which version your AI host loaded.
 

@@ -127,7 +127,7 @@ are different measures. Never infer remaining grant credit from them.
 Inspect permission, key expiry and applicable spend limits separately.
 For automation outside a workstation, consider the provider's
 [workload identity guidance](https://developers.openai.com/api/docs/guides/workload-identity-federation)
-and plan renewal for long jobs. No such setup is required for local use.
+and the [optional Legatus token adapter](continuity.md#choose-a-project-credential). Plan renewal for long jobs. No such setup is required for local use.
 
 Each call returns one page of raw buckets. Costs can include currency. Continue with
 `receipt.pagination.nextPage` as `page` and keep the same filters. A

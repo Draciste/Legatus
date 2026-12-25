@@ -36,12 +36,12 @@ switching. A `version-only` match leaves the origin unresolved.
 Starting with **0.1.8**, choose the named ZIP attached to the release. Substitute the intended tag everywhere in this example. Use a new directory for the download and another for extraction.
 
 ```text
-gh release download v0.1.33 --repo Draciste/Legatus --dir downloads --pattern "Legatus-v0.1.33.zip"
-gh release verify v0.1.33 --repo Draciste/Legatus
-gh release verify-asset v0.1.33 downloads/Legatus-v0.1.33.zip --repo Draciste/Legatus
+gh release download v0.1.34 --repo Draciste/Legatus --dir downloads --pattern "Legatus-v0.1.34.zip"
+gh release verify v0.1.34 --repo Draciste/Legatus
+gh release verify-asset v0.1.34 downloads/Legatus-v0.1.34.zip --repo Draciste/Legatus
 ```
 
-The same verification command accepts the attached `Legatus-v0.1.33.manifest.json` and `SHA256SUMS` after downloading them. GitHub's automatically generated source archives have a different verification path. For a Git installation, fetch from the trusted remote and compare the tag's resolved **commit**, including for annotated tags, before selecting it. Older releases have only the evidence actually published with them. [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+The same verification command accepts the attached `Legatus-v0.1.34.manifest.json` and `SHA256SUMS` after downloading them. GitHub's automatically generated source archives have a different verification path. For a Git installation, fetch from the trusted remote and compare the tag's resolved **commit**, including for annotated tags, before selecting it. Older releases have only the evidence actually published with them. [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
 
 Extract the verified ZIP into an empty installation directory using the native archive tool. Run `npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional`, then `node scripts/openai-agents.mjs qualify` in the extracted directory. The test uses a local transport. If you also use the PowerShell launcher, qualify and select its SDK through the [runtime installer](runtime-maintenance.md). Retain user state, credentials and ongoing jobs when updating the installed skill and reconnecting MCP. Leave a working previous installation available until the new invocation succeeds. For shared dependencies, keep the installation channel and package manager that own them.
 
@@ -67,6 +67,15 @@ of the generated manifest. `RELEASE-REVISION` expands to the commit ID and
 can differ across tools. Verify the actual published asset and its digest.
 
 ## Maintainer release procedure
+
+Before tagging, run `node scripts/qualification-evidence.mjs` and the full
+qualification. If a reviewed test or Battlegrounds scenario changes, inspect
+the actual assertions, observe a failing counterexample and compare
+`node scripts/qualification-evidence.mjs --propose` with the recorded pins
+before updating them. Matching hashes establish content identity only.
+The interface test compares the SDK action catalogue, two command
+launchers and fresh MCP results on each platform. Timings cover local
+lookup and startup. They convey no information about API latency or billing.
 
 1. Keep unpublished work identifiable by its commit and local changes. If a distinct local build already used a version, record it as a local build and allocate a fresh patch version for a different public payload. Keep the product manifest, package versions, lockfile root, changelog, CLI and MCP consistent. Third-party dependencies retain their upstream versions.
 2. Commit the intended source, create an annotated `vX.Y.Z` tag on that commit and push the branch and new tag together with `git push --atomic origin main refs/tags/vX.Y.Z`. A tag selects a candidate. The portability workflow builds one ZIP from the committed tree and tests those bytes on each operating system. A simultaneous branch push defers to the tag run.

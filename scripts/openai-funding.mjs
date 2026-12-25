@@ -95,7 +95,7 @@ export function balanceCapabilities(inventory = []) {
 }
 
 export function fundingReview({ workload, scope, observations = [], estimatedAmount, unit, modelGroup, sharingEligible,
-    panel, capabilities }, now = Date.now()) {
+    panel, capabilities, comparison }, now = Date.now()) {
     if (![...sources.values()].some(source => source.workloads.includes(workload)) || !object(scope) ||
         !Array.isArray(observations) || observations.length > 100 || !optionalAmount(estimatedAmount) ||
         (estimatedAmount != null && !['USD', 'tokens', 'credits'].includes(unit))) {
@@ -233,12 +233,24 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
     if(!daily.length || daily.some(r=>r.eligibleEstimateFits==null)) missing.push('current-daily-allowance');
     const dailyCoverage={state:missing.length?'unknown':daily.every(r=>r.eligibleEstimateFits)?'estimated-fit':'exceeds-allowance',
         missing,reset:'00:00 UTC',guaranteed:false};
+    const comparisonTime=exactZonedTime(comparison?.asOf);
+    const panelTime=exactZonedTime(dashboard?.row?.dataAsOf??dashboard?.row?.checkedAt);
+    const checked=workload==='platform'&&comparison&&comparisonTime!=null&&panelTime!=null &&
+        comparison.organization===scope.organization && comparison.currency==='USD' &&
+        comparisonTime<=nowNs && nowNs-comparisonTime<300000000000n &&
+        (panelTime>comparisonTime?panelTime-comparisonTime:comparisonTime-panelTime)<=60000000000n &&
+        comparison.authorized===true && comparison.remaining!=null && optionalAmount(comparison.remaining) &&
+        balanceCapabilities(capabilities).candidates.some(c=>c.name===comparison.name && c.version===comparison.version &&
+            c.surface===comparison.surface);
+    const comparisonState=!checked?'unverified':comparison.remaining===dashboard.row.remaining?'matched':'conflict';
+    if(comparisonState==='conflict')warnings.add('balance-reader-conflict');
     return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
         ...(workload === 'platform' ? { dailyCoverage, organizationBalance: {
             state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',
             checkedAt:current?.checkedAt ?? null, source:current?.source ?? null,
             freePortion:null,
             ...(current?.dataAsOf ? {dataAsOf:current.dataAsOf} : {}), ...(dashboard?.reason ? {panelIssue:dashboard.reason} : {}) },
+            ...(comparison?{comparison:{state:comparisonState,automaticPromotion:false}}:{}),
             capabilities:balanceCapabilities(capabilities) } : {}),
         note: 'Arithmetic estimates do not authorize dispatch. Confirm current account access and eligible grants separately.' };
 }
@@ -249,5 +261,13 @@ export async function reviewAtHostTime(input) {
     const checked = parseZonedTime(input?.panel?.checkedAt);
     const delta = checked - Date.now();
     if (delta >= 0 && delta <= 25) await new Promise(resolve => setTimeout(resolve, delta+20));
+    if(input?.workload==='platform'&&input.capabilities===undefined){
+        // Re-read local contracts so a removed grant or descriptor is never revived by an old cache.
+        try{
+            const {context}=await import('./update/core.mjs');
+            const {localCapabilities}=await import('./openai-watch.mjs');
+            input={...input,capabilities:await localCapabilities((await context()).stateDir)};
+        }catch{/* Absent updater or unreadable local contract leaves the original signed-in panel route. */}
+    }
     return fundingReview(input);
 }

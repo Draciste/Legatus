@@ -1,3 +1,23 @@
+# Hidden Windows pwsh can emit OEM instead of UTF-8. In a direct script process,
+# use a UTF-8 pipe writer without changing console code pages or the calling shell.
+if ($IsWindows -and [Console]::IsOutputRedirected -and [Console]::Out.Encoding.CodePage -ne 65001) {
+    & {
+        param([string]$Caller)
+        $argv = [Environment]::GetCommandLineArgs()
+        for ($i = 1; $i -lt $argv.Length; $i++) {
+            if ($argv[$i] -in '-Command','-c','-EncodedCommand','-CommandWithArgs') { break }
+            if ($argv[$i] -notin '-File','-f') { continue }
+            if ($i + 1 -lt $argv.Length -and $Caller -and $PWD.Provider.Name -eq 'FileSystem' -and
+                [IO.Path]::GetFullPath($argv[$i+1], $PWD.ProviderPath) -eq $Caller) {
+                $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(),[Text.UTF8Encoding]::new($false))
+                $writer.AutoFlush = $true
+                [Console]::SetOut($writer)
+            }
+            break
+        }
+    } $MyInvocation.PSCommandPath
+}
+
 function Assert-OpenAiJsonMembers([Text.Json.JsonElement]$Element, [switch]$Recursive) {
     if ($Element.ValueKind -eq 'Object') {
         $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)

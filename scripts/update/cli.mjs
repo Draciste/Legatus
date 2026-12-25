@@ -1,5 +1,6 @@
 import { choices, choose, notificationStatus, productOffer, validateChoice } from './decisions.mjs';
 import path from 'node:path';
+import {modelWarnings,platformRefresh} from '../openai-watch.mjs';
 import { fileURLToPath } from 'node:url';
 import {
   api,
@@ -190,6 +191,14 @@ export async function refresh(
         retryAt: now + 3600000
       } : {}) };
     });
+  if(scope!=='product' && fetchRelease===request && inventory===dependencies &&
+     (force || !cache.platform?.checked || now<cache.platform.checked || now-cache.platform.checked>=day)){
+    const cli=cache.dependencies?.value?.find(r=>r.name==='OpenAI CLI'&&r.installed);
+    // Resolve the executable afresh. Never execute a path read out of a cache.
+    const {selectedCli}=await import('./inventory.mjs');
+    const active=await selectedCli();
+    cache.platform=await platformRefresh(ctx.stateDir,cache.platform,cli?.source===active?active:null,now);
+  }
   if (cache.cacheIssues?.length) {
     cache.cacheDiagnostic = 'Invalid cache observations (' + cache.cacheIssues.join(', ') +
       '). Run update check --fresh to rebuild.';
@@ -291,6 +300,9 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
       ...(cfg.inventory && (!cache.dependencies.error || cache.dependencies.partial===true) && host?.sourceId === inventorySource(cfg.inventory) ?
         {host: {...host, freshness: hostFreshness(host.observedAt)}} : {}),
       localObservation: 'recorded', localObservedAt: row.localObservedAt ?? cache.dependencies.at ?? null })) ?? null,
+    modelWatch: await modelWarnings(ctx.stateDir,cache.platform,now).catch(()=>({error:'invalid-watchlist',rows:[]})),
+    fundingDiscovery: cache.platform?.funding?.checked<=now&&now-cache.platform.funding.checked<day?
+      cache.platform.funding:null,
     dependenciesCheckedAt: cache.dependencies?.checked ?? null,
     dependenciesError: cache.dependencies?.error ?? null,
     dependenciesRetryAt: cache.dependencies?.retryAt ?? null,
@@ -336,6 +348,11 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
                              diagnostics = true) {
   const notes = [];
   if (diagnostics) {
+    if(s.modelWatch?.error) notes.push('Check the local model watch list.');
+    for(const row of s.modelWatch?.rows??[]){
+      if(row.date&&!row.deferred) notes.push('Model '+row.model+' in '+row.id+' — '+row.state+' '+row.date+' ('+row.source+'). Review the recipe.');
+    }
+    if(s.fundingDiscovery?.candidates?.length) notes.push('A possible balance reader needs a same-organization comparison.');
     if (s.notificationDiagnostic) notes.push(s.notificationDiagnostic);
     if (s.cacheDiagnostic) notes.push(s.cacheDiagnostic);
     if (s.settingsDiagnostic) notes.push(s.settingsDiagnostic);

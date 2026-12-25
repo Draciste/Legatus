@@ -26,9 +26,9 @@ function pilotError(code) {
     return Object.assign(Error(code), { pilotCode: code });
 }
 
-export function connectWebSocket(Transport, apiKey, clientRequestId, signal) {
+export function connectWebSocket(Transport, apiKey, clientRequestId, signal, project) {
     const socket = new Transport(websocketUrl, { headers: {
-        Authorization: 'Bearer ' + apiKey, 'X-Client-Request-Id': clientRequestId,
+        Authorization: 'Bearer ' + apiKey, 'X-Client-Request-Id': clientRequestId, ...(project?{'OpenAI-Project':project}:{}),
     } });
     let wake;
     let failure;
@@ -133,9 +133,12 @@ function totals(arm, expectedTurns) {
 export async function runResponsesPilot(client, apiKey, invocation, emit, onDispatch = () => {}) {
     const request = invocation.request;
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
-        Object.keys(request).some(key => !['model', 'turns', 'order'].includes(key))) {
-        throw Error('Responses pilot accepts only model, optional turns and optional order.');
+        Object.keys(request).some(key => !['model', 'turns', 'order', 'recoveryProject'].includes(key))) {
+        throw Error('Responses pilot accepts model, turns, order and recoveryProject.');
     }
+    const {recoveryProject}=request;
+    if(recoveryProject!==undefined && (typeof recoveryProject!=='string'||!/^proj_[\w-]{1,190}$/.test(recoveryProject)))
+        throw Error('Explicit recovery requires a project ID and stores the synthetic responses.');
     const { model, turns = 2, order = 'http-first' } = request;
     const { timeoutSeconds = 120, checkpointPath } = invocation;
     if (typeof model !== 'string' || !/^[A-Za-z0-9_.:-]{1,240}$/.test(model) || model.startsWith('sk-') ||
@@ -151,7 +154,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
 
     const receipt = { action: 'responses.pilot', pilotId: randomUUID(), projectHint: safeToken(invocation.projectHint) };
     const data = { scope: 'synthetic_prompts', model, order, plannedTurnsPerArm: turns,
-        store: false, serviceTier: 'default', maxOutputTokensPerTurn: maxOutputTokens,
+        store: Boolean(recoveryProject), serviceTier: 'default', maxOutputTokensPerTurn: maxOutputTokens,
         measurements: {
             payload: 'UTF-8 of compact request and parsed event JSON; excludes framing, headers and compression.',
             latency: 'Per-turn local dispatch to terminal event or failure; WebSocket handshake reported separately.',
@@ -159,7 +162,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
         },
         arms: { http: { status: 'not_attempted', turns: [] }, websocket: { status: 'not_attempted', turns: [] } },
     };
-    const common = { model, store: false, service_tier: 'default', max_output_tokens: maxOutputTokens,
+    const common = { model, store: Boolean(recoveryProject), service_tier: 'default', max_output_tokens: maxOutputTokens,
         include: ['reasoning.encrypted_content'],
         instructions: 'This is a synthetic transport benchmark. Respond with only the requested benchmark code.',
     };
@@ -192,7 +195,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                 arm.clientRequestId = wsClientRequestId;
                 const connectingAt = performance.now();
                 try {
-                    connection = connectWebSocket(client.WebSocketTransport, apiKey, wsClientRequestId, signal);
+                    connection = connectWebSocket(client.WebSocketTransport, apiKey, wsClientRequestId, signal, recoveryProject);
                     await connection.ready();
                 } finally { arm.handshakeElapsedMs = Math.round(performance.now() - connectingAt); }
             }
@@ -227,7 +230,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                     } else {
                         markDispatch();
                         const call = client.responses.create(payload, { maxRetries: 0, signal,
-                            headers: { 'X-Client-Request-Id': row.clientRequestId } });
+                            headers: { 'X-Client-Request-Id': row.clientRequestId, ...(recoveryProject?{'OpenAI-Project':recoveryProject}:{}) } });
                         const raw = client.readResponseEvents ? await call.asResponse() : undefined;
                         const parsed = raw ? undefined : await call.withResponse();
                         const response = raw ?? parsed.response;
@@ -308,6 +311,12 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                     }
                     if (row.resourceStatus !== 'completed') throw pilotError('stream_ended_before_terminal');
                 } catch (error) {
+                    if(dispatch&&!row.resourceStatus){
+                        const disconnectedAt=performance.now();
+                        const {measureRecovery}=await import('./openai-recovery.mjs');
+                        row.recovery=await measureRecovery({resourceId:row.responseId,stored:common.store,disconnectedAt,
+                            project:recoveryProject,signal,expectedText},client);
+                    }
                     if (error.streamTypeConflict) row.streamTypeConflict = error.streamTypeConflict;
                     row.localCode = signal.aborted ? 'local_deadline' : error.pilotCode ??
                         (row.streamTypeConflict ? 'stream_event_type_conflict' :
