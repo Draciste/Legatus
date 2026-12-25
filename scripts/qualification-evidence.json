@@ -96,7 +96,7 @@
     "scripts/tests/audit-repairs.test.mjs": "f2605e0b2b0277a351bb9c2ec2c8410117fd2206582a81c0376ea49a6c5efd50",
     "scripts/tests/battlegrounds.test.mjs": "8a86278aaaa80dc699b4df0cd75aff9ad827ab2beca3f3a80e14ef3234223df8",
     "scripts/tests/buffered-portability.test.ps1": "4b844ca8d1ae66669f356704746a16cab86defc9d32bcd2195966a4324476f6d",
-    "scripts/tests/continuity.test.mjs": "db9c1bfcdd54cd484cd3603ed1ffafda28fc7189116feee87a5b3e334a3e92b2",
+    "scripts/tests/continuity.test.mjs": "68954a62acbcb40f43ed5e80e7464db1415a58b3a89335ce6a6ad2d1207c4f47",
     "scripts/tests/contract-proof.test.mjs": "6a55f019dba1e800c5b78ad10bea94be94be2a7130a6cdd914a5e0c5bc80aa3d",
     "scripts/tests/daybreak.test.mjs": "d01943ec6f7aa6ced44c4532bcd1f01be8de9e3e3c6f774d571f0d676eb41f41",
     "scripts/tests/decision-boundaries.test.mjs": "3000642aa4b1f4e4d2f9e6a1e6132cf2dc34dae0e3a1c8e18dd3014e7249a8fb",

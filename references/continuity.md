@@ -121,9 +121,12 @@ try {
 
 The host implements `exchange(request, signal)` using `live.create` on its
 server. Validate the session options and return the response data containing
-`session` and `transport` to the same browser. The host's
-`runAuthorizedSession` handles the event channel, waits for connection,
-samples video repeatedly and closes the remote session as described in
+`session` and `transport` to the same browser. An HTTP answer can contain
+only the session ID and SDP. The helper registers listeners before the offer,
+mutes the cloned tracks until the matching data-channel `session.started`
+confirms the ID and model, and returns that confirmation in `call.confirmed`.
+The host's `runAuthorizedSession` handles subsequent events, samples video
+repeatedly and closes the remote session as described in
 [GPT-Live](extended-workflows.md#gpt-live-and-recording). Local cleanup
 stops cloned tracks. The host still owns its originals. A growing frame
 counter establishes outbound traffic. For a test with an independent

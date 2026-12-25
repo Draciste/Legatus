@@ -534,31 +534,44 @@ test('disabled configuration update produces an explicit diagnostic without repl
 
 test('Live sender releases cloned tracks on refusal, timeout and shutdown without affecting native inputs',async t=>{
     const track=kind=>({kind,readyState:'live',enabled:true,clone(){return track(kind);},stop(){this.readyState='ended';}});
-    let accepted=false,closed,tracks=[];
+    let accepted=false,closed,tracks=[],ready={id:'live_1',model:'gpt-live-1.2'};
     class Peer{
         connectionState='connected';
         addTransceiver(t){tracks.push(t);return {mid:t.kind,currentDirection:t.kind==='video'&&!accepted?'inactive':'sendrecv',setCodecPreferences(){}};}
         close(){closed=true;}
-        createDataChannel(){return {};}
+        createDataChannel(){return this.events=Object.assign(new EventTarget(),{readyState:'open'});}
         async createOffer(){return {sdp:'test'};}
         async setLocalDescription(x){this.localDescription=x;}
-        async setRemoteDescription(){}
+        async setRemoteDescription(){
+            assert.ok(tracks.slice(-2).every(t=>!t.enabled));
+            if(ready)this.events.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.started',session:ready})}));
+        }
         async getStats(){return new Map();}
     }
     const original=[globalThis.RTCPeerConnection,globalThis.RTCRtpSender];
     t.after(()=>{[globalThis.RTCPeerConnection,globalThis.RTCRtpSender]=original;});
     globalThis.RTCPeerConnection=Peer;
     globalThis.RTCRtpSender={getCapabilities:()=>({codecs:[{mimeType:'video/H264'}]})};
-    const args={audioTrack:track('audio'),videoTrack:track('video'),exchange:async q=>({...q,session:{...q.session,id:'live_1'}})};
+    const args={audioTrack:track('audio'),videoTrack:track('video'),exchange:async q=>({...q,session:{id:'live_1'}})};
     await assert.rejects(connectLiveVideo(args),/refused/);
     assert.ok(closed&&tracks.every(x=>x.readyState==='ended'));
     accepted=true;closed=false;
     const obj=await connectLiveVideo(args);
+    assert.equal(obj.confirmed.model,'gpt-live-1.2');
+    assert.ok(tracks.slice(-2).every(t=>t.enabled));
     assert.equal((await obj.sample()).state,'unconfirmed');
     obj.close();
     assert.equal(args.videoTrack.readyState,'live');
     const keepAlive=setTimeout(()=>{},1000);
-    try{await assert.rejects(connectLiveVideo({...args,timeoutMs:10,exchange:()=>new Promise(()=>{})}),{name:'TimeoutError'});}
+    try{
+        for(ready of [{id:'live_2',model:'gpt-live-1.2'},{id:'live_1',model:'gpt-live-1.1'},{id:'live_1'}]){
+            await assert.rejects(connectLiveVideo(args),/matching session.started/);
+            assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+        }
+        ready=null;
+        await assert.rejects(connectLiveVideo({...args,timeoutMs:10}),{name:'TimeoutError'});
+        await assert.rejects(connectLiveVideo({...args,timeoutMs:10,exchange:()=>new Promise(()=>{})}),{name:'TimeoutError'});
+    }
     finally{clearTimeout(keepAlive);}
     assert.ok(closed&&tracks.every(x=>x.readyState==='ended'));
 });
