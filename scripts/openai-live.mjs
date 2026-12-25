@@ -18,9 +18,13 @@ function wellFormedTranscript(text, truncated) {
 }
 
 import { liveEvidence } from './openai-contracts.mjs';
+import { checkMediaOptions, liveChoices } from './openai-live-video.mjs';
 export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
-    const format = session?.audio?.format;
+    checkMediaOptions(session??{});
+    const effective=structuredClone(session??{});
+    effective.store??=false;
+    const format = effective.audio?.format;
     const modelId = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,120}$/.test(value) ? value : undefined;
     const rate = format?.rate;
     const input = await handle.stat();
@@ -128,7 +132,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
         } });
         socket.addEventListener('open', () => {
             if (closing) return;
-            try { send({ type: 'session.start', session: { store: false, ...session } }); }
+            try { send({ type: 'session.start', session: effective }); }
             catch (error) { stop(error); }
         });
         socket.addEventListener('error', () => stop(Error('Live WebSocket transport failed.')));
@@ -146,35 +150,40 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                     throw Object.assign(Error('Live session event data budget exceeded.'), { code: 'LIVE_EVENT_DATA_LIMIT' });
                 }
                 const body = parseApiJson(event.data, { preserveNumbers: true });
-                if (body.type === 'error') throw Object.assign(Error('Live API returned a session error.'),
+                if (body.type === 'error' || body.type === 'session.error') throw Object.assign(Error('Live API returned a session error.'),
                     { code: body.error?.code, type: body.error?.type, param: body.error?.param });
                 if (Object.hasOwn(body, 'session_id') && (!body.session_id ||
                     body.session_id !== (body.type === 'session.started' ? body.session?.id : receipt.liveSessionId))) {
                     throw Error('Live event reports an inconsistent session identity.');
                 }
-                if (body.type === 'session.started') {
+                if (body.type === 'session.started' || body.type === 'session.updated') {
+                    if ((body.type === 'session.started') === Boolean(receipt.liveSessionId))
+                        throw Error('Unexpected Live session configuration sequence.');
                     if (modelId(body.session?.model)) receipt.reportedModel = modelId(body.session.model);
                     const id = body.session?.id;
                     if (!/^live_[A-Za-z0-9_-]{1,235}$/.test(id ?? '') || (receipt.liveSessionId && receipt.liveSessionId !== id)) {
                         throw Error('Live session identity is invalid.');
                     }
                     receipt.liveSessionId = id;
-                    liveEvidence(receipt,params,body);
-                    if (body.session.audio && Object.hasOwn(body.session.audio, 'format')) {
-                        const outputFormat = body.session.audio.format;
-                        if (outputFormat?.type !== 'audio/pcm' || ![16000, 24000].includes(outputFormat.rate)) {
-                            formatRejected = true;
-                            throw Error('Live reported an unsupported output audio format.');
-                        }
-                        if ((reportedFormat && reportedFormat.rate !== outputFormat.rate) ||
-                            (!reportedFormat && receivedBytes && format.rate !== outputFormat.rate)) {
-                            formatRejected = true;
-                            throw Error('Live changed the output audio format within the same session.');
-                        }
-                        reportedFormat = { type: outputFormat.type, rate: outputFormat.rate };
+                    liveEvidence(receipt,{session:effective},body);
+                    const problems=receipt.liveConfiguration.problems;
+                    const reported=body.session.audio?.format;
+                    if(reported?.type!==format.type || reported.rate!==rate)
+                        problems.push(reported==null?'format-unverified':'format-mismatch');
+                    if(problems.length){
+                        formatRejected=true;
+                        receipt.liveConfiguration.state='review';
+                        receipt.reviewConfiguration=true;
+                        receipt.nextStep='review';
+                        receipt.liveInputBytesSent=sentBytes;
+                        throw Object.assign(Error('Live configuration missing or different. Audio stopped.'),
+                            {code:'LIVE_CONFIGURATION_UNCONFIRMED'});
                     }
-                    start();
+                    reportedFormat = { type: reported.type, rate: reported.rate };
+                    if(body.type==='session.started')start();
                 }
+                if (!receipt.liveSessionId && /^session\.(?:output_audio|input_transcript|output_transcript)\./.test(body.type))
+                    throw Error('Live media arrived before session.started.');
                 if (body.type === 'session.output_audio.delta') {
                     if (typeof body.delta !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.delta)) {
                         throw Error('Live output audio has invalid base64.');
@@ -206,6 +215,18 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                     if (!receipt.liveSessionId || body.session?.id !== receipt.liveSessionId ||
                         typeof body.reason !== 'string' || !body.reason.trim()) {
                         throw Error('Live terminal event omitted the expected identity or reason.');
+                    }
+                    // ID-only terminal events add no settings. Explicit contradictions
+                    // invalidate the active receipt even after all frames were sent.
+                    const issues=liveChoices(effective,body.session,true);
+                    const last=body.session.audio?.format;
+                    if(last!==undefined&&(last?.type!==format.type||last?.rate!==rate))issues.push('format-mismatch');
+                    if(issues.length){
+                        formatRejected=true;
+                        Object.assign(receipt.liveConfiguration,{state:'review',problems:issues,terminal:true});
+                        if(body.session.store!==undefined)receipt.liveConfiguration.storage.reported=body.session.store;
+                        Object.assign(receipt,{reviewConfiguration:true,nextStep:'review',liveInputBytesSent:sentBytes});
+                        throw Object.assign(Error('Live terminal configuration changed.'),{code:'LIVE_CONFIGURATION_UNCONFIRMED'});
                     }
                     const seconds = body.usage?.seconds;
                     if (JSON.isRawJSON(seconds)) usageIssue = 'Live usage seconds cannot be represented exactly.';

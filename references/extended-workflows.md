@@ -188,8 +188,12 @@ returns nonzero. `audioReceived` tracks received media and `outputPublished`
 tracks local file publication. A silent normal close still has
 `outputComplete=false`. `applicationComplete` stays unknown because these
 observations do not establish that the requested utterance was delivered in
-full. `formatSource` identifies a reported format or a request-based fallback
-when the service omits the format. An explicitly unsupported format is rejected.
+full. Before the first PCM frame, the active session must confirm the
+requested model, format, storage (default false) and explicit voice, eagerness
+and delegation settings. A missing or conflicting confirmation stops input.
+An incompatible update stops subsequent frames. Inspect
+`receipt.liveConfiguration.problems` and `receipt.liveInputBytesSent`.
+Frames sent before a later change cannot be recalled.
 If the terminal event confirms closure but reports negative usage,
 `liveUsageVerification=invalid` records the discrepancy separately. With
 `retain_partial` enabled, the verified sample-aligned bytes remain available.

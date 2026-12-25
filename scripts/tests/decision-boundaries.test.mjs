@@ -137,7 +137,7 @@ test('localized discovery separates local inspection, remote work and prohibitio
 
 test('cache timing, plist characters and extreme exponents preserve meaningful boundaries', () => {
     const ok = {at:now,checked:now};
-    const due = extra => needsRefresh({release:{...ok,...extra},dependencies:ok},now);
+    const due = extra => needsRefresh({release:{...ok,...extra},dependencies:ok,platform:{...ok,funding:ok}},now);
     assert.equal(due({retryAt:now+60000}),false);
     for (const retryAt of ['1',now+8*86400000,now-1,Infinity]) assert.equal(due({retryAt}),true);
     for (const suffix of ['\u0001','\ud800','\ufffe']) assert.throws(()=>schedule({root:'a'+suffix},'darwin'));

@@ -1,16 +1,19 @@
 import {isDeepStrictEqual as equal} from 'node:util';
 import {exactZonedTime} from './openai-json.mjs';
-import {toolsIssue} from './openai-contracts.mjs';
-import {reviewCosts} from './openai-review.mjs';
+import {toolsIssue,tierEvidence} from './openai-contracts.mjs';
+import {reviewCosts,decimalSum} from './openai-review.mjs';
 import {responseHandoffIssue} from './openai-stream-integrity.mjs';
-import {responseUsageIssue} from './openai-response-usage.mjs';
+import {rateBands,responseUsageIssue,tokenCharge} from './openai-response-usage.mjs';
 import {hash} from './openai-recovery.mjs';
 
 const check=(ok,message)=>{if(!ok)throw Error(message);};
 const natural=n=>Number.isSafeInteger(n)&&n>=0;
 const token=v=>typeof v==='string'&&/^[\w.-]{1,190}$/.test(v);
 
-export function daybreakAccess({organization,project,model,observations=[],defaultProject,program},now=Date.now()){
+export function daybreakAccess(plan,now=Date.now()){
+    const {organization,project,model,observations=[],defaultProject,program}=plan;
+    const selected=Object.hasOwn(plan,'program');
+    const invalid=selected&&!['daybreak_red','daybreak_blue','standard'].includes(program);
     check(token(organization)&&token(project)&&token(model)&&Array.isArray(observations),'Pin organization, project and model.');
     const cyber=['gpt-6.2-cyber','gpt-6-cyber','gpt-5.6-cyber','gpt-5.5-cyber-preview'].includes(model);
     const redOnly=cyber||['gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-sol','gpt-6.1-terra','gpt-6-astra'].includes(model);
@@ -24,23 +27,24 @@ export function daybreakAccess({organization,project,model,observations=[],defau
                 at!=null&&at<=clock&&clock-at<300000000000n&&
                 (kind==='visibility'?o.source==='models.retrieve':o.source==='organization-admin'||o.source==='developers-panel')&&
                 typeof o.allowed==='boolean';
-            if(scoped&&o.allowed&&['organization','project'].includes(kind)&&
+            if(scoped&&o.allowed&&['organization','project','modelApproval'].includes(kind)&&
                 !((cyber&&o.approval==null)||o.approval==='red'||(!redOnly&&o.approval==='blue')))disputed=true;
             return scoped;
         });
         const grants=valid.map(({source,checkedAt,approval,allowed})=>({source,checkedAt,allowed,
             ...(['red','blue'].includes(approval)?{approval}:{})}));
-        if(disputed)return {state:'unknown',reason:'inconsistent-approval',grants};
+        const tiers=new Set(grants.filter(g=>g.allowed&&g.approval).map(g=>g.approval));
+        if(disputed||tiers.size>1)return {state:'unknown',reason:'inconsistent-approval',grants};
         if(valid.length===0||valid.some(o=>o.allowed!==valid[0].allowed))return {state:'unknown',grants};
         return {state:valid[0].allowed?'reported':'denied',source:valid[0].source,checkedAt:valid[0].checkedAt,grants};
     }
     const checks={organization:observe('organization'),project:observe('project'),visibility:observe('visibility'),
         ...(model==='gpt-6.2-cyber'?{modelApproval:observe('modelApproval')}:{})};
     const values=Object.values(checks).map(x=>x.state);
-    const state=defaultProject===true||values.includes('denied')||supported&&program&&program!==required?'blocked':
+    const state=defaultProject===true||values.includes('denied')||invalid||supported&&selected&&program!==required?'blocked':
         !supported||defaultProject!==false||values.includes('unknown')?'unknown':'reported-eligible';
     return {organization,project,model,program:supported?required:null,requiredApproval:!supported?null:redOnly?'red':'blue-or-red',
-        checks,state,dispatch:false,programSource:program?'selected':'inferred-from-model',
+        checks,state,dispatch:false,programSource:invalid?'invalid':selected?'selected':'inferred-from-model',
         evidencePolicy:'all-current-observations-must-agree',
         billing:{channel:'OpenAI API',defenseFactoryCreditsAssumed:false,coverage:'unknown'},
         accessVerifiedByRequest:false};
@@ -70,7 +74,7 @@ export async function collectCosts({organization,projectId,startTime,endTime},cl
             'Cost page '+(i+1)+' incomplete. Check project, currency, scope and response format.');
         pages.push({...row,organization});
         if(row.data.has_more===false){
-            try{return {...reviewCosts({pages,organization,projectId,startTime,endTime}),pageCount:pages.length,complete:true};}
+            try{return {...reviewCosts({pages,organization,projectId,startTime,endTime}),pageCount:pages.length};}
             catch(e){throw invalid(e.message);}
         }
         page=row.data?.next_page;
@@ -88,21 +92,30 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
     const priced=prices!=null;
     if(priced)check(['input','cached','output'].every(k=>Number.isFinite(prices[k])&&prices[k]>=0)&&
         prices.cached<=prices.input&&prices.currency==='USD'&&prices.model===runs[0]?.request?.model,'Invalid matched price card.');
-    const seen=new Set(),pairs=[];
+    const bands=rateBands(baseline?.model,prices);
+    check(!bands.invalid,'Invalid long-context price threshold.');
+    const seen=new Set(),pairs=[],warnings=new Set();
     for(let i=0;i<runs.length;i+=2){
         const [control,changed]=runs.slice(i,i+2);
         const {request:requestA}=control,{request:requestB}=changed;
         check(Array.isArray(requestA.input)&&requestA.input.length&&Array.isArray(requestB.input)&&!toolsIssue(requestB),'Missing paired history.');
-        check(equal(requestA,baseline)&&control.response?.service_tier===runs[0].response?.service_tier,'Unmatched test conditions.');
+        check(equal(requestA,baseline)&&equal(requestB,runs[1].request)&&
+            control.response?.service_tier===runs[0].response?.service_tier,'Unmatched test conditions.');
         const updates=requestB.input.filter(x=>x.type==='configuration_update');
         if(mode==='static-tools'){
             const {tools,...rest}=requestB;
             check(!updates.length&&requestA.tools===undefined&&Array.isArray(tools)&&tools.length>0&&
                 tools.every(t=>token(t?.type))&&equal(requestA,rest),'Change only the initial tools.');
-        }else
-        check(updates.length===1&&updates[0].tools&&Object.values(updates[0].tools).some(xs=>xs?.length)&&Object.keys(updates[0]).every(k=>['type','tools'].includes(k))&&
-            !requestA.input.some(x=>x.type==='configuration_update')&&
-            equal(requestA,{...requestB,input:requestB.input.filter(x=>x!==updates[0])}),'Keep the same history with one tool change.');
+        }else{
+            const update=updates[0],tools=update?.tools;
+            const prior=requestA.tools?.length||requestA.previous_response_id||requestA.conversation||
+                requestA.input.some(x=>x.type==='additional_tools'&&x.tools?.length);
+            check(updates.length===1&&update===requestB.input.at(-1)&&tools&&
+                (tools.add?.length||tools.replace?.length||prior&&(tools.remove?.length||tools.replace))&&
+                Object.keys(update).every(k=>['type','tools'].includes(k))&&
+                !requestA.input.some(x=>x.type==='configuration_update')&&
+                equal(requestA,{...requestB,input:requestB.input.slice(0,-1)}),'Append one tool change to the same history.');
+        }
         const rows=[control,changed].map(({request,response:r,expectedId})=>{
             const usage=r?.usage, input=usage?.input_tokens,cached=usage?.input_tokens_details?.cached_tokens,output=usage?.output_tokens;
             check(/^resp_[\w-]+$/.test(r?.id)&&token(request?.model)&&token(r?.service_tier)&&!seen.has(r.id)&&
@@ -115,13 +128,28 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
             seen.add(r.id);
             const details=usage.input_tokens_details,split=details.cache_write_tokens_details;
             const writes=details.cache_write_tokens;
-            const canPrice=priced&&natural(writes)&&(!writes||split&&[prices.write30m,prices.write12h].every(x=>Number.isFinite(x)&&x>=0));
-            const extra=canPrice&&writes?split.ttl_30m_tokens*prices.write30m+split.ttl_12h_tokens*prices.write12h:0;
-            const amount=canPrice?((input-cached-writes)*prices.input+cached*prices.cached+output*prices.output+extra)/1e6:null;
+            const long=bands.splitRate&&input>bands.threshold;
+            const rates=long?prices?.longPerMillion:priced?{input:prices.input,cachedInput:prices.cached,
+                output:prices.output,cacheWrite30m:prices.write30m,cacheWrite12h:prices.write12h}:null;
+            const tier={};
+            tierEvidence(tier,request,r);
+            const tierConflict=tier.serviceTier?.state==='mismatch'||
+                !['default','priority','fast','flex','ultrafast'].includes(r.service_tier)||
+                [prices?.mode,prices?.service_tier].some(t=>{
+                    if(t===undefined)return false;
+                    const card={};
+                    tierEvidence(card,{model:request.model,service_tier:t==='standard'?'default':t},r);
+                    return card.serviceTier?.state!=='matched';
+                });
+            if(tierConflict)warnings.add('service-tier-conflict');
+            const bill=[[input-cached-writes,'input'],[cached,'cachedInput'],[output,'output']];
+            if(writes)bill.push([split?.ttl_30m_tokens,'cacheWrite30m'],[split?.ttl_12h_tokens,'cacheWrite12h']);
+            const amount=priced&&!tierConflict&&natural(writes)?tokenCharge(bill,rates):null;
+            if(priced&&long&&!tierConflict&&natural(writes)&&!Number.isFinite(amount))warnings.add('long-context-rate-required');
             return {id:r.id,input,cached,writes:writes??null,output,costUSD:Number.isFinite(amount)?amount:null};
         });
         pairs.push({prefix:hash(requestA),control:rows[0],changed:rows[1],cachedDelta:rows[1].cached-rows[0].cached,
-            estimatedCostDeltaUSD:rows.every(r=>r.costUSD!=null)?rows[1].costUSD-rows[0].costUSD:null});
+            estimatedCostDeltaUSD:rows.every(r=>r.costUSD!=null)?decimalSum([rows[1].costUSD,-rows[0].costUSD]):null});
     }
-    return {mode,pairs,scope:'observed-pairs-only',causationEstablished:false,actualBill:null};
+    return {mode,pairs,warnings:[...warnings],scope:'observed-pairs-only',causationEstablished:false,actualBill:null};
 }

@@ -5,9 +5,10 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
 
-import {responseHandoffIssue} from './openai-stream-integrity.mjs';
+import {responseHandoffIssue,visibleText,matchesResponseText} from './openai-stream-integrity.mjs';
+import {batchEvidenceIssue,batchCountIssue} from './openai-batch-recovery.mjs';
 import {responseUsageIssue} from './openai-response-usage.mjs';
-import {commitRecords,conflict,existing} from './openai-handoff.mjs';
+import {commitRecords,conflict,existing,trackStage} from './openai-handoff.mjs';
 import {reviewWebhook} from './openai-review.mjs';
 import {parseApiJson} from './openai-json.mjs';
 
@@ -35,13 +36,19 @@ export async function publishOnce(dir,key,value,observe=()=>{},limit=4*1024*1024
     const data=JSON.stringify(value);
     check(Buffer.byteLength(data)<limit,'Use explicit export for large results.');
     const handle=await open(tmp,'wx',0o600);
+    let release;
     try {
-        try{await handle.writeFile(data);observe('written');await handle.sync();observe('synced');}finally{await handle.close();}
+        try{
+            release=await trackStage(tmp,handle);
+            await handle.writeFile(data);observe('written');await handle.sync();observe('synced');
+        }finally{await handle.close();}
         try {await link(tmp,file);observe('published');return {first:true,key};}
         catch(error){if(error.code!=='EEXIST')throw error;}
         if(hash(await existing(file,limit))!==hash(value))throw conflict();
         return {first:false,key};
-    } finally {await unlink(tmp);}
+    } finally {
+        try{await unlink(tmp);}finally{release?.();}
+    }
 }
 
 export function identityConfig(env=process.env) {
@@ -87,33 +94,61 @@ async function bodyOf(promise){
     return parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));
 }
 
-export async function readRemote(client,{resourceId:id,turnId:turn,project,expectedModel},signal=AbortSignal.timeout(30000)){
-    check(allowed(id)&&(!turn||turnId(turn)&&id.startsWith('sess_')),'Invalid API resource or turn.');
+const agentId=id=>valid(id,/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,189}$/);
+const itemId=id=>valid(id,/^[a-zA-Z0-9_-]{1,190}$/);
+function finalMessage(item,turn,requirePhase=false){
+    return itemId(item?.id)&&item.turn_id===turn&&item.type==='message'&&item.role==='assistant'&&
+        item.status==='completed'&&item.error==null&&(item.phase==='final_answer'||!requirePhase&&item.phase===null)&&
+        Array.isArray(item.content)&&item.content.length>0&&item.content.every(c=>c?.type==='output_text'&&visibleText(c.text));
+}
+
+function batchIssue(data){
+    const reason=batchEvidenceIssue(data)||batchCountIssue(data,true);
+    if(reason)return reason;
+    const c=data.request_counts,file=id=>valid(id,/^file[-_][\w-]+$/);
+    if(!c.total || (data.input_file_id!=null&&!file(data.input_file_id)) ||
+        (c.completed||data.output_file_id!=null)&&!file(data.output_file_id) ||
+        (c.failed||data.error_file_id!=null)&&!file(data.error_file_id))return 'missing-or-invalid-file-references';
+}
+
+export async function readRemote(client,{resourceId:id,turnId:turn,project,expectedModel,expectedParent,expectedInput},signal=AbortSignal.timeout(30000)){
+    check(allowed(id)&&(turn===undefined||turnId(turn)&&id.startsWith('sess_')),'Invalid API resource or turn.');
+    check(expectedInput===undefined||turn&&visibleText(expectedInput),'Pin the review input and turn.');
     const opts={signal,maxRetries:0,...(project?{headers:{'OpenAI-Project':project}}:{})};
     if(turn){
         const sessions=client.beta.agents.sessions;
         const args={session_id:id};
         const t=await bodyOf(sessions.turns.retrieve(turn,args,opts));
-        check(t.id===turn&&t.session_id===id&&t.object==='agent.session.turn'&&!t.subagent_id&&
+        check(t.id===turn&&t.session_id===id&&t.object==='agent.session.turn'&&t.subagent_id==null&&agentId(t.agent_id)&&
             ['queued','in_progress','waiting','completed','failed','cancelled'].includes(t.status),'Mismatched turn.');
         if(t.status!=='completed')return {id,turn,status:t.status};
         check(t.error==null,'Turn has error.');
         const items=[],seen=new Set();
-        let cursor;
+        let cursor,inputMatched=false;
         for(let i=0;i<32;i++){
             const page=await bodyOf(sessions.turns.items.list(turn,{...args,limit:100,order:'asc',after:cursor},opts));
             check(Array.isArray(page.data)&&typeof page.has_more==='boolean','Invalid turn item page.');
             for(const item of page.data){
-                check(valid(item.id,/^[a-zA-Z0-9_-]{1,190}$/)&&!seen.has(item.id)&&
+                const legacyUser=item?.type==='message'&&item.role==='user'&&item.id===null;
+                check((legacyUser||itemId(item?.id)&&!seen.has(item.id))&&
                     (item.turn_id==null||item.turn_id===turn),'Duplicate or foreign item.');
                 seen.add(item.id);
+                if(expectedInput!==undefined&&(item.type==='message'||Object.hasOwn(item,'role'))){
+                    check(item.type==='message','Review turn input mismatch.');
+                    if(item.role==='user'){
+                        check(!inputMatched&&item.turn_id===turn&&item.status==='completed'&&item.phase===null&&item.error==null&&
+                            Array.isArray(item.content)&&item.content.every(c=>c?.type==='input_text'&&typeof c.text==='string')&&
+                            item.content.map(c=>c.text).join('')===expectedInput,'Review turn input mismatch.');
+                        inputMatched=true;
+                    }else check(item.role==='assistant'&&inputMatched,'Review turn input mismatch.');
+                }
                 if(item.type==='message'&&item.role==='assistant'&&item.phase!=='commentary'){
-                    check(item.turn_id===turn&&item.status==='completed'&&Array.isArray(item.content)&&item.content.length&&
-                        item.content.every(c=>c.type==='output_text'&&typeof c.text==='string'&&c.text.trim()),'Incomplete agent output.');
+                    check(finalMessage(item,turn,expectedInput!==undefined),'Incomplete agent output.');
                     items.push(item);
                 }
             }
             if(!page.has_more){
+                check(expectedInput===undefined||inputMatched,'Review turn input mismatch.');
                 check(items.length>0,'Missing final answer.');
                 return {id,turn,agent:t.agent_id,status:'completed',result:items};
             }
@@ -127,6 +162,7 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         [client.beta.agents.sessions,'agent.session','idle in_progress failed requires_action budget_reached'];
     const data=await bodyOf(api.retrieve(id,opts));
     check(data.id===id&&data.object===object&&states.split(' ').includes(data.status),'API identity or status mismatch.');
+    if(expectedParent!==undefined)check(object==='response'&&(data.previous_response_id??null)===expectedParent,'Response parent mismatch.');
     const result={id,status:data.status};
     if(data.status==='completed'){
         check(!data.error,'Failed result.');
@@ -135,11 +171,9 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
             if(expectedModel!==undefined)check(data.model===expectedModel,'Response model mismatch.');
             result.result=data.output;
         }else{
-            const c=data.request_counts;
-            check(c&&[c.total,c.completed,c.failed].every(x=>Number.isSafeInteger(x)&&x>=0)&&
-                c.total>0&&c.total===c.completed+c.failed&&(!c.completed||valid(data.output_file_id,/^file[-_][\w-]+$/))&&
-                (!c.failed||valid(data.error_file_id,/^file[-_][\w-]+$/)),'Missing batch result references.');
-            result.result={output:data.output_file_id??null,errors:data.error_file_id??null,counts:c};
+            const issue=batchIssue(data);
+            if(issue)throw Error('Unverified batch result: '+issue);
+            result.result={output:data.output_file_id??null,errors:data.error_file_id??null,counts:data.request_counts};
         }
     }
     if(object==='agent.session')result.next='pin-turn-to-retrieve-output';
@@ -149,6 +183,27 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
 function checkedOutput(data){
     const reason=responseHandoffIssue(data)||(data.usage!=null && responseUsageIssue(data.usage,{partial:true}));
     if(reason)throw Object.assign(Error('Unverified response output: '+reason),{code:'UNVERIFIED_RESPONSE',digest:hash(data.output??null)});
+}
+
+// Only evidence present in the immutable legacy receipt can justify a correction.
+function invalidPrior(prior,plan,remote){
+    const {project,resourceId,turnId:turn}=plan;
+    check(prior?.project===project&&prior.id===resourceId&&prior.turn===turn&&prior.status==='completed'&&
+        prior.supersedes===undefined,'No matching handoff to correct.');
+    const result=prior.result;
+    if(resourceId.startsWith('batch_')){
+        check(result&&typeof result==='object'&&!Array.isArray(result)&&Object.hasOwn(result,'output')&&
+            Object.hasOwn(result,'errors')&&Object.hasOwn(result,'counts'),'No matching batch to correct.');
+        return batchIssue({status:prior.status,request_counts:result.counts,output_file_id:result.output,error_file_id:result.errors});
+    }
+    check(Array.isArray(result),'No matching output to correct.');
+    if(turn){
+        check((!agentId(prior.agent)||prior.agent===remote.agent)&&result.every(item=>item?.turn_id===turn),
+            'No matching agent turn to correct.');
+        return !agentId(prior.agent)||!result.length||new Set(result.map(item=>item.id)).size!==result.length||
+            result.some(item=>!finalMessage(item,turn));
+    }
+    return responseHandoffIssue({status:prior.status,output:result});
 }
 
 async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={}){
@@ -166,13 +221,10 @@ async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={
         if(supersedeDigest!==undefined||revised!==undefined){
             // A correction must name the exact previous invalid output. Never
             // replace a valid value, a foreign receipt or the original bytes.
-            check(resourceId.startsWith('resp_')&&prior?.project===project&&prior.id===resourceId&&
-                prior.status==='completed'&&Array.isArray(prior.result),'No matching response to correct.');
+            const invalid=invalidPrior(prior,plan,remote);
             const previous=hash(prior.result);
             check((supersedeDigest===undefined||supersedeDigest===previous)&&
                 (!revised||revised.supersedes===previous),'Invalid prior output digest.');
-            let invalid=false;
-            try{checkedOutput({status:'completed',output:prior.result});}catch(e){if(e.code!=='UNVERIFIED_RESPONSE')throw e;invalid=true;}
             check(invalid,'Cannot supersede a valid handoff.');
             key=replacement;
             value.supersedes=previous;
@@ -188,17 +240,15 @@ async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={
         summary.handoff={key,digest,kind:resourceId.startsWith('batch_')?'file-references':'output',
             relativePath:path.join('recoveries',hash(project),key+'.json')};
         summary.contentVerified=false;
-        if(expectedText && resourceId.startsWith('resp_')){
-            const answer=remote.result.filter(o=>o.type==='message'&&o.phase!=='commentary').flatMap(o=>o.content);
-            summary.expectedOutput=answer.length>0&&answer.every(c=>c.type==='output_text')&&answer.map(c=>c.text).join('').trim()===expectedText;
-        }
+        if(expectedText && resourceId.startsWith('resp_'))summary.expectedOutput=matchesResponseText(remote.result,expectedText);
     }else check(acknowledge===undefined&&supersedeDigest===undefined,'No completed result to acknowledge or correct.');
     let first;
     try{first=records.length?await commitRecords(dir,records,{hash,publishOnce,observe}):new Set();}
     catch(error){
         if(error.code==='HANDOFF_CONFLICT'&&summary.handoff){
             const saved=await existing(path.join(dir,summary.handoff.key+'.json'));
-            if(saved?.project===project&&saved.id===resourceId&&Array.isArray(saved.result)&&hash(saved.result)!==summary.handoff.digest)
+            if(saved?.project===project&&saved.id===resourceId&&saved.turn===turn&&saved.result!=null&&
+                (hash(saved.result)!==summary.handoff.digest||saved.agent!==remote.agent))
                 error.message+=' Prior output digest '+hash(saved.result)+'.';
         }
         throw error;
@@ -223,11 +273,12 @@ async function readForHandoff(client,plan,dir,signal){
     }
 }
 
-export async function recover(plan,client,dir,{signal,expectedText,observe}={}) {
+export async function recover(plan,client,dir,{signal,expectedText,observe,conflictingWitness=false}={}) {
     const {project,resourceId,turnId:turn}=plan;
     check(allowed(resourceId)&&projectId(project)&&(turn===undefined||turnId(turn)&&resourceId.startsWith('sess_')),'Pin API identity.');
     dir??=await archiveRoot(project);
     const remote=await readForHandoff(client,plan,dir,signal);
+    check(!conflictingWitness,'Conflicting stream and recovery identities.');
     return (await commitRemote(plan,remote,dir,{expectedText,observe})).summary;
 }
 
@@ -247,7 +298,8 @@ export async function reconcile(input,client,dir,{observe}={}) {
     return {...summary,eventId:event.eventId,duplicate:bindings.some(b=>!first.has(b.key)),reported:event.type,source:'retrieve'};
 }
 
-export async function measureRecovery({resourceId,project,stored,disconnectedAt,signal,expectedText,expectedModel,now=()=>performance.now()},client,dir) {
+export async function measureRecovery({resourceId,project,stored,disconnectedAt,signal,expectedText,expectedModel,
+    expectedParent,conflictingWitness,now=()=>performance.now()},client,dir) {
     const start=now();
     if(!Number.isFinite(disconnectedAt)||disconnectedAt>start)throw Error('Use the monotonic disconnect time.');
     const measurement={resubmissions:0,resourceId,reads:0};
@@ -255,7 +307,7 @@ export async function measureRecovery({resourceId,project,stored,disconnectedAt,
     try {
         signal?.throwIfAborted();
         measurement.reads++;
-        const result=await recover({resourceId,project,expectedModel},client,dir,{signal,expectedText});
+        const result=await recover({resourceId,project,expectedModel,expectedParent},client,dir,{signal,expectedText,conflictingWitness});
         return {...measurement,state:result.handoff?(result.expectedOutput===false?'answer-mismatch':'recovered'):'not-complete',result,elapsedMs:now()-disconnectedAt};
     }catch{return {...measurement,state:'unconfirmed',elapsedMs:now()-disconnectedAt};}
 }

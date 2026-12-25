@@ -1,5 +1,6 @@
 import { billingFailure } from './openai-daybreak.mjs';
 import { exactZonedTime, parseZonedTime } from './openai-json.mjs';
+import { isDeepStrictEqual } from 'node:util';
 
 const sources = new Map([
     ['platform-balance', { scope: 'organization', unit: 'USD', workloads: ['platform'] }],
@@ -59,10 +60,18 @@ function panelObservation(panel,scope,now) {
 // and scope as well as the capability name, then require a separate live check.
 export function balanceCapabilities(inventory = []) {
     if (!Array.isArray(inventory) || inventory.length>1000) throw Error('Supply up to 1000 capability descriptors.');
-    const candidates = [];
+    const candidates = [], declarations = new Map();
+    // Resolve duplicates before filtering. A revoked or malformed declaration
+    // must not disappear behind a valid one for the very same reader.
+    for (const entry of inventory) {
+        if (!object(entry) || !identifier(entry.name) || !identifier(entry.version) || !identifier(entry.surface)) continue;
+        const key = JSON.stringify([entry.surface,entry.name,entry.version]);
+        if (!declarations.has(key)) declarations.set(key,entry);
+        else if (!isDeepStrictEqual(declarations.get(key),entry)) declarations.set(key,null);
+    }
     // Accept a reduced host tools/list schema or a normalized read contract.
     // Unknown shapes are discovery misses, never evidence of a balance.
-    for (let entry of inventory) {
+    for (let entry of declarations.values()) {
         if (!object(entry) || (entry.readOnly !== undefined && entry.readOnly !== true) ||
             (entry.meaning !== undefined && entry.meaning !== 'remaining-api-credit') ||
             (entry.scope !== undefined && entry.scope !== 'organization') ||
@@ -205,7 +214,7 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         Number(moment(b)-moment(a)) || Number(exactZonedTime(b.checkedAt)-exactZonedTime(a.checkedAt)) ||
         (a.source < b.source ? -1 : a.source > b.source ? 1 : Number(Boolean(b.dataAsOf))-Number(Boolean(a.dataAsOf))));
     const latest = totals.find(r => r.balanceState === 'observed') ?? totals.find(r => r.balanceState === 'estimated');
-    const current = latest && latest.availability !== 'conflicting' ? latest : undefined;
+    let current = latest && latest.availability !== 'conflicting' ? latest : undefined;
     for (const row of records) {
         delete row.balanceEvidence;
         row.eligibleEstimateFits = row.balanceState==='observed' && row.availability==='available' &&
@@ -235,19 +244,25 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         missing,reset:'00:00 UTC',guaranteed:false};
     const comparisonTime=exactZonedTime(comparison?.asOf);
     const panelTime=exactZonedTime(dashboard?.row?.dataAsOf??dashboard?.row?.checkedAt);
+    const readers=workload==='platform'?balanceCapabilities(capabilities):null;
     const checked=workload==='platform'&&comparison&&comparisonTime!=null&&panelTime!=null &&
         comparison.organization===scope.organization && comparison.currency==='USD' &&
         comparisonTime<=nowNs && nowNs-comparisonTime<300000000000n &&
         (panelTime>comparisonTime?panelTime-comparisonTime:comparisonTime-panelTime)<=60000000000n &&
-        comparison.authorized===true && comparison.remaining!=null && optionalAmount(comparison.remaining) &&
-        balanceCapabilities(capabilities).candidates.some(c=>c.name===comparison.name && c.version===comparison.version &&
+        comparison.authorized===true && Number.isFinite(comparison.remaining) && Math.abs(comparison.remaining)<=Number.MAX_SAFE_INTEGER &&
+        readers.candidates.some(c=>c.name===comparison.name && c.version===comparison.version &&
             c.surface===comparison.surface);
     const comparisonState=!checked?'unverified':comparison.remaining===dashboard.row.remaining?'matched':'conflict';
     if(comparisonState==='conflict'){
         warnings.add('balance-reader-conflict');
         dailyCoverage.state='unknown';
         missing.push('resolve-balance-conflict');
-        for(const row of records)if(row.kind==='daily-sharing')row.eligibleEstimateFits=null;
+        current=undefined;
+        for(const row of currentRows){
+            row.eligibleEstimateFits=null;
+            row.eligibilityIssue='balance-reader-conflict';
+            if(row.kind!=='daily-sharing'&&row.availability==='available')row.availability='conflicting';
+        }
     }
     return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
         ...(workload === 'platform' ? { dailyCoverage, organizationBalance: {
@@ -256,7 +271,7 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
             freePortion:null,
             ...(current?.dataAsOf ? {dataAsOf:current.dataAsOf} : {}), ...(dashboard?.reason ? {panelIssue:dashboard.reason} : {}) },
             ...(comparison?{comparison:{state:comparisonState,automaticPromotion:false}}:{}),
-            capabilities:balanceCapabilities(capabilities) } : {}),
+            capabilities:readers } : {}),
         note: 'Arithmetic estimates do not authorize dispatch. Confirm current account access and eligible grants separately.' };
 }
 

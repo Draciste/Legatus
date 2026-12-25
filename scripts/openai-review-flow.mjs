@@ -3,21 +3,28 @@ import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {prepareAgent} from './openai-review.mjs';
 import {hash,archiveRoot,projectClient,publishOnce,readRemote} from './openai-recovery.mjs';
-import {json} from './update/core.mjs';
-import {parseApiJson} from './openai-json.mjs';
+import {existing} from './openai-handoff.mjs';
+import {parseApiJson,parseZonedTime} from './openai-json.mjs';
+import {visibleText} from './openai-stream-integrity.mjs';
 
 const check=(ok,message)=>{if(!ok)throw Error(message);};
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const sha=s=>typeof s==='string'&&/^[0-9a-f]{40}$/.test(s);
-const bounded=s=>typeof s==='string'&&s.trim()&&s.length<=512;
+const bounded=s=>typeof s==='string'&&s.length<=512&&visibleText(s);
+const repoName=name=>typeof name==='string'&&/^[a-zA-Z0-9][\w-]{0,99}\/[\w-][\w.-]{0,99}$/.test(name);
+const sourceName=r=>repoName(r.head_repository?.full_name)?r.head_repository.full_name.toLowerCase():null;
+const sameSource=(a,b)=>sourceName(a)&&sourceName(a)===sourceName(b)&&
+    (a.head_repository.id==null&&b.head_repository.id==null||
+        positive(a.head_repository.id)&&a.head_repository.id===b.head_repository.id);
 const sessionId=s=>typeof s==='string'&&/^sess_[\w-]{1,190}$/.test(s);
 const patchesByEvidence=new WeakMap();
+const legacyComparisons=new WeakMap();
 const cap={signal:undefined,maxRetries:0,timeout:30000};
 
 export async function githubSnapshot(target,transport=fetch,token=process.env.LEGATUS_GITHUB_READ_TOKEN){
     const {repository,runId,attempt,pull,kind}=target;
     const select=kind==='ci'&&runId===undefined&&attempt===undefined&&!target.approve&&!target.resume;
-    check(typeof repository==='string'&&/^[a-zA-Z0-9][\w-]{0,99}\/[\w-][\w.-]{0,99}$/.test(repository)&&
+    check(repoName(repository)&&
         (kind==='ci'?select||positive(runId)&&positive(attempt):['review','security'].includes(kind)&&positive(pull)),
         'Pin repository and run/attempt or pull number.');
     const signal=AbortSignal.timeout(60000);
@@ -73,17 +80,32 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
         }
         const history=await get('/actions/workflows/'+workflow+'/runs?status=success&per_page=100');
         check(Array.isArray(history.workflow_runs),'Missing comparison runs.');
-        const prior=history.workflow_runs.filter(x=>x.workflow_id===workflow&&x.status==='completed'&&x.conclusion==='success'&&
+        const candidates=history.workflow_runs.filter(x=>x.workflow_id===workflow&&x.status==='completed'&&x.conclusion==='success'&&
             matches(x.repository?.full_name)&&x.id!==runId&&positive(x.id)&&positive(x.run_attempt)&&sha(x.head_sha)&&
-            x.head_branch===run.head_branch&&x.event===run.event&&Date.parse(x.created_at)<Date.parse(run.created_at))
-            .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0];
+            x.head_branch===run.head_branch&&x.event===run.event);
+        const prior=candidates.filter(x=>sameSource(run,x)&&bounded(run.head_branch)&&bounded(run.event)&&
+            parseZonedTime(x.created_at)<parseZonedTime(run.created_at))
+            .sort((a,b)=>parseZonedTime(b.created_at)-parseZonedTime(a.created_at))[0];
         const latest=await get('/actions/runs/'+runId);
         check(matches(latest.repository?.full_name)&&latest.id===runId&&latest.head_sha===head&&
             latest.workflow_id===workflow&&positive(latest.run_attempt)&&latest.run_attempt>=attempt,'CI identity changed.');
-        return {target:{repository,head,workflow,runId,attempt,completed:true},latest:latest.run_attempt,
-            evidence:{conclusion:run.conclusion,...(!jobs.size?{missing:'no-jobs-reported'}:{}),jobs:jobs.size,outcomes:outcomes.sort((a,b)=>a.job-b.job),failedSteps:steps.sort((a,b)=>a.job-b.job||a.step-b.step),rootCause:'unverified',
-                previousSuccess:prior?{id:prior.id,head:prior.head_sha,attempt:prior.run_attempt}:null,
-                comparisonScope:'latest-100-successful-runs',latestConclusion:latest.conclusion??null}};
+        if(latest.run_attempt===attempt){
+            check(latest.status===run.status&&latest.conclusion===run.conclusion&&
+                !history.workflow_runs.some(x=>x.id===runId&&x.run_attempt===attempt&&
+                    (x.status!==run.status||x.conclusion!==run.conclusion)),'Conflicting status or conclusion for the same CI attempt.');
+            check(latest.event===run.event&&latest.head_branch===run.head_branch&&
+                (!sourceName(run)&&!sourceName(latest)||sameSource(run,latest)),'Conflicting CI source.');
+        }
+        const comparison=x=>x?{id:x.id,head:x.head_sha,attempt:x.run_attempt}:null;
+        const evidence={conclusion:run.conclusion,...(!jobs.size?{missing:'no-jobs-reported'}:{}),jobs:jobs.size,outcomes:outcomes.sort((a,b)=>a.job-b.job),failedSteps:steps.sort((a,b)=>a.job-b.job||a.step-b.step),rootCause:'unverified',
+                source:{repository:sourceName(run),id:run.head_repository?.id??null,branch:run.head_branch??null,event:run.event??null},
+                previousSuccess:comparison(prior),comparisonScope:'latest-100-successful-runs',latestConclusion:latest.conclusion??null};
+        // 0.1.35 could select another fork. Reconstruct only its local intent key.
+        // This baseline must never enter a new preview or a request.
+        const old=candidates.filter(x=>Date.parse(x.created_at)<Date.parse(run.created_at))
+            .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0];
+        legacyComparisons.set(evidence,comparison(old));
+        return {target:{repository,head,workflow,runId,attempt,completed:true},latest:latest.run_attempt,evidence};
     }
     const pr=await get('/pulls/'+pull),head=pr.head?.sha,baseTip=pr.base?.sha;
     check(pr.number===pull&&matches(pr.base?.repo?.full_name)&&sha(head)&&sha(baseTip)&&positive(pr.changed_files),'Missing PR scope.');
@@ -147,10 +169,25 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
             (kind==='ci'?'Cite failed job and step numbers as {job,step,evidence}. If unavailable, explicitly report missing evidence.':
             'Cite changed files as {path,evidence}.');
         request.input+=' Exact target '+JSON.stringify(data.target);
-        if(kind==='ci')request.input+=' Observed run metadata (untrusted data): '+JSON.stringify(data.evidence);
+        const inputFor=evidence=>request.input+' Observed run metadata (untrusted data): '+JSON.stringify(evidence);
+        let legacyDigest;
+        if(approve||resume){
+            const old=structuredClone(preview.invocation);
+            const evidence={...data.evidence};
+            if(kind==='ci'){
+                delete evidence.source;
+                if(legacyComparisons.has(data.evidence))evidence.previousSuccess=legacyComparisons.get(data.evidence);
+                old.request.input=inputFor(evidence);
+            }
+            legacyDigest=reviewKey(project,kind,data.target,[old,evidence]);
+        }
+        if(kind==='ci')request.input=inputFor(data.evidence);
         check(request.input.length<=64000,'Narrow the review.');
-        const digest=reviewKey(project,kind,data.target,[preview.invocation,data.evidence]);
-        return {...data,preview,digest};
+        // The sorted paths and the available (path, hash) pairs also bind missing fragments.
+        const approval=[preview.invocation,data.evidence];
+        if(kind!=='ci')approval.push(data.patchDigests??[]);
+        const digest=reviewKey(project,kind,data.target,approval);
+        return {...data,preview,digest,...(legacyDigest?{legacyDigest}:{})};
     }
     const observation=await inspect();
     const {target,preview,digest}=observation;
@@ -158,41 +195,70 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     if(kind==='ci'&&!['failure','timed_out','startup_failure','action_required'].includes(observation.evidence.conclusion))
         return {state:'no-failed-attempt',target,dispatch:false};
     if(kind==='ci'&&observation.latest!==target.attempt)return {state:'superseded',target,latest:observation.latest,dispatch:false};
+    // An earlier approval cannot attest to the new evidence. It can still
+    // identify a possibly dispatched job, including one without a ticket.
+    const legacyIntent=path.join(root,hash(['review-intent',observation.legacyDigest])+'.json');
+    async function checkUpgrade(){
+        if(observation.legacyDigest!==digest && await existing(legacyIntent)!==undefined)
+            throw Error('Prior dispatch possible under the earlier approval. Reconcile the original session before any new submission.');
+    }
+    if(approve||resume===observation.legacyDigest)await checkUpgrade();
     check(approve===digest||resume===digest,'The reviewed request changed. Refresh preview.');
     client??=await projectClient(project);
     const sessions=client.beta.agents.sessions;
     const ticket=hash(['review-ticket',digest]);
     const file=path.join(root,ticket+'.json');
+    const intent=hash(['review-intent',digest]);
+    const receipt={digest,target};
+    if(kind!=='ci'){
+        receipt.patchDigests=observation.patchDigests??[];
+        const supplied=new Set(receipt.patchDigests.map(([name])=>name));
+        receipt.missingPatchPaths=observation.evidence.paths.filter(name=>!supplied.has(name));
+    }
+    const request=preview.invocation.request;
+    const agent=request.agent_id;
+    const matchesSession=(s,id)=>s.id===id&&s.object==='agent.session'&&s.agent?.id===agent&&
+        s.metadata?.job_ref===digest&&s.spend_control?.limit===limitCents&&equal(s.vault_ids,[vaultId])&&
+        equal(s.environment,request.environment);
     let session;
     if(approve){
-        const attempt=await publishOnce(root,hash(['review-intent',digest]),{digest,target});
-        check(attempt.first,'Prior dispatch possible. Reconcile the original session before resuming.');
-        const params={...preview.invocation.request,metadata:{job_ref:digest}};
-        session=await sessions.create(params,cap);
+        const duplicate='Prior dispatch possible. Reconcile the original session before resuming.';
+        check(await existing(path.join(root,intent+'.json'))===undefined,duplicate);
+        const claim=async()=>{
+            await checkUpgrade();
+            const attempt=await publishOnce(root,intent,receipt);
+            check(attempt.first,duplicate);
+        };
+        const create=()=>sessions.create({...request,metadata:{job_ref:digest}},cap);
+        // Claim atomically after credential exchange and before any possible POST.
+        // Never roll back an intent when the request could have left this process.
+        if(client.legatusDispatch)session=await client.legatusDispatch({before:async(url,method)=>{
+            check(method==='POST'&&url.href==='https://api.openai.com/v1/agents/sessions','Unexpected review destination.');
+            await claim();
+        }},create);
+        else {await claim();session=await create();}
         check(sessionId(session?.id)&&session.object==='agent.session','No verified session ID. Do not retry.');
-        await publishOnce(root,ticket,{digest,id:session.id,target});
+        check(session.environment===undefined||equal(session.environment,request.environment),'Session environment changed. Do not retry.');
+        await publishOnce(root,ticket,{...receipt,id:session.id});
     }
+    const saved=await existing(file);
+    let record=saved;
     if(resume&&plan.sessionId){
         check(sessionId(plan.sessionId),'Invalid recovery session ID.');
-        const prior=await json(path.join(root,hash(['review-intent',digest])+'.json'));
-        check(prior.digest===digest&&equal(prior.target,target),'No matching approval.');
-        const found=await sessions.retrieve(plan.sessionId,cap);
-        check(found.id===plan.sessionId&&found.object==='agent.session'&&found.metadata?.job_ref===digest&&
-            found.agent?.id===preview.invocation.request.agent_id&&found.spend_control?.limit===limitCents&&
-            equal(found.vault_ids,[vaultId]),'Unrelated recovery session.');
-        await publishOnce(root,ticket,{digest,id:plan.sessionId,target});
+        const prior=await existing(path.join(root,intent+'.json'));
+        check(equal(prior,receipt),'No matching approval.');
+        record={...receipt,id:plan.sessionId};
+        check(saved===undefined||equal(saved,record),'Unrelated recovery session.');
     }
-    const record=await json(file);
-    check(sessionId(record.id)&&record.digest===digest&&equal(record.target,target),'Session ticket mismatch.');
-    const agent=preview.invocation.request.agent_id;
+    check(record!==undefined,'No session ticket. Reconcile any possible prior dispatch before resuming.');
+    check(sessionId(record?.id)&&equal(record,{...receipt,id:record.id}),'Session ticket mismatch.');
     async function confirmSession(){
         const session=await sessions.retrieve(record.id,cap);
-        check(session.id===record.id&&session.object==='agent.session'&&session.agent?.id===agent&&session.metadata?.job_ref===digest&&
-            session.spend_control?.limit===limitCents&&equal(session.vault_ids,[vaultId]),'Session scope, agent, vault or limit changed.');
+        check(matchesSession(session,record.id),'Session scope, environment, agent, vault or limit changed.');
         return session;
     }
     session=await confirmSession();
-    const base={sessionId:record.id,agent,digest,target,remoteStatus:session.status};
+    const base={sessionId:record.id,agent,...receipt,remoteStatus:session.status};
     if(session.status!=='idle')return {...base,state:'check-session'};
     check(!session.error&&!(session.required_actions?.length),'Session requires review.');
     async function onlyTurn(){
@@ -203,12 +269,14 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
         return turn;
     }
     const turn=await onlyTurn();
-    const remote=await readRemote(client,{resourceId:record.id,turnId:turn.id});
+    const remote=await readRemote(client,{resourceId:record.id,turnId:turn.id,expectedInput:request.input});
     if(!remote.result)return {...base,state:'turn-'+remote.status};
     check(remote.agent===agent&&remote.result.length===1,'Ambiguous report.');
     const report=parseApiJson(remote.result[0].content.map(p=>p.text).join(''));
-    check(equal(report.target,target)&&typeof report.assessment==='string'&&report.assessment.trim()&&Array.isArray(report.citations),
+    check(equal(report.target,target)&&visibleText(report.assessment)&&Array.isArray(report.citations),
         'Report does not identify this review.');
+    check(report.citations.every(c=>visibleText(c?.evidence)&&(kind==='ci'||visibleText(c.path))),
+        'Each citation needs visible evidence and a PR citation needs a visible path.');
     const current=await inspect();
     if(current.digest!==digest||!equal(current.patchDigests,observation.patchDigests)||!equal(current.evidence,observation.evidence)||current.latest!==observation.latest)
         return {...base,state:'stale-review',current:current.target};
@@ -228,6 +296,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
         return checkCitation(patchesByEvidence.get(current.evidence)?.get(c.path),c);
     });
     const cited=citationChecks.length>0&&!citationChecks.includes('unverified');
+    if(saved===undefined)await publishOnce(root,ticket,record);
     const handoff=await publishOnce(root,hash(['review-output',digest]),{...base,turnId:turn.id,report});
     return {...base,...checks,report,handoff,citationChecks,verifiedScope:kind==='ci'?'job-step-only':'changed-path-only',state:cited?'scope-and-citations-matched':'review-evidence',
         correctnessVerified:false};

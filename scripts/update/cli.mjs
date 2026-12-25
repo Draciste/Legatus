@@ -1,6 +1,6 @@
 import { choices, choose, notificationStatus, productOffer, validateChoice } from './decisions.mjs';
 import path from 'node:path';
-import {modelWarnings,platformRefresh} from '../openai-watch.mjs';
+import {modelWarnings,platformRefresh,reconcileFunding} from '../openai-watch.mjs';
 import { fileURLToPath } from 'node:url';
 import {
   api,
@@ -54,8 +54,13 @@ function due(row, ttl, now) {
     !validTimes(row) || !row.checked || row.checked > now + 300000 || (!(row.retryAt > now) && (!row.at || now - row.at >= ttl || row.at > now + 300000 || Boolean(row.error)))
   );
 }
+function platformDue(platform,now) {
+  return [platform?.checked,platform?.funding?.checked].some(at=>
+    !Number.isSafeInteger(at)||at<=0||at>now||now-at>=day);
+}
 export function needsRefresh(cache, now = Date.now()) {
-  return due(cache.release, productTTL, now) || due(cache.dependencies, dependencyTTL, now);
+  return due(cache.release, productTTL, now) || due(cache.dependencies, dependencyTTL, now) ||
+    platformDue(cache.platform,now);
 }
 const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const sectionNames = ['release', 'dependencies'];
@@ -192,12 +197,15 @@ export async function refresh(
       } : {}) };
     });
   if(scope!=='product' && fetchRelease===request && inventory===dependencies &&
-     (force || !cache.platform?.checked || now<cache.platform.checked || now-cache.platform.checked>=day)){
+     (force || platformDue(cache.platform,now))){
     const cli=cache.dependencies?.value?.find(r=>r.name==='OpenAI CLI'&&r.installed);
     // Resolve the executable afresh. Never execute a path read out of a cache.
     const {selectedCli}=await import('./inventory.mjs');
     const active=await selectedCli();
     cache.platform=await platformRefresh(ctx.stateDir,cache.platform,cli?.source===active?active:null,now);
+  }else if(scope!=='product'&&cache.platform?.funding){
+    const local=await reconcileFunding(ctx.stateDir,cache.platform.funding,now);
+    if(local.changed)cache.platform.funding=local.funding;
   }
   if (cache.cacheIssues?.length) {
     cache.cacheDiagnostic = 'Invalid cache observations (' + cache.cacheIssues.join(', ') +
@@ -220,6 +228,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
   const selection = !current ? 'outside-managed-installation'
     : pendingSelection ? 'no-active-release'
     : loadedVersion === current.active ? 'using-selected-version' : 'using-other-version';
+  const reconnectRequired = loadedVersion !== ctx.local || selection === 'using-other-version';
   const specified = cfg.pin ?? null;
   let identity = 'version-only';
   if (current && order === 0 && release.manifestSha256) {
@@ -245,6 +254,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
     ? null : isRecord(held) ? held : { owner: 'unknown', detail: 'Unreadable lock metadata.' };
   const enabled = !pendingSelection && cfg.mode !== 'manual' && !passiveDisabled();
   const now = Date.now();
+  const local=await reconcileFunding(ctx.stateDir,cache.platform?.funding,now);
   const last = cache.release?.at;
   const result = {
     product: product.name,
@@ -253,6 +263,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
     clientObservation: {
       pid: process.pid,
       version: loadedVersion,
+      reconnectRequired,
       root: ctx.root,
       selection
     },
@@ -261,7 +272,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
     settingsDiagnostic: settingsDiagnostic ?? null,
     effectiveMode: process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'manual' : cfg.mode,
     passiveChecksEnabled: enabled,
-    passiveRefreshEligible: enabled && !maintenanceLock && needsRefresh(cache, now),
+    passiveRefreshEligible: enabled && !maintenanceLock && (local.changed || needsRefresh(cache, now)),
     releaseAgeMs: Number.isSafeInteger(last) && last > 0 && last <= now ? now - last : null,
     passiveCheckReason: pendingSelection ? 'no-active-release'
       : settingsDiagnostic ? 'invalid-settings' : process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual' ? 'environment-manual'
@@ -301,8 +312,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
         {host: {...host, freshness: hostFreshness(host.observedAt)}} : {}),
       localObservation: 'recorded', localObservedAt: row.localObservedAt ?? cache.dependencies.at ?? null })) ?? null,
     modelWatch: await modelWarnings(ctx.stateDir,cache.platform,now).catch(()=>({error:'invalid-watchlist',rows:[]})),
-    fundingDiscovery: cache.platform?.funding?.checked<=now&&now-cache.platform.funding.checked<day?
-      cache.platform.funding:null,
+    fundingDiscovery: local.funding,
     dependenciesCheckedAt: cache.dependencies?.checked ?? null,
     dependenciesError: cache.dependencies?.error ?? null,
     dependenciesRetryAt: cache.dependencies?.retryAt ?? null,
@@ -311,7 +321,9 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
       .map(([source, row]) => ({ source, retryAt: row.until, rateLimited: row.value.rateLimited === true })),
     cacheDiagnostic: cache.cacheDiagnostic ?? null,
     lastWorkerError: await workerStatus(ctx),
-    guidance: ctx.managed
+    guidance: reconnectRequired
+      ? 'This process is running another release. Preserve active task results, reconnect the host to the intended installation, then compare its clientObservation again.'
+      : ctx.managed
       ? 'Use update verify for a fresh test of both entry points. Compare clientObservation from the actual host after reconnecting.'
       : ctx.ownership === 'git'
         ? 'This checkout follows its Git remote, branch and local changes. Use update install --to for a separate managed installation.'

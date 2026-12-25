@@ -177,6 +177,18 @@
     "model identity and tool outcomes survive the JSON and streaming paths",
     "file and model metadata agree across routes and over-limit pages retain a parent conflict"
   ],
+  "scripts/tests/finance-036.test.mjs": [
+    "an authorized balance conflict withdraws USD and grant eligibility without losing the source amounts",
+    "completed cost pagination is distinct from full daily coverage and a matching amount",
+    "duplicate read-only and revoked declarations cannot validate a reader in either order",
+    "model tables exclude feature labels and retain known dates after a malformed partial refresh",
+    "older split cards require long rates above the threshold and preserve short-only model variants",
+    "one cache snapshot enriches every itemized estimate without replacing caller observations",
+    "paired cost crosses the full input threshold on each side including cache hits and writes",
+    "paired trials flag common tier drift and mismatched cards and reject variant changes across repeats",
+    "standalone stale platform or funding cache schedules refresh and local withdrawal hides the old offer immediately",
+    "unknown tool kinds stop before SDK transport for definitions, references, removals and nested tools"
+  ],
   "scripts/tests/funding-and-provider.test.mjs": [
     "funding review keeps evidence with its own scope, time, unit and availability",
     "hard spend limits are billing evidence and do not look like a throttled request",
@@ -201,6 +213,13 @@
   "scripts/tests/http-routes.test.mjs": [
     "doctor and qualifier reject an SDK missing a method outside the eight fixtures",
     "each HTTP operation reaches its pinned SDK endpoint with the expected authority"
+  ],
+  "scripts/tests/media-036.test.mjs": [
+    "An in-place version change is visible to an unmanaged MCP client",
+    "Discovery preserves explicit read constraints and local subtitle intent",
+    "Live checks the effective configuration before sending PCM and after each update",
+    "Live compares custom voice identity separately from built-in voice names",
+    "Timed captions preserve lexical boundaries and validate across segments in SRT and VTT"
   ],
   "scripts/tests/november-capabilities.test.mjs": [
     "cache comparison is opt-in and provider observations retain actual cache counts",
@@ -251,6 +270,15 @@
     "WAV validates declared lengths and linear frame metadata before publication",
     "Windows checks ordinary name aliases according to the actual directory",
     "Catalogue separates launcher fields, API parameters, credential source and local commands"
+  ],
+  "scripts/tests/recovery-036.test.mjs": [
+    "Batch handoff keeps the actual file roles and counts, rejects contradictory envelope and references",
+    "a failed, unresolved or malformed tool cannot reserve a handoff, even alongside a correct answer",
+    "one explicit correction preserves original bytes and excludes the old acknowledgement in every resource family",
+    "pilot binds a recovered GET to its exact WebSocket continuation, keeping any earlier contradiction",
+    "process exit unlinks only its own active staging file, retaining receipts and unrelated or replaced names",
+    "root turn recovery checks agent, SDK phase, visible text and exact review input before publication",
+    "the same signed delivery succeeds after a corrected tool read and binds only the usable output"
   ],
   "scripts/tests/release-maintenance.test.mjs": [
     "dependency comparisons distinguish versions on either side without trusting optional tools",
@@ -363,6 +391,16 @@
     "admin rows and vector search hits honor their request scope",
     "Live recording verifies stereo WAV while generic files preserve bytes",
     "acknowledgements and partial representations cannot certify a read or create a download"
+  ],
+  "scripts/tests/review-036.test.mjs": [
+    "CI compares the newest earlier success on the same source, including fork, name and repository ID",
+    "CI rejects conflicting observations of one attempt and keeps newer attempts distinct",
+    "Daybreak distinguishes omitted, invalid and wrong programs and preserves contradictory current grants",
+    "a failed workload credential leaves no review intent and one renewed approval wins even concurrently",
+    "an uncertain send or an SDK credential replay cannot create a second review",
+    "patch bytes, path association and missing fragments bind approval, restart and receipts",
+    "review recovery binds the user input, final phase and environment before accepting a supplied session ID",
+    "workload dispatch distinguishes local rejection, exchange denial and a possibly delivered write"
   ],
   "scripts/tests/reviewer.test.mjs": [
     "review suggestions cover agreements, dissent and abstentions without regrading labels",

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
-import { responseOutputIssue, trackResponseContent } from './openai-stream-integrity.mjs';
+import { responseHandoffIssue, matchesResponseText, trackResponseContent } from './openai-stream-integrity.mjs';
 import { parseApiJson } from './openai-json.mjs';
 
 const websocketUrl = 'wss://api.openai.com/v1/responses';
@@ -211,6 +211,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                     ? { type: 'response.create', ...common, input: [user],
                         ...(previousId ? { previous_response_id: previousId } : {}) }
                     : { ...common, stream: true, input: [...history, user] };
+                const expectedParent = payload.previous_response_id ?? null;
                 const text = JSON.stringify(payload);
                 let dispatch = false;
                 let startedAt;
@@ -275,8 +276,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         observedIds.add(id);
                         // Only the WebSocket arm asks for continuation by ID. An absent
                         // echo is permissible. An explicit, different parent is not.
-                        if (response.previous_response_id != null &&
-                            (!websocket || !previousId || response.previous_response_id !== previousId))
+                        if (Object.hasOwn(response, 'previous_response_id') && response.previous_response_id !== expectedParent)
                             throw pilotError('response_parent_mismatch');
                         if (terminal) {
                             if (response.status !== terminal) throw pilotError('response_status_mismatch');
@@ -295,15 +295,13 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                             row.apiErrorCode = safeToken(response.error?.code ?? response.incomplete_details?.reason);
                             throw pilotError('response_' + terminal);
                         }
-                        const outputIssue = responseOutputIssue(response);
+                        const outputIssue = responseHandoffIssue(response);
                         if (outputIssue) throw pilotError('invalid_terminal_' + outputIssue.replaceAll('-', '_'));
                         row.streamContentVerification = streamedContent.verify(response, contiguous);
                         if (row.streamContentVerification.state === 'mismatch') {
                             throw pilotError(row.streamContentVerification.reason.replaceAll('-', '_'));
                         }
-                        const output = response.output.flatMap(item => item.type === 'message' && item.role === 'assistant'
-                            ? (item.content ?? []).filter(part => part.type === 'output_text').map(part => part.text) : []);
-                        row.expectedOutput = output.join('').trim() === expectedText;
+                        row.expectedOutput = matchesResponseText(response.output,expectedText);
                         await record('response_terminal', row);
                         previousId = id;
                         if (!websocket && index + 1 < turns) history.push(user, ...replayItems(response.output));
@@ -314,7 +312,8 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                     if(dispatch&&!row.resourceStatus){
                         const disconnectedAt=performance.now();
                         const {measureRecovery}=await import('./openai-recovery.mjs');
-                        row.recovery=await measureRecovery({resourceId:row.responseId,stored:common.store,disconnectedAt,
+                        row.recovery=await measureRecovery({resourceId:row.responseId,stored:common.store,disconnectedAt,expectedParent,
+                            conflictingWitness:['response_parent_mismatch','response_identity_mismatch'].includes(error.pilotCode),
                             project:recoveryProject,signal,expectedText,expectedModel:model},client);
                     }
                     if (error.streamTypeConflict) row.streamTypeConflict = error.streamTypeConflict;

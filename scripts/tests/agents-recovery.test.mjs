@@ -335,7 +335,7 @@ test('Live keeps an identified early close distinct from complete input and igno
         constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
         send(payload) {
             assert.equal(JSON.parse(payload).type, 'session.start');
-            this.emit({ type: 'session.started', session: { id: 'live_fixture' } });
+            this.emit({ type: 'session.started', session: { ...JSON.parse(payload).session, id: 'live_fixture' } });
             this.emit({ type: 'session.output_audio.delta', delta: 'AQI=' });
             this.emit({ type: 'session.closed', session: { id: 'live_fixture' }, reason: 'close_requested', usage: { seconds } });
             this.emit({ type: 'session.output_audio.delta', delta: 'AwQ=' });
@@ -383,7 +383,7 @@ test('Live publishes one ordered PCM clip from multiple ordinary audio chunks', 
         emit(data) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) })); }
         send(payload) {
             const type = JSON.parse(payload).type;
-            if (type === 'session.start') this.emit({ type: 'session.started', session: { id: 'live_fixture' } });
+            if (type === 'session.start') this.emit({ type: 'session.started', session: { ...JSON.parse(payload).session, id: 'live_fixture' } });
             if (type === 'session.input_audio.append' && !this.replied) {
                 this.replied = true;
                 for (const chunk of [pcm.subarray(0, 3), pcm.subarray(3, 6), pcm.subarray(6)]) {
@@ -448,7 +448,7 @@ test('Live can retain aligned partial audio on disconnect and report silent clos
         emit(data) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) })); }
         send(payload) {
             const type = JSON.parse(payload).type;
-            if (type === 'session.start') this.emit({ type: 'session.started', session: { id: 'live_fixture' } });
+            if (type === 'session.start') this.emit({ type: 'session.started', session: { ...JSON.parse(payload).session, id: 'live_fixture' } });
             else if (type === 'session.close') this.emit({ type: 'session.closed', session: { id: 'live_fixture' },
                 reason: 'close_requested', usage: { seconds: 1 } });
         }

@@ -1,6 +1,7 @@
 import { rasterFormat, verifyImageStructure } from './openai-image-structure.mjs';
 import {createHash} from 'node:crypto';
 import { parseApiJson } from './openai-json.mjs';
+import { observeResponse } from './openai-observations.mjs';
 
 const historySize = 256;
 
@@ -660,19 +661,74 @@ function validTool(item) {
         default: return false;
     }
 }
-// The API can report structural completion without any deliverable output.
-// Direct reads retain the receipt and its 'empty' kind. Neither recovery nor
-// pricing can count empty or unfinished content as a usable handoff.
-export function responseHandoffIssue(response) {
-    return responseOutputIssue(response) ||
-        (responseOutputKinds(response).includes('empty') || response.output.some(item =>
-            (item.status != null && item.status !== 'completed') ||
-            (item.type === 'message' && !item.content.some(part=>visibleText(part.text)||visibleText(part.refusal))))
-            ? 'empty-or-incomplete' : null);
+// The server supplies both halves. A completed call alone is not the result.
+// The SDK permits null call_id on hosted tool search, so at most one such
+// search can be outstanding at once. Explicit IDs can be interleaved.
+const hostedOutputs=new Map([
+    ['clock_call','clock_call_output'],['tool_search_call','tool_search_output'],
+    ['video_read_call','video_read_call_output'],['video_metadata_call','video_metadata_call_output']
+]);
+const hostedResults=new Set(hostedOutputs.values());
+function hostedKinds(output){
+    const kinds=new Map(),pending=new Map();
+    const evidence={};
+    observeResponse(evidence,{output},{});
+    for(const item of output){
+        const {type,call_id:key,execution}=item;
+        const resultType=hostedOutputs.get(type);
+        if(!resultType&&!hostedResults.has(type))continue;
+        const clock=type==='clock_call'||type==='clock_call_output';
+        const search=type==='tool_search_call'||type==='tool_search_output';
+        if(!clock&&execution==='client')continue; // Client calls still require action.
+        kinds.set(item,'tool-unverified');
+        if(!identified(item.id)||!identified(key)&&!(search&&key===null)||
+            execution!=='server'&&!(clock&&execution===undefined)||
+            (clock||type.startsWith('video_read_'))&&evidence.toolEvidence?.state!=='observed')continue;
+        if(resultType){
+            if(pending.has(key)||search&&(item.status!=='completed'||!Object.hasOwn(item,'arguments')))continue;
+            if(type.startsWith('video_')&&(item.video_id!=null||item.file_id!=null&&!identified(item.file_id)))continue;
+            pending.set(key,item);
+        }else{
+            const call=pending.get(key);
+            if(!call||hostedOutputs.get(call.type)!==type)continue;
+            pending.delete(key);
+            if(type.startsWith('video_')&&(typeof item.output==='string'||item.video_id!=null||
+                item.file_id!=null&&item.file_id!==call.file_id))continue;
+            kinds.set(item,returnedKind(item));
+            kinds.set(call,'structured');
+        }
+    }
+    return kinds;
 }
 
-export function responseOutputKinds(response) {
+// Direct reads retain the receipt and its kinds, even if they require
+// inspection or client action. A final handoff needs a deliverable result.
+export function responseHandoffIssue(response) {
+    const issue=responseOutputIssue(response);
+    if(issue)return issue;
+    if(response?.status!=='completed')return 'empty-or-incomplete';
+    const kinds=responseOutputKinds(response,{requireHostedCalls:true});
+    const unresolved=kinds.find(kind=>['tool-unverified','tool-failed','tool-pending','tool-call','approval-required'].includes(kind));
+    if(unresolved)return unresolved;
+    return kinds.includes('empty') || response.output.some(item =>
+        (item.status != null && item.status !== 'completed') ||
+        (item.type === 'message' && !item.content.some(part=>visibleText(part.text)||visibleText(part.refusal))))
+        ? 'empty-or-incomplete' : null;
+}
+
+// Compare the final answer only, consistently on the stream and on a later GET.
+export function matchesResponseText(output,expected){
+    const answer=output.filter(item=>item.type==='message'&&item.phase!=='commentary').flatMap(item=>item.content);
+    return answer.length>0&&answer.every(c=>c.type==='output_text')&&answer.map(c=>c.text).join('').trim()===expected;
+}
+
+export function responseOutputKinds(response,{requireHostedCalls=false}={}) {
     const kinds = new Set();
+    // Direct item inspection can describe the shape of an isolated output.
+    // A durable handoff also needs the call that produced it.
+    const hosted=response.status==='completed'&&response.output?.some(item=>hostedOutputs.has(item.type)||
+        item.type==='clock_call_output'||requireHostedCalls&&hostedResults.has(item.type))
+        ? hostedKinds(response.output):undefined;
     for (const item of response.output ?? []) {
         if (item.type !== 'message') {
             if (item.type === 'reasoning' && identified(item.id) && Array.isArray(item.summary) &&
@@ -682,6 +738,7 @@ export function responseOutputKinds(response) {
             if (item.error != null || ['failed','cancelled','incomplete'].includes(status)) kinds.add('tool-failed');
             else if (item.type === 'mcp_approval_request') kinds.add('approval-required');
             else if (['queued','in_progress','searching','interpreting','generating','calling'].includes(status)) kinds.add('tool-pending');
+            else if (hosted?.has(item)) kinds.add(hosted.get(item));
             else if (item.type === 'current_time_reminder' || item.type === 'reasoning_deadline') {
                 if (!identified(item.id) || !(item.type === 'current_time_reminder' ? visibleText(item.current_time) :
                     visibleText(item.deadline) && ['activated','updated','turn_start'].includes(item.reason))) kinds.add('tool-unverified');

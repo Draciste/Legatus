@@ -101,6 +101,10 @@ const reported = (version) => ({
   immutable: true,
   html_url: 'https://github.com/' + product.repo + '/releases/tag/v' + version
 });
+// Keep notification/installation tests offline even when they exercise a real
+// client with passive checks enabled and no host balance descriptors.
+const freshPlatform=checked=>({at:checked,checked,dates:{},funding:{checked,candidates:[],versions:{},
+  reports:{connector:'unavailable',schema:'unavailable'},automaticInvocation:false}});
 test('default notify, checkout status is offline and refresh only changes its private cache', async (t) => {
   const dir = await temp(t),
     ctx = { stateDir: dir, root: dir, local: '0.3.9', managed: null, ownership: 'git' };
@@ -132,7 +136,9 @@ test('default notify, checkout status is offline and refresh only changes its pr
     assert.equal(snapshot.notifications[0].state,'needs-refresh');
     assert.doesNotMatch(announcement(snapshot) ?? '', /0\.3\.10 is available/);
   }
-  assert.equal(needsRefresh(c, day + 10), false);
+  // Injected release/inventory readers leave the independent platform clock untouched.
+  assert.equal(needsRefresh(c, day + 10), true);
+  assert.equal(needsRefresh({...c,platform:freshPlatform(day)}, day + 10), false);
   c = await refresh(ctx, { ...opts, now: 2 * day + 1 });
   assert.equal(calls, 2);
   assert.equal(packages, 1);
@@ -841,6 +847,7 @@ async function offerFixture(t) {
     const at = Date.now();
     await atomic(path.join(ctx.stateDir, 'cache.json'), {
       release: {at, checked:at, value:readRelease(reported(version))},
+      platform: freshPlatform(at),
       dependencies: {at, checked:at, value}
     });
   }
@@ -994,6 +1001,7 @@ test('normal CLI shows cached notice once; a running MCP receives a later versio
     now = Date.now();
   const cached = (v) => ({
     release: { at: now, checked: now, value: readRelease(reported(v)) },
+    platform: freshPlatform(now),
     dependencies: { at: now, checked: now, value: [] }
   });
   await atomic(file, cached('60.0.0'));

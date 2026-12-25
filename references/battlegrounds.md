@@ -225,6 +225,12 @@ Run the [pinned scenarios](../scripts/tests/repair-033.test.mjs) and
 | O28 | Move backwards by one nanosecond and repeat the same instant using different offsets and fractions. | JSON and resumed SSE agree on order, duplicates and valid forward movement. |
 | O29 | Keep every test name but remove a decisive assertion. Substitute an empty inventory, a different consumer or a swapped outcome. | Reject the changed evidence. Require an independent observation per promised effect before claiming completion. |
 | O30 | Time Czech speech with a number and a name, then reverse two words or break speaker and subtitle alignment. | Check the waveform and transcript separately. Verify cue text, labels and times with another parser. |
+| O31 | Echo the opposite of the default Live storage choice, omit a voice confirmation, then change forwarding after one PCM frame. | Capture the exact audio bytes at the receiver. Expect none before confirmation and no further frames after the conflict. Check the original tracks independently. |
+| O32 | Keep a PR head and paths stable but change one patch fragment. For CI, disagree about the same attempt. Replace the prompt during recovery. | Compare approval, transport calls, source repository, initial turn input and persisted output. Require a new preview on drift. |
+| O33 | Deliver a signed event for an incomplete tool result, invisible assistant text or a Batch with one file in two roles. Read the corrected resource twice. | Verify that only a usable result can reserve delivery. Preserve the old bytes during explicit legacy correction. Bind a resumed response to its original parent. |
+| O34 | Cross a long-context rate boundary with more cached tokens. Drop the last cost day and contradict an observed credit. | Reprice both requests independently. Separate pagination from covered time. A contradictory balance cannot establish that the job fits. |
+| O35 | Expire a workload token before dispatch, rotate it, then drop the first acknowledgement or return 401. | Count actual POSTs and inspect the intent at dispatch. Allow recovery from local rejection and prevent a second possible charge. |
+| O36 | Change word or digit boundaries in captions, keep a stale success flag, repeat an SDK test name and replace a running installation. | Check rendered cues, distinct test identities, raw handoffs and the host process version. A fresh client does not identify an existing connection. |
 
 ## Repeatable starting points
 

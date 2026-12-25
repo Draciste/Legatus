@@ -1,5 +1,6 @@
 // Public notices only. Never include a user's model, recipe, or account in a request.
 import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import {metadataBytes, json, atomic, context, lock, day} from './update/core.mjs';
 import {balanceCapabilities} from './openai-funding.mjs';
@@ -9,18 +10,32 @@ import {exactZonedTime} from './openai-json.mjs';
 const valid=s=>typeof s==='string' && /^[a-zA-Z0-9][\w.-]{0,126}$/.test(s);
 const iso=d=>typeof d==='string' && /^\d{4}-\d\d-\d\d$/.test(d) && exactZonedTime(d+'T00:00:00Z')!=null;
 const current=(at,now,ttl=day)=>Number.isSafeInteger(at)&&at<=now&&now-at<ttl;
-const months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+const months='January February March April May June July August September October November December'.split(' ');
 const noticeFile='model-watch.json';
 export function retirementTable(text) {
     const dates=new Map();
+    let models=null;
     for(const line of text.split(/\r?\n/)){
+        if(!line.trim().startsWith('|')){models=null;continue;}
         const fields=line.split('|').map(f=>f.trim());
-        const match=/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$/.exec(fields[1]?.replace(/\*/g,''));
-        if(!match||!fields[2]||!/(deprecated|shutdown)/i.test(fields[3])) continue;
-        const date=[match[3],String(months.indexOf(match[1])+1).padStart(2,'0'),match[2].padStart(2,'0')].join('-');
+        if(/^shutdown date$/i.test(fields[1])){
+            models=/^affected models?$/i.test(fields[2]);
+            continue;
+        }
+        if(models===false||/^:?-+:?$/.test(fields[1]))continue;
+        const status=/^(deprecated|shutdown)$/i.test(fields[3]?.replace(/\*/g,''));
+        const ids=fields[2]?.replace(/<a id="[^"]+"><\/a>/g,'').trim();
+        const modelList=/^\x60[\w.-]+\x60(?:\s*,\s*\x60[\w.-]+\x60)*$/.test(ids);
+        // Headerless excerpts are useful for offline checks. Never interpret
+        // an inline label in a feature/endpoint description as a model.
+        if(models===null&&(!modelList||!status))continue;
+        const match=/^([A-Za-z]+) (\d{1,2}), (\d{4})$/.exec(fields[1]?.replace(/\*/g,''));
+        if(!match||!modelList||!status)throw Error('Incomplete model retirement row.');
+        const month=months.findIndex(m=>m===match[1]||m.slice(0,3)===match[1])+1;
+        const date=[match[3],String(month).padStart(2,'0'),match[2].padStart(2,'0')].join('-');
         if(!iso(date))throw Error('Invalid public date.');
-        for(const [,model] of fields[2].matchAll(/\x60([^\x60]+)\x60/g)){
-            if(!valid(model))continue;
+        for(const [,model] of ids.matchAll(/\x60([^\x60]+)\x60/g)){
+            if(!valid(model))throw Error('Invalid model identifier.');
             if(dates.has(model)&&dates.get(model)!==date)throw Error('Ambiguous public date.');
             dates.set(model,date);
         }
@@ -111,18 +126,22 @@ export async function modelWarnings(dir,cache,now=Date.now()) {
 
 export async function withLifecycle(input,dir,now=Date.now()) {
     dir??=(await context()).stateDir;
-    if(input.modelObservation!=null||!valid(input.model))return input;
     const data=await json(path.join(dir,'cache.json'),{}).catch(()=>({}));
     const watch=data.platform;
-    const date=watch?.dates?.[input.model];
-    return current(watch?.at,now,2*day)&&!watch.error&&iso(date)?
-        {...input,modelObservation:{id:input.model,shutdown_date:date}}:input;
+    if(!current(watch?.at,now,2*day)||watch.error)return input;
+    function enrich(plan){
+        if(plan?.modelObservation!=null||!valid(plan?.model))return plan;
+        const date=watch.dates?.[plan.model];
+        return iso(date)?{...plan,modelObservation:{id:plan.model,shutdown_date:date}}:plan;
+    }
+    return Array.isArray(input?.requests)&&input.requests.length<=10000?
+        {...input,requests:input.requests.map(enrich)}:enrich(input);
 }
 
 // Discover read contracts, never call a newly seen endpoint on a name match.
 export function discoverFunding({tools=[],schema={},cli='',sdk='',index='',version='unknown',cliVersion=version}) {
     const descriptors=[];
-    for(const t of tools)descriptors.push({...t,surface:'mcp',version:t.version??version});
+    for(const t of tools)descriptors.push({...t,surface:'mcp',version:t?.version??version});
     const fields=['remaining','organization','currency','asOf'];
     for(const [route,op] of Object.entries(schema?.paths??{})){
         if(!/^\/(?:v1\/)?organization\/api_credit_balance$/.test(route)||!op?.get)continue;
@@ -161,6 +180,23 @@ export async function localCapabilities(dir,now=Date.now()) {
         readOnly:true,scope:'organization',meaning:'remaining-api-credit',fields:['remaining','organization','currency','asOf']}));
 }
 
+// Cached public/SDK hints are bounded by their own clock. Local contracts can
+// be withdrawn sooner. Re-read those without network, CLI execution or writes.
+export async function reconcileFunding(dir,cached,now=Date.now()){
+    if(!current(cached?.checked,now))return {funding:null,changed:false};
+    const reports={...cached.reports};
+    const {host,schema}=await localSources(dir,now,async(key,fn,fallback='')=>{
+        try{const value=await fn();reports[key]='checked';return value;}
+        catch{reports[key]='unavailable';return fallback;}
+    });
+    const {candidates}=discoverFunding({tools:host.tools,version:host.version,schema});
+    const versions={...cached.versions,connector:host.version,api:schema?.version};
+    const changed=!isDeepStrictEqual(candidates,cached.candidates)||
+        ['api','connector'].some(key=>versions[key]!==cached.versions?.[key])||
+        ['connector','schema'].some(key=>reports[key]!==cached.reports?.[key]);
+    return {funding:{...cached,candidates,versions,reports,automaticInvocation:false},changed};
+}
+
 export async function scanFunding(dir,cliFile,now=Date.now(),read=publicText) {
     const reports={};
     const safe=async(key,fn,fallback='')=>{
@@ -191,7 +227,7 @@ export async function scanFunding(dir,cliFile,now=Date.now(),read=publicText) {
 }
 
 export async function platformRefresh(dir,old,cliFile,now=Date.now(),read=publicText){
-    const funding=await scanFunding(dir,cliFile,now,read).catch(()=>({error:'discovery-unavailable',candidates:[]}));
+    const funding=await scanFunding(dir,cliFile,now,read).catch(()=>({error:'discovery-unavailable',checked:now,candidates:[]}));
     try{
         const dates=retirementTable(await read('docs/deprecations.md'));
         return {dates,at:now,checked:now,funding};

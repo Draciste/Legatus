@@ -3,6 +3,27 @@ import { isDeepStrictEqual } from 'node:util';
 const text=v=>typeof v==='string' && v.trim().length>0;
 const safe=v=>typeof v==='string' && /^[\w.-]{1,256}$/.test(v)?v:null;
 const object=v=>v && typeof v==='object' && !Array.isArray(v);
+// Responses ToolReference, ToolDefinition, Tool and ReplayTool have different
+// discriminants in the bundled SDK. In particular video_read is definition-only
+// for updates and local_shell is never a configuration update.
+const referenceKinds=new Set(['function','namespace','custom','mcp','code_interpreter','programmatic_tool_calling',
+    'clock','tool_search','file_search','web_search','web_search_preview','web_search_preview_2025_03_11',
+    'web_search_2025_08_26','image_generation','computer','computer_use_preview','shell','apply_patch']);
+const definitionKinds=new Set([...referenceKinds,'video_read']);
+const initialKinds=new Set([...definitionKinds,'local_shell']);
+const replayKinds=new Set([...initialKinds].filter(type=>!['clock','video_read'].includes(type)));
+function knownTool(tool,kinds) {
+    if(!object(tool)||!kinds.has(tool.type))return false;
+    if(['function','namespace','custom'].includes(tool.type)&&!text(tool.name))return false;
+    if(tool.type==='mcp'&&!text(tool.server_label))return false;
+    if(kinds===referenceKinds){
+        const allowed=tool.type==='mcp'?['server_label','name']:tool.type==='namespace'?['name']:
+            ['function','custom'].includes(tool.type)?['name','namespace']:[];
+        return Object.keys(tool).every(k=>k==='type'||allowed.includes(k)&&text(tool[k]));
+    }
+    return tool.type!=='namespace'||Array.isArray(tool.tools)&&tool.tools.every(t=>
+        ['function','custom'].includes(t?.type)&&text(t.name));
+}
 export function toolsIssue(body) {
     const servers=new Map();
     function changed(tool) {
@@ -12,22 +33,29 @@ export function toolsIssue(body) {
         servers.set(key,tool);
         return false;
     }
+    // Agent configuration also reuses the server-label check, with a different
+    // tool vocabulary and no Responses input.
+    if(Object.hasOwn(body,'input')&&body.tools!=null&&
+        (!Array.isArray(body.tools)||body.tools.some(t=>!knownTool(t,initialKinds))))return 'tools';
     if(Array.isArray(body.tools) && body.tools.some(changed)) return 'tools.server_label';
     if(!Array.isArray(body.input)) return;
     for (const [i,item] of body.input.entries()) {
-        if(item?.type==='additional_tools' && Array.isArray(item.tools) && item.tools.some(changed))
-            return 'input['+i+'].tools.server_label';
-        if(item?.type!=='configuration_update'||item.tools==null) continue;
-        const update=item.tools, fields=Object.keys(update), at='input['+i+'].tools';
+        if(item?.type==='additional_tools'){
+            if(!Array.isArray(item.tools)||item.tools.some(t=>!knownTool(t,replayKinds)))return 'input['+i+'].tools';
+            if(item.tools.some(changed))return 'input['+i+'].tools.server_label';
+        }
+        if(item?.type!=='configuration_update'||item.tools===undefined) continue;
+        const update=item.tools, fields=Object.keys(update??{}), at='input['+i+'].tools';
         if(!object(update)||!fields.length || fields.includes('replace') && fields.length!==1 ||
             fields.some(k=>!['replace','add','remove'].includes(k)||!Array.isArray(update[k]))) return at;
         const names=new Set(),mcp=new Map();
         for(const key of fields) for(const entry of update[key]){
             if(!object(entry)) return at+'.'+key;
-            if(key!=='remove' && Number(Object.hasOwn(entry,'definition'))+Number(Object.hasOwn(entry,'reference'))!==1) return at+'.'+key;
+            if(key!=='remove' && (Object.keys(entry).length!==1||
+                Number(Object.hasOwn(entry,'definition'))+Number(Object.hasOwn(entry,'reference'))!==1)) return at+'.'+key;
             const tool=key==='remove'?entry:entry.definition??entry.reference;
-            if(!text(tool?.type) || entry.definition && changed(tool)) return at+'.'+key;
-            if(['function','namespace','custom'].includes(tool.type) && !text(tool.name))return at+'.'+key;
+            const definition=key!=='remove'&&Object.hasOwn(entry,'definition');
+            if(!knownTool(tool,definition?definitionKinds:referenceKinds) || definition&&changed(tool)) return at+'.'+key;
             if(tool.type==='mcp'){
                 if(!text(tool.server_label) || tool.name!=null && !text(tool.name)) return at+'.'+key;
                 if(mcp.has(tool.server_label) && (!tool.name || !mcp.get(tool.server_label)))return at+'.conflict';
@@ -78,6 +106,7 @@ export function agentEvidence(receipt,q,res) {
 
 export function checkLive(q) {
     const session=q.session??{};
+    checkMediaOptions(session);
     if(session.speech_eagerness!==undefined && !['low','medium','high'].includes(session.speech_eagerness))
         throw Error('Use speech_eagerness low, medium or high.');
     const d=session.delegation?.responses;
@@ -98,7 +127,7 @@ function media(sdp,answer=false) {
     return {audio,video:video.length>0,h264};
 }
 
-import {liveChoices} from './openai-live-video.mjs';
+import {checkMediaOptions,liveChoices} from './openai-live-video.mjs';
 export function liveEvidence(receipt,q,answer){
     const session=q.session??{},d=session.delegation?.responses, reported=answer.session??{};
     const problems=liveChoices(session,reported);

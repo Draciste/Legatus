@@ -19,6 +19,10 @@ back to Codex. Invoke it as `$legatus`.
 For updates or a version mismatch, [check the installation and the public release](references/releases.md). The direct Node runtime and the SDK selected by PowerShell can be inspected separately.
 For fresh dependency observations run `update check --fresh --only dependencies`.
 `update_status` reports recorded versions and their observation times.
+When `clientObservation.reconnectRequired` is true, preserve pending
+results and reconnect before relying on new features. Check the actual
+client version again. Keep conflicting balances and incomplete cost periods
+out of spending decisions. Check Live media settings before enabling input.
 
 Follow the [installation guide](README.md#install-from-source) for a fresh
 checkout. Register the [bundled read-only MCP](references/workbench.md#read-only-mcp)

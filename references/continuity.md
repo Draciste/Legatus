@@ -50,7 +50,14 @@ set `readOnlyConfirmed` to true. A boolean in a file cannot check a vault.
    a new preview. Legatus never posts a review or reruns CI here.
 
 The final checks bind the current GitHub evidence, unique root turn, idle
-session, agent, vault and spending limit. Inspect `githubCheckedAt` and
+session, environment, exact turn input, agent, vault and spending limit.
+Contradictory results for the same attempt block review. Baselines require
+matching source provenance. Approval covers the supplied patch digests and
+which paths lacked patches. Older review approvals cannot establish this.
+Reconcile any prior session before approving a fresh preview.
+An expired local credential before dispatch can be replaced and tried again.
+After a possible POST, recover by ID instead of resubmitting.
+Inspect `githubCheckedAt` and
 `sessionCheckedAt` separately. The services can change between reads.
 `patchDigests` cover only patch fragments returned by GitHub. Missing
 or truncated patches limit what can be checked. For optional single-line
@@ -62,6 +69,17 @@ Inspect the actual artifact, surrounding code and conclusion yourself.
 
 Use `agent.prepare` with precollected facts if offline. Neither a GitHub read
 nor a generated template attests to the quality of an agent's answer.
+
+### Upgrading reviews from 0.1.35
+
+Reconcile unfinished reviews with the original session ID. Keep the same
+private state directory and stop older clients before submitting new work.
+Approval now covers available PR patch hashes and CI source information.
+The client checks for a matching earlier intent even without a session ticket.
+An older approval cannot authorize submission. If blocked, retrieve the original
+session and turn separately and inspect the evidence. Keep the old records.
+Changed GitHub observations, comparison history, parameters or state paths
+can prevent a match. Never assume that a missing match proves no submission.
 
 ## Recover by ID
 
@@ -88,7 +106,9 @@ access limited to the intended account.
 returned model ID is mandatory. A structurally completed but empty response
 does not qualify for handoff. Rejection metadata under `.rejected` records a
 reason and digest without the rejected content. Retry the read by ID.
-For a legacy invalid response already on disk, inspect the original and the
+Check tool results, visible final text, response parentage where applicable,
+and distinct Batch input, result and error file IDs before using the output.
+For a legacy invalid response, turn or Batch on disk, inspect the original and the
 conflicting read. Put the exact old output digest from the diagnostic in
 `supersedeDigest` on `remote.recover`. The correction creates a separate
 record only if the legacy output fails validation. A valid original and an
@@ -162,7 +182,7 @@ server. Validate the session options and return the response data containing
 `session` and `transport` to the same browser. An HTTP answer can contain
 only the session ID and SDP. The helper registers listeners before the offer,
 mutes the cloned tracks until the matching data-channel `session.started`
-confirms the ID, model and explicitly requested storage, speech eagerness,
+confirms the ID, model, storage (default false), requested voice, speech eagerness,
 delegation model and input-audio forwarding choices. This includes `false`.
 A missing confirmation or conflict blocks startup. A terminal event, lost
 channel or conflicting session update stops the clones. Check `call.confirmed`
@@ -206,7 +226,8 @@ in `cues.json`. Run `node scripts/openai-workbench.mjs audio.captions cues.json`
 Write the returned `content` string as UTF-8. Use `srt` for SubRip. Supply
 seconds and a saved timed JSON transcript. All cues need labels if any
 cue has a `speaker`. Overlapping, missing, reversed or out-of-range timing
-and inconsistent text require review. Check names, numbers, speaker
+and inconsistent text require review. Whitespace runs are normalized.
+Check ambiguous word and number splits across cues. Check names, numbers, speaker
 identity and cue alignment against the recording. Rendering is local.
 
 ## Measure cache and spending
@@ -219,7 +240,12 @@ identity and cue alignment against the recording. Rendering is local.
   and use `mode: "static-tools"` only for a separate experiment that
   adds initial tools. Supply optional `prices` with `model`,
   `currency: "USD"`, `input`, `cached`, `output`, `write30m` and `write12h`
-  per million tokens for the applicable pricing tier. Delta means changed
+  per million tokens for the applicable pricing tier. Include the price
+  card's `service_tier` or `mode`. Supply `prices.longPerMillion` with
+  `input`, `cachedInput`, `output`, `cacheWrite30m` and `cacheWrite12h`
+  for long requests. Each run selects its own band using total input.
+  A missing applicable rate or tier conflict leaves the delta unknown.
+  Delta means changed
   minus control. Add `expectedId` to each run when independently recorded.
   Output structure, terminal state, model, declared storage, usage and the
   answer must agree. Cache warmth can vary. Preserve missing prices as unknown.
@@ -227,7 +253,9 @@ identity and cue alignment against the recording. Rendering is local.
   `node scripts/openai-workbench.mjs costs.collect period.json`. Provide
   `organization`, `projectId`, `startTime` and exclusive `endTime` in Unix
   seconds for up to 366 days. Check header identity, pages, date coverage,
-  signed adjustments and currency. Concurrent tasks can affect the same
+  signed adjustments and currency. `paginationComplete` tracks the page
+  chain. Also check `complete`, `state` and the amount before using it.
+  Concurrent tasks can affect the same
   period. Never attribute project totals to one job without separate evidence.
   Read `admin.spend.retrieve` for the organization. For the project use
   `admin.projects.spend.retrieve` or `admin.projects.rates.list` with its

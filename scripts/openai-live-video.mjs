@@ -22,18 +22,43 @@ export function compareVideoMarkers(expected,received,sessionId){
     return {match,scope:'supplied-receiver-samples',samples:match?received.length:0,continuousCoverage:false};
 }
 
+function voiceKey(voice){
+    if(typeof voice==='string'&&voice.trim())return 'name:'+voice;
+    if(typeof voice?.id==='string'&&voice.id.trim())return 'id:'+voice.id;
+    return null;
+}
+export function checkMediaOptions(session){
+    const owner=session.delegation;
+    if(owner!=null)check(['client','responses','decisions'].includes(owner.type)&&
+        (owner.responses===undefined||owner.type==='responses')&&(owner.decisions===undefined||owner.type==='decisions'),
+        'Invalid Live delegation owner.');
+    for(const flag of [session.store,session.delegation?.responses?.include_input_audio])
+        check(flag===undefined||typeof flag==='boolean','Invalid media retention or forwarding option.');
+    const voice=session.audio?.output?.voice;
+    check(voice===undefined||voiceKey(voice),'Invalid Live voice.');
+}
+
 // The HTTP answer may contain only an ID. The active event must confirm
 // requested settings before a track carrying source data can be enabled.
 export function liveChoices(session,reported,partial=false){
     const problems=[];
+    const owner=reported.delegation;
+    if((!partial||owner!==undefined)&&((session.delegation?.type??'client')!==(owner==null?'client':owner.type)||
+        (owner?.responses!==undefined&&owner.type!=='responses')||(owner?.decisions!==undefined&&owner.type!=='decisions')))
+        problems.push('delegation-mismatch');
     const requested=session.delegation?.responses;
     const echoed=reported.delegation?.responses;
     for(const [key,want,got] of [
         ['model',session.model,reported.model],['speech_eagerness',session.speech_eagerness,reported.speech_eagerness],
         ['store',session.store,reported.store],['include_input_audio',requested?.include_input_audio,echoed?.include_input_audio],
-        ['delegation-model',requested?.model,echoed?.model]
+        ['delegation-model',requested?.model,echoed?.model],
+        ['voice',voiceKey(session.audio?.output?.voice),reported.audio?.output?.voice===undefined?
+            undefined:voiceKey(reported.audio.output.voice)]
     ])if(want!=null&&want!==got&&(!partial||got!==undefined))
         problems.push(key+(got==null?'-unverified':'-mismatch'));
+    if(requested?.include_input_audio===undefined && echoed?.include_input_audio!==undefined &&
+        echoed.include_input_audio!==false)problems.push('include_input_audio-mismatch');
+    if(session.store===undefined && reported.store!==undefined && reported.store!==false)problems.push('store-mismatch');
     return problems;
 }
 
@@ -47,8 +72,8 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
     const codecs=RTCRtpSender.getCapabilities('video')?.codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264');
     check(codecs?.length,'H264 unavailable.');
     const requested=structuredClone(session);
-    for(const flag of [requested.store,requested.delegation?.responses?.include_input_audio])
-        check(flag===undefined||typeof flag==='boolean','Invalid media retention or forwarding option.');
+    checkMediaOptions(requested);
+    requested.store??=false;
     const pc=new RTCPeerConnection(),owned=[];
     let closed=false,detach=()=>{};
     function close(){
@@ -82,8 +107,8 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
                 confirmation=e.session;
                 notify(confirmation);
             }
-            if(e?.type==='session.updated'&&(!e.session||e.session.id!==confirmation?.id||
-                liveChoices(requested,e.session,true).length))failed();
+            if(e?.type==='session.updated'&&(!confirmation||!e.session||e.session.id!==confirmation.id||
+                liveChoices(requested,e.session).length))failed();
             if(['session.closed','error','session.error'].includes(e?.type))failed();
         }
         events.addEventListener('message',onMessage);

@@ -1,4 +1,10 @@
 [
+  ["create subtitles", "audio.captions"],
+  ["create VTT subtitles from transcript", "audio.captions"],
+  ["vytvoř titulky z přepisu ve formátu srt", "audio.captions"],
+  ["Do not start a batch; list existing batches", "batches.list"],
+  ["vypiš existující dávky", "batches.list"],
+  ["show existing batches", "batches.list"],
   [
     "obnov nedokončenou dávku",
     "batch.plan"

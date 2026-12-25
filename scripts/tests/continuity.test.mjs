@@ -228,7 +228,7 @@ test('Daybreak model approval is separate from project visibility and billing',(
 });
 
 const repository='Example/Demo',head='a'.repeat(40),baseTip='b'.repeat(40),mergeBase='c'.repeat(40);
-const run={id:71,run_attempt:2,repository:{full_name:repository},workflow_id:22,head_branch:'main',event:'push',
+const run={id:71,run_attempt:2,repository:{full_name:repository},head_repository:{full_name:repository},workflow_id:22,head_branch:'main',event:'push',
     head_sha:head,status:'completed',conclusion:'failure',created_at:'2026-12-24T05:10:00Z'};
 const ci={repository,runId:71,attempt:2,kind:'ci',project,vaultId:'vault_read',readOnlyConfirmed:true,limitCents:20};
 const pr={...ci,pull:3,kind:'review'};
@@ -284,7 +284,9 @@ test('review follows one exact CI attempt or PR to its cited answer and checks d
             if(route.endsWith('/turns/turn_1'))return Response.json(turn);
             assert.ok(route.endsWith('/turns/turn_1/items'));
             const report={target,assessment:'Result',citations:[{evidence:'fixture',...(isCI?{job:2,step:wrong?17:4}:{path:wrong?'other':'Ž東京.py'})}]};
-            return Response.json({data:[{id:'msg_y',turn_id:turn.id,type:'message',role:'assistant',status:'completed',
+            return Response.json({data:[{id:'msg_x',turn_id:turn.id,type:'message',role:'user',status:'completed',phase:null,
+                content:[{type:'input_text',text:session.input}]},
+                {id:'msg_y',turn_id:turn.id,type:'message',role:'assistant',status:'completed',phase:'final_answer',
                 content:[{type:'output_text',text:JSON.stringify(report)}]}],has_more:false});
         });
         const opts={dir,snapshot,client};
@@ -591,8 +593,8 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
     await assert.rejects(connectLiveVideo(args),/refused/);
     assert.ok(closed&&tracks.every(x=>x.readyState==='ended'));
     accepted=true;closed=false;
-    const requested={...args,session:{model:ready.model,store:false,delegation:{responses:{include_input_audio:false}}}};
-    for(const evidence of [{},{store:true},{store:false,delegation:{responses:{include_input_audio:true}}}]){
+    const requested={...args,session:{model:ready.model,store:false,delegation:{type:'responses',responses:{include_input_audio:false}}}};
+    for(const evidence of [{},{store:true},{store:false,delegation:{type:'responses',responses:{include_input_audio:true}}}]){
         ready={id:'live_1',model:ready.model,...evidence};
         await assert.rejects(connectLiveVideo(requested),/configuration/);
         assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
@@ -604,6 +606,9 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
     channel.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.updated',session:{...ready,store:true}})}));
     assert.equal((await ok.sample()).state,'closed');
     assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+    await assert.rejects(connectLiveVideo(args),/configuration/); // unsolicited Responses delegation
+    assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+    ready={id:'live_1',model:ready.model,store:false};
     const obj=await connectLiveVideo(args);
     assert.equal(obj.confirmed.model,'gpt-live-1.2');
     assert.ok(tracks.slice(-2).every(t=>t.enabled));
@@ -797,7 +802,7 @@ test('GitHub selection never dispatches, empty startup and changing PR patches r
     const missing=await githubSnapshot(ci,(url,opts)=>{
         const route=new URL(url).pathname;
         if(route.endsWith('/jobs'))return Response.json({total_count:0,jobs:[]});
-        if(route.endsWith('/attempts/2'))return Response.json({...run,conclusion:'startup_failure'});
+        if(route.endsWith('/attempts/2')||route.endsWith('/runs/71'))return Response.json({...run,conclusion:'startup_failure'});
         return git(url,opts);
     },null);
     assert.equal(missing.evidence.missing,'no-jobs-reported');

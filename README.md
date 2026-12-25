@@ -75,10 +75,14 @@ the result after the receiving application has processed it.
 
 **Measure what reached the other end.** The browser module sends authorized
 audio and H.264 video for GPT-Live 1.2 after checking the requested session
-settings. Check received markers separately. Create [SRT or WebVTT subtitles
+settings. File-based Live audio checks the effective configuration before
+the first PCM frame and stops on a conflicting update. Check received
+markers separately. Create [SRT or WebVTT subtitles
 locally](references/continuity.md#render-local-captions) from timed transcripts.
 Compare matched prompt cache trials, track retirement dates for selected
-models, or reconcile paginated Agents costs for a project.
+models, or reconcile paginated Agents costs for a project. Legatus prices
+each side of a cache comparison separately and checks coverage of the
+requested cost period even after the last page arrives.
 [Examples and limits](references/continuity.md#measure-cache-and-spending)
 
 **Remote work and execution.** Delegate code review, research, or data analysis

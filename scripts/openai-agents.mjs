@@ -688,6 +688,9 @@ function validDecisionQuestion(question) {
 
 // Keep error headers scoped to one SDK dispatch, even if its body times out.
 const transportObservation = new AsyncLocalStorage();
+// The SDK may fail while obtaining credentials, before reaching the API.
+// One operation can include several SDK calls, each with its own error headers.
+const dispatchObservation = new AsyncLocalStorage();
 function headersOf(headers) {
     const result = {};
     for (const key of metadataKeys) {
@@ -2600,6 +2603,10 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
             return emitPreflight(action, error, emit);
         }
     }
+    if (client?.legatusIdentity && client.legatusDispatch) {
+        const dispatch = {};
+        return client.legatusDispatch(dispatch, () => runApiInvocation(client, invocation, emit, dispatch));
+    }
     return runApiInvocation(client, invocation, emit);
 }
 
@@ -2702,6 +2709,7 @@ export function operationCatalog() {
         instructionParts: ['input_text', 'input_image', 'input_json'] };
     catalog['audio.transcriptions.create'].inputDuration = 'receipt.transcriptSourceAudio for measurable linear WAV/RF64';
     catalog['live.create'].required = ['transport'];
+    catalog['live.audio'].mediaGuard = 'PCM starts only after session.started confirms model, format, store (default false) and requested options including voice and forwarding. Configuration conflict stops further input.';
     catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string' },
         session: { model: 'string', wake_policy: { type: 'speech (optional)' }, idle_timeout_s: '5..60 (optional)' } };
     Object.assign(catalog['images.edit'],{mutatesRemoteState:true,
@@ -2750,7 +2758,7 @@ export function operationCatalogueRevision() {
     return catalogueRevision;
 }
 
-async function runApiInvocation(client, invocation, emit) {
+async function runApiInvocation(client, invocation, emit, apiDispatch) {
     const { action, id, inputFile, outputFile, checkpointPath, eventFile, stopOnTurn, turnId } = invocation;
     let parsed, method;
     try {
@@ -3420,6 +3428,11 @@ async function runApiInvocation(client, invocation, emit) {
             terminalSessionTypes.has(outcome) ||
             ((stopOnTurn || action === 'sessions.create') && !['evaluation.pass','agent.session.turn.completed'].includes(outcome))) process.exitCode = 1;
     } catch (error) {
+        if (apiDispatch && !apiDispatch.started && dispatch === 'attempted') {
+            dispatch = 'not-attempted';
+            stage = 'preflight';
+            if (daybreak) daybreak.acceptanceState = 'not-attempted';
+        }
         if (error.streamTypeConflict) receipt.streamTypeConflict = error.streamTypeConflict;
         await syncResponseEvents();
         if (!transcript && eventOutput && !eventOutputFailed && observedEventPrefix) {
@@ -3562,6 +3575,19 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
             if (target.origin !== 'https://api.openai.com' || !target.pathname.startsWith('/v1/')) {
                 throw Error('Unexpected API destination.');
             }
+            const scope = dispatchObservation.getStore();
+            if (scope?.client === client) {
+                if (scope.dispatch.before) {
+                    try {
+                        init.signal?.throwIfAborted();
+                        await scope.dispatch.before(target, init.method);
+                    } catch (error) {
+                        scope.error = error;
+                        throw error;
+                    }
+                }
+                scope.dispatch.started = true;
+            }
             const response = await fetcher(url, { ...init, redirect: 'error' });
             const transport = transportObservation.getStore();
             if (transport && !response.ok) transport.failure = {
@@ -3579,6 +3605,11 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     });
     client.runtimeVersion = installed;
     client.legatusIdentity=Boolean(workloadIdentity);
+    client.legatusDispatch = async (dispatch, invoke) => {
+        const scope = { client, dispatch };
+        try { return await dispatchObservation.run(scope, async () => invoke()); }
+        catch (error) { throw scope.error ?? error; }
+    };
     client.readResponseEvents = async function* (response, signal, receipt, limits={}) {
         const start=performance.now();
         const timing={bytes:0,events:0,progressEvents:0,firstByteMs:null,lastProgressMs:null};

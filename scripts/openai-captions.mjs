@@ -30,8 +30,23 @@ export function captions({format,transcript}){
         const content=(label+phrase).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
         lines.push([lines.length+1,time(Math.round(start*1000),sep)+' --> '+time(Math.round(end*1000),sep),content].join('\n'));
     }
-    const normalized=s=>s.replace(/\s+/gu,'');
-    check(normalized(words.join(''))===normalized(text(transcript.text)),'Segment text differs from transcript.');
+    const source=text(transcript.text);
+    let offset=0;
+    for(const [index,phrase] of words.entries()){
+        if(index && source[offset]===' ')offset++;
+        else if(index){
+            // A cue boundary cannot silently split a word or a number. Allow
+            // punctuation and writing systems that commonly omit separators.
+            const end=words[index-1].match(/.\p{M}*$/u)?.[0]??'';
+            const start=phrase.match(/^./u)[0];
+            const joined=c=>/[\p{L}\p{N}]/u.test(c)&&
+                !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Khmer}\p{Script=Lao}\p{Script=Myanmar}]/u.test(c);
+            check(!joined(end)||!joined(start),'Ambiguous segment boundary. Review the transcript.');
+        }
+        check(source.startsWith(phrase,offset),'Segment text differs from transcript.');
+        offset+=phrase.length;
+    }
+    check(offset===source.length,'Segment text differs from transcript.');
     return {format,cues:lines.length,content:(format==='vtt'?'WEBVTT\n\n':'')+lines.join('\n\n')+'\n\n',
         timingSource:'transcript-segments',verbatimVerified:false,speakerIdentityVerified:false};
 }

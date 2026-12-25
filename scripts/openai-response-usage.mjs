@@ -1,6 +1,34 @@
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+// Choose rates by total input for one call, before removing reads and writes.
+export function rateBands(model, pricing) {
+    const known = /^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-(?:terra|sol)|6-(?:luna|astra|sol)|5\.6-(?:sol|terra|luna)|5\.[45](?:-pro)?)(?:-\d{4}-\d\d-\d\d)?$/.test(model);
+    const threshold = pricing?.longThresholdTokens ?? 272000;
+    const splitRate = known || pricing?.longPerMillion != null || pricing?.longThresholdTokens != null;
+    return { threshold, splitRate, invalid: splitRate && (!count(threshold) || !threshold || known && threshold !== 272000) };
+}
+
+// Sum decimal prices before rounding once. A missing rate for a nonzero
+// component leaves the full price unknown, including for cache writes.
+export function tokenCharge(bill, rates, discount = 1) {
+    let sum = 0n, scale = 0;
+    for (const [tokens, unit] of bill) {
+        if (!count(tokens)) return null;
+        if (!tokens) continue;
+        const price = rates?.[unit];
+        if (!Number.isFinite(price) || price < 0) return null;
+        if (!price) continue;
+        const [digits, exp = '0'] = String(price).split('e');
+        const places = (digits.split('.')[1]?.length ?? 0) - Number(exp) + 6;
+        if (places > scale) { sum *= 10n ** BigInt(places - scale); scale = places; }
+        const value = BigInt(tokens) * BigInt(digits.replace('.', ''));
+        if (!Number(String(value)+'e'+(-places))) return NaN;
+        sum += value * 10n ** BigInt(scale - places);
+    }
+    return Number(String(sum*BigInt(Math.round(discount*10)))+'e-'+(scale+1));
+}
+
 // A raw Responses object reports all three base counts when usage is present.
 // Local plans and old receipts can supply just the measurements they collected.
 export function responseUsageIssue(usage, { required = false, partial = false } = {}) {

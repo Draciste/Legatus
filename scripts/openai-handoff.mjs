@@ -2,25 +2,52 @@
 // independent, immutable sequence numbers. A new process can finish a stopped
 // writer. A compact completion marker keeps the slot reserved permanently.
 import path from 'node:path';
+import {lstatSync,unlinkSync} from 'node:fs';
 import {lstat,readFile} from 'node:fs/promises';
 import {parseApiJson} from './openai-json.mjs';
 import {randomUUID} from 'node:crypto';
 import {open,rename,unlink} from 'node:fs/promises';
+
+// process.exit skips finally. Cover only this process's still-active writes
+// and only while the temporary name identifies the exact opened file.
+// Never scan a shared store for orphans or infer ownership from a PID.
+const active=new Map();
+function removeOwnStages(){
+    for(const [tmp,original] of active){
+        try{
+            const now=lstatSync(tmp,{bigint:true});
+            if(now.isFile()&&now.dev===original.dev&&now.ino===original.ino)unlinkSync(tmp);
+        }catch{} // Exit cleanup is best effort. Never unlink the published name.
+    }
+}
+
+export async function trackStage(tmp,handle){
+    const stat=await handle.stat({bigint:true});
+    if(stat.isFile()&&stat.ino){
+        if(!active.size)process.once('exit',removeOwnStages);
+        active.set(tmp,stat);
+    }
+    return ()=>{
+        active.delete(tmp);
+        if(!active.size)process.off('exit',removeOwnStages);
+    };
+}
 
 // A damaged installation may have no updater. Keep the durable read path
 // self-contained even when qualifying that partial installation.
 async function compact(file,marker){
     const tmp=path.join(path.dirname(file),randomUUID()+'.tmp');
     const handle=await open(tmp,'wx',0o600);
+    let release;
     try{
-        try{await handle.writeFile(JSON.stringify(marker));await handle.sync();}finally{await handle.close();}
+        try{release=await trackStage(tmp,handle);await handle.writeFile(JSON.stringify(marker));await handle.sync();}finally{await handle.close();}
         await rename(tmp,file);
     }catch(error){
         await unlink(tmp).catch(()=>{});
         // Another helper might already have finalized this exact decision.
         const current=await existing(file,6*1024*1024);
         if(current?.index!==marker.index||current?.done!==true||current?.digest!==marker.digest)throw error;
-    }
+    }finally{release?.();}
 }
 
 export const conflict=()=>Object.assign(Error('Existing receipt conflicts with this handoff. Inspect the stored receipt before retrying.'),{code:'HANDOFF_CONFLICT'});

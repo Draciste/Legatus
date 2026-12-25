@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {buildClient,runInvocation} from '../openai-agents.mjs';
+import {cacheComparison,collectCosts} from '../openai-paired.mjs';
+import {estimateWork} from '../openai-workbench.mjs';
+import {balanceCapabilities,fundingReview} from '../openai-funding.mjs';
+import {modelWarnings,platformRefresh,retirementTable,scanFunding,watchRecipes,withLifecycle} from '../openai-watch.mjs';
+import {needsRefresh,refresh,status} from '../update/cli.mjs';
+import {day} from '../update/core.mjs';
+
+const model='gpt-6.2-sol',organization='org_fixture',projectId='proj_a';
+const checkedAt='2026-12-25T13:00:00Z',now=Date.parse(checkedAt);
+const sdk=handler=>buildClient('sk-local-fixture',new URL('../agents-sdk/',import.meta.url),handler,'admin-local');
+async function folder(t){
+    const dir=await mkdtemp(join(tmpdir(),'legatus-finance-'));
+    t.after(()=>rm(dir,{recursive:true,force:true,maxRetries:4}));
+    return dir;
+}
+const save=(dir,file,value)=>writeFile(join(dir,file),JSON.stringify(value));
+const tool={type:'function',name:'sum'};
+const longPerMillion={input:4,cachedInput:0.2,output:15,cacheWrite30m:5,cacheWrite12h:10};
+function pair(mode='configuration-update',after=272100){
+    const prices={model,currency:'USD',input:2,cached:0.1,output:10,write30m:2.5,write12h:5,longPerMillion:{...longPerMillion}};
+    const run=(id,n,cached,change)=>{
+        const request={model,input:[{role:'user',content:'two plus two'}],service_tier:'default'};
+        if(change&&mode==='static-tools')request.tools=[{...tool}];
+        else if(change)request.input.push({type:'configuration_update',tools:{add:[{definition:{...tool}}]}});
+        const response={model,id,service_tier:'default',status:'completed',
+            output:[{id:'msg_x',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'4'}]}],
+            usage:{input_tokens:n,output_tokens:1,total_tokens:n+1,input_tokens_details:{cached_tokens:cached,cache_write_tokens:0}}};
+        return {request,response};
+    };
+    return {mode,prices,expected:'4',runs:[run('resp_one',271900,1024,false),run('resp_two',after,2048,true)]};
+}
+
+test('paired cost crosses the full input threshold on each side including cache hits and writes',()=>{
+    for(const mode of ['configuration-update','static-tools']){
+        for(const [input,amount,delta] of [[272100,1.0806326,0.5387682],[272000,0.5401188,-0.0017456],[272001,1.0802366,0.5383722]]){
+            const plan=pair(mode,input);
+            const {pairs:[p],actualBill}=cacheComparison(plan);
+            assert.deepEqual([p.control.costUSD,p.changed.costUSD,p.estimatedCostDeltaUSD,actualBill],
+                [0.5418644,amount,delta,null]);
+            delete plan.prices.longPerMillion;
+            const short=cacheComparison(plan);
+            assert.equal(short.pairs[0].estimatedCostDeltaUSD,input===272000?delta:null);
+            assert.equal(short.warnings.includes('long-context-rate-required'),input>272000);
+        }
+        const writes=pair(mode);
+        Object.assign(writes.runs[1].response.usage.input_tokens_details,{cache_write_tokens:1000,
+            cache_write_tokens_details:{ttl_30m_tokens:400,ttl_12h_tokens:600}});
+        assert.equal(cacheComparison(writes).pairs[0].changed.costUSD,1.0846326);
+        delete writes.prices.longPerMillion.cacheWrite12h;
+        assert.equal(cacheComparison(writes).pairs[0].estimatedCostDeltaUSD,null);
+    }
+});
+
+test('paired trials flag common tier drift and mismatched cards and reject variant changes across repeats',()=>{
+    for(const change of [p=>p.runs.forEach(x=>x.response.service_tier='fast'),p=>p.prices.service_tier='fast',p=>p.prices.mode='fast']){
+        const plan=pair();
+        change(plan);
+        const row=cacheComparison(plan);
+        assert.equal(row.pairs[0].estimatedCostDeltaUSD,null);
+        assert.ok(row.warnings.includes('service-tier-conflict'));
+        assert.equal(row.pairs[0].cachedDelta,1024);
+    }
+    const repeated=pair();
+    const more=structuredClone(repeated.runs);
+    more.forEach(x=>x.response.id+='_repeat');
+    repeated.runs.push(...more);
+    assert.equal(cacheComparison(repeated).pairs.length,2);
+    more[1].request.input[1].tools.add[0].definition.name='divide';
+    assert.throws(()=>cacheComparison(repeated),/Unmatched/);
+    const early=pair();
+    early.runs[1].request.input.reverse();
+    assert.throws(()=>cacheComparison(early),/same history/);
+    const removal=pair();
+    removal.runs[1].request.input[1].tools={remove:[tool]};
+    assert.throws(()=>cacheComparison(removal),/same history/);
+    removal.runs.forEach(x=>x.request.tools=[tool]);
+    assert.equal(cacheComparison(removal).pairs.length,1);
+    removal.runs[1].request.input[1].tools={replace:[]};
+    assert.equal(cacheComparison(removal).pairs.length,1);
+});
+
+test('older split cards require long rates above the threshold and preserve short-only model variants',()=>{
+    for(const model of ['gpt-5.4','gpt-5.5','gpt-5.4-pro-2026-03-05','gpt-5.5-pro']){
+        const plan={model,mode:'standard',forecast:{inputTokens:300000,outputTokens:10000},
+            pricing:{model,mode:'standard',currency:'USD',source:'fixture',checkedAt,perMillion:{input:5,output:30}}};
+        assert.equal(estimateWork(plan).estimatedTokenCost,null);
+        plan.pricing.longPerMillion={input:10,output:45};
+        assert.equal(estimateWork(plan).estimatedTokenCost,3.45);
+        assert.equal(estimateWork({...plan,pricing:{...plan.pricing,longThresholdTokens:300000}}).estimatedTokenCost,null);
+        delete plan.pricing.longPerMillion;
+        plan.model=plan.pricing.model='gpt-5.4-mini';
+        assert.equal(estimateWork(plan).estimatedTokenCost,1.8);
+    }
+});
+
+test('unknown tool kinds stop before SDK transport for definitions, references, removals and nested tools',async()=>{
+    const sent=[],before=process.exitCode;
+    const client=await sdk(async(_url,init)=>{
+        sent.push(JSON.parse(init.body));
+        return Response.json({...pair().runs[1].response,object:'response'});
+    });
+    const call=async tools=>{
+        let row;
+        try{
+            await runInvocation(client,{action:'responses.create',request:{model,input:[{type:'configuration_update',tools}]}},v=>{row=v;});
+            return row;
+        }finally{process.exitCode=before;}
+    };
+    const bad={type:'not_a_tool'};
+    for(const tools of [{add:[{definition:bad}]},{replace:[{reference:bad}]},{remove:[bad]},
+        {add:[{definition:{type:'namespace',name:'math',tools:[bad]}}]},{remove:[{type:'video_read'}]},
+        {add:[{definition:{type:'local_shell'}}]},{add:[{reference:tool,unknown:bad}]},{add:[{reference:{...tool,namespace:42}}]}]){
+        const row=await call(tools);
+        assert.deepEqual([row.stage,row.dispatch,sent.length],['preflight','not-attempted',0]);
+    }
+    const supported=[{add:[{definition:tool}]},{remove:[tool]},{replace:[{reference:{type:'web_search_2025_08_26'}}]},
+        {replace:[]},{add:[{definition:{type:'video_read',execution:'server'}}]}];
+    for(const tools of supported)await call(tools);
+    assert.deepEqual(sent.map(q=>q.input[0].tools),supported);
+    const plan=pair('static-tools');
+    plan.runs[1].request.tools=[bad];
+    assert.throws(()=>cacheComparison(plan));
+});
+
+const reader={surface:'mcp',version:'v2',name:'get_organization_api_credit_balance',annotations:{readOnlyHint:true},
+    outputSchema:{type:'object',properties:{organization:{type:'string'},currency:{type:'string'},remaining:{type:'number'},
+        asOf:{type:'string',format:'date-time'}},required:['organization','currency','remaining','asOf']}};
+const grant={kind:'platform-grant',scopeId:organization,source:'billing',evidence:'observed',checkedAt,
+    validUntil:'2026-12-25T13:01:00Z',expiresAt:'2026-12-26T00:00:00Z',grantId:'G',unit:'USD',remaining:7,available:true};
+const funds={workload:'platform',scope:{organization,project:projectId},unit:'USD',estimatedAmount:5,
+    capabilities:[reader],panel:{loaded:true,organization,organizationAfter:organization,checkedAt,
+        label:'Zbývající kredit',value:'12,50\u00a0US$',currency:'USD'},
+    comparison:{organization,authorized:true,asOf:checkedAt,currency:'USD',remaining:1,
+        surface:reader.surface,name:reader.name,version:reader.version},observations:[grant]};
+test('an authorized balance conflict withdraws USD and grant eligibility without losing the source amounts',()=>{
+    for(const remaining of [1,0,-0.5]){
+        const result=fundingReview({...funds,comparison:{...funds.comparison,remaining}},now);
+        assert.equal(result.comparison.state,'conflict');
+        assert.equal(result.organizationBalance.state,'unknown');
+        assert.deepEqual(result.observations.map(r=>[r.remaining,r.availability,r.eligibleEstimateFits]),
+            [[7,'conflicting',null],[12.5,'conflicting',null]]);
+    }
+    for(const change of [{remaining:12.5},{organization:'org_other'},{authorized:false}]){
+        const result=fundingReview({...funds,comparison:{...funds.comparison,...change}},now);
+        assert.deepEqual(result.observations.map(r=>r.eligibleEstimateFits),[true,true]);
+        assert.equal(result.comparison.state,change.remaining===12.5?'matched':'unverified');
+    }
+});
+
+test('duplicate read-only and revoked declarations cannot validate a reader in either order',()=>{
+    const revoked={...reader,annotations:{readOnlyHint:false}};
+    for(const capabilities of [[reader,revoked],[revoked,reader],[reader,{...reader,outputSchema:{}}]]){
+        const result=fundingReview({...funds,capabilities},now);
+        assert.deepEqual(result.capabilities.candidates,[]);
+        assert.equal(result.comparison.state,'unverified');
+    }
+    assert.equal(balanceCapabilities([reader,structuredClone(reader)]).candidates.length,1);
+    assert.equal(balanceCapabilities([reader,{...revoked,version:'v1'}]).candidates.length,1);
+});
+
+test('completed cost pagination is distinct from full daily coverage and a matching amount',async()=>{
+    const startTime=Date.UTC(2026,11,18)/1000,seconds=86400;
+    const plan={organization,projectId,startTime,endTime:startTime+3*seconds};
+    async function read(kind){
+        let page=0;
+        const client=await sdk(async url=>{
+            const i=page++,q=new URL(url).searchParams;
+            assert.equal(q.get('bucket_width'),'1d');
+            assert.equal(q.get('page'),i?'cursor_'+i:null);
+            const more=i<(kind==='missing'?1:kind==='merged'?0:2);
+            const result={object:'organization.costs.result',project_id:projectId,api_source:'agents_api',
+                model_family:'gpt-6',completion_window:'8h',amount:{currency:'usd',value:[1.71,-0.56,0.07][i]},
+                list_amount:{currency:'usd',value:1}};
+            return Response.json({object:'page',has_more:more,next_page:more?'cursor_'+(i+1):null,
+                data:[{object:'bucket',start_time:startTime+i*seconds,end_time:kind==='merged'?plan.endTime:startTime+(i+1)*seconds,
+                    results:kind==='empty'?[]:[result]}]},{headers:{'openai-organization':organization}});
+        });
+        return collectCosts(plan,client);
+    }
+    for(const kind of ['missing','empty']){
+        const result=await read(kind);
+        assert.deepEqual([result.complete,result.state,result.amount],[false,'unknown',null]);
+        assert.equal(result.paginationComplete,true);
+        assert.ok(result.issues.includes(kind==='empty'?'no-matching-rows':'incomplete-window'));
+    }
+    await assert.rejects(read('merged'),/daily width/);
+    const ok=await read('full');
+    assert.deepEqual([ok.pageCount,ok.paginationComplete,ok.complete,ok.amount,ok.difference],[3,true,true,1.22,1.78]);
+});
+
+const dates='| Shutdown date | Affected model | Status |\n| --- | --- | --- |\n'+
+    '| **Jan 14, 2027** | \x60alpha\x60 | Deprecated |\n| **January 16, 2027** | \x60beta\x60 | Deprecated |';
+test('model tables exclude feature labels and retain known dates after a malformed partial refresh',async t=>{
+    const dir=await folder(t);
+    const text=dates+'\n\n| Shutdown date | Affected feature or endpoint | Status |\n| Jan 11, 2027 | \x60priority\x60 | Deprecated |';
+    assert.deepEqual(retirementTable(text),{alpha:'2027-01-14',beta:'2027-01-16'});
+    await watchRecipes({recipes:[{id:'trial',model:'beta'}]},dir,now);
+    const old=await platformRefresh(dir,null,null,now,async()=>text);
+    const partial=await platformRefresh(dir,old,null,now+1,async()=>text.replace('January','Unrecognized'));
+    const result=await modelWarnings(dir,partial,now+1);
+    assert.deepEqual([result.fresh,result.rows[0].source,result.rows[0].date],[false,'last-known','2027-01-16']);
+});
+
+test('one cache snapshot enriches every itemized estimate without replacing caller observations',async t=>{
+    const dir=await folder(t);
+    await save(dir,'cache.json',{platform:{at:now,dates:retirementTable(dates)}});
+    const plan={model:'beta',mode:'standard',expectedFinish:'2027-01-31T12:00:00Z',forecast:{inputTokens:2,outputTokens:1}};
+    const explicit={...plan,modelObservation:{id:'beta',shutdown_date:'2027-05-01'}};
+    const requests=[plan,{...plan,model:'alpha'},explicit,plan];
+    const results=estimateWork(await withLifecycle({requests},dir,now)).items;
+    assert.deepEqual(results.map(r=>r.modelLifecycle.shutdownDate),['2027-01-16','2027-01-14','2027-05-01','2027-01-16']);
+    assert.deepEqual(results.map(r=>r.planningWarnings.includes('review-model-lifecycle')),[true,true,false,true]);
+    assert.equal(plan.modelObservation,undefined);
+    assert.equal((await withLifecycle({requests},dir,now+2*day)).requests[0].modelObservation,undefined);
+});
+
+test('standalone stale platform or funding cache schedules refresh and local withdrawal hides the old offer immediately',async t=>{
+    const dir=await folder(t),ctx={stateDir:dir,root:dir,local:'1.0.0',managed:null,ownership:'git'};
+    const at=Date.now()-4000,clock={at,checked:at};
+    const set=(version,tools)=>save(dir,'funding-tools.json',{version,tools,observedAt:new Date(at).toISOString()});
+    const {version,surface,...hostReader}=reader;
+    await set('v1',[hostReader]);
+    const funding=await scanFunding(dir,null,at,async()=>'');
+    const cache={release:{...clock,value:{version:'1.0.0',tag:'v1.0.0',id:1,immutable:true,manifestSha256:null,
+        url:'https://github.com/Draciste/Legatus/releases/tag/v1.0.0'}},dependencies:{...clock,value:[]},
+        platform:{...clock,funding,dates:{}}};
+    assert.equal(needsRefresh(cache,at),false);
+    for(const platform of [undefined,{...cache.platform,checked:at-day},{...cache.platform,funding:{...funding,checked:at-day}}])
+        assert.equal(needsRefresh({...cache,platform},at),true);
+    await save(dir,'cache.json',cache);
+    const old=(await status(ctx)).fundingDiscovery;
+    assert.deepEqual([old.versions.connector,old.candidates.length],['v1',1]);
+    const before=await readFile(join(dir,'cache.json'));
+    await set('v2',[]);
+    const current=(await status(ctx)).fundingDiscovery;
+    assert.deepEqual([current.versions.connector,current.candidates.length],['v2',0]);
+    assert.deepEqual(await readFile(join(dir,'cache.json')),before);
+    const calls=[];
+    t.mock.method(globalThis,'fetch',async url=>{
+        calls.push(String(url));
+        return new Response(String(url).endsWith('deprecations.md')?dates:'');
+    });
+    const local=await refresh(ctx,{now:at});
+    assert.deepEqual([local.platform.funding.versions.connector,local.platform.funding.candidates.length,calls.length],['v2',0,0]);
+    local.platform.funding.checked=at-day;
+    await save(dir,'cache.json',local);
+    const rebuilt=await refresh(ctx,{now:at});
+    assert.deepEqual(calls.map(x=>new URL(x).pathname),['/api/reference/llms.txt','/api/docs/deprecations.md']);
+    assert.equal(rebuilt.platform.funding.checked,at);
+    assert.equal(rebuilt.platform.dates.beta,'2027-01-16');
+    assert.equal(needsRefresh(rebuilt,at),false);
+});

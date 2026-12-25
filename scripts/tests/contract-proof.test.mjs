@@ -12,9 +12,9 @@ test('same consumer questions agree across module API, CLI, PowerShell and fresh
 });
 
 test('reviewed suites and substantive Battleground variants survive independent deletion controls',()=>{
-    assert.equal(verifyEvidence().scenarioCount,91);
+    assert.equal(verifyEvidence().scenarioCount,97);
     const load=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
-    for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m])
+    for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m])
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(pattern,'| S39a | | |'):load(f)),/scenario/i);
     assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(/^\| O\d\d .*$/gm,''):load(f)),/scenario/i);
     // Simulate losing one decisive check while retaining its siblings, name, and case count.
@@ -26,7 +26,7 @@ test('reviewed suites and substantive Battleground variants survive independent 
 
 test('public task vocabulary puts the intended operation first and keeps read and negative intent separate',()=>{
     const cases=JSON.parse(readFileSync(new URL('discovery-intent.json',import.meta.url)));
-    assert.equal(cases.length,41);
+    assert.equal(cases.length,47);
     for(const [text,expected] of cases){
         assert.equal(discover(text).matches[0]?.action,expected,text);
         const q=text.normalize('NFD')+'?';

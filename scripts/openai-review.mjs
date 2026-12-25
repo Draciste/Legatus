@@ -113,6 +113,11 @@ export function reviewCosts({pages,organization,projectId,startTime,endTime}){
     for(const b of buckets.sort((a,b)=>a.start_time-b.start_time)){
         if(b?.object!=='bucket'||b.start_time!==at||!natural(b.end_time)||b.end_time<=at||b.end_time>endTime||
             !Array.isArray(b.results)) throw Error('Invalid, gapped or overlapping cost buckets.');
+        // A 1d request may clip the first bucket at UTC midnight or the last
+        // at the exclusive end. Neither permits merging several days into one.
+        const firstMidnight=at===startTime && at%86400!==0 && b.end_time===at+86400-at%86400;
+        if(!firstMidnight && b.end_time!==Math.min(endTime,at+86400))
+            throw Error('Cost bucket does not match the requested daily width.');
         at=b.end_time;
         const unique=new Set();
         for(const row of b.results){
@@ -139,7 +144,8 @@ export function reviewCosts({pages,organization,projectId,startTime,endTime}){
     if(!amounts.length)issues.add('no-matching-rows');
     const billed=decimalSum(amounts),list=lists.length===amounts.length?decimalSum(lists):null;
     if(billed===null)issues.add('out-of-range');
-    return {state:issues.size?'unknown':'complete',issues:[...issues],organization,projectId,startTime,endTime,currency,
+    return {state:issues.size?'unknown':'complete',complete:!issues.size,paginationComplete:!cursor,
+        issues:[...issues],organization,projectId,startTime,endTime,currency,
         amount:issues.size?null:billed,listAmount:issues.size?null:list,
         difference:issues.size||list===null?null:decimalSum([...lists,...amounts.map(n=>-n)]),
         groups:issues.size?[]:[...groups].map(([key,v])=>({dimensions:JSON.parse(key),amount:decimalSum(v)})),remainingCredit:null};

@@ -2,7 +2,7 @@ import { auditSchema, validateAudit, idPattern, findingId, reviewAudit, compareT
 export { auditSchema, validateAudit, reviewAudit, compareTrials, reviewJudges };
 import { lifecycle } from './openai-observations.mjs';
 import { visibleText } from './openai-stream-integrity.mjs';
-import { responseUsageIssue } from './openai-response-usage.mjs';
+import { rateBands, responseUsageIssue, tokenCharge } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -533,7 +533,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         (requestedIds.find(id => id.endsWith('.list') && reads.includes(id) &&
             !normalized.match(/\b(?:nikoliv|nikoli|without|instead of|rather than)\s+\S+\.list\b/)) ||
         (/\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:files|soubory)\b/.test(reads) ? 'files.list' :
-         /\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
+         /\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all |existing |stavajici |existujici )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
     const safeRead = distinctList && requestedIds.includes(distinctList) && catalogue[distinctList]?.kind==='read' ? distinctList : mixedRead || (!readVeto && !requestedIds.length && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
         /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
         /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
@@ -556,7 +556,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     ].find(([re])=>re.test(phrase))?.[1];
     const targeted = [
         [/^(?:gpt live (?:1 2 )?video|live video|webrtc video|zive video)$/, 'live.video'],
-        [/^(?:local subtitles|srt|vtt|titulky|vytvor titulky)$/, 'audio.captions'],
+        [/^(?:(?:(?:create|generate|make) )?(?:(?:local|srt|vtt|webvtt) )?(?:subtitles|captions)(?: from (?:a |the )?transcript)?(?: (?:in|as) (?:srt|vtt|webvtt))?|srt|vtt|(?:vytvor(?:it)? |vygeneruj )?(?:(?:srt|vtt|webvtt) )?titulky(?: z prepisu)?(?: (?:ve formatu |jako )?(?:srt|vtt|webvtt))?)$/, 'audio.captions'],
         [/^(?:audio estimate|audio token budget|odhad tokenu zvuku)$/, 'audio.estimate'],
         [/^(?:local schema check|openai cli preview|nahled openai cli)$/, 'cli.preview'],
         [/^(?:verify daybreak access|over pristup (?:k )?daybreak|daybreak access)$/, 'daybreak.access'],
@@ -628,7 +628,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     ].find(([re])=>re.test(phrase))?.[1];
     const choices = constrainedRead ? [constrainedRead] : targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
         [/^(?:(?:list|show) (?:all |my |the )?files|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory)$/, ['files.list']],
-        [/^(?:(?:list|show) (?:all |my |the )?batches|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?davky)$/, ['batches.list']],
+        [/^(?:(?:list|show) (?:all |my |the )?(?:existing )?batches|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny |stavajici |existujici )?davky)$/, ['batches.list']],
         [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
         [/^(?:(?:list|show|get|display|read|fetch|retrieve|inspect|view) (?:the |all )?input items (?:of|from|for) (?:the |a )?response(?: resp_\w+)?|zobraz vstupy (?:k )?odpovedi(?: resp_\w+)?)$/, ['responses.inputitems.list']],
         [/^(?:list|show|display) (?:all )?versions of (?:this |the |a )?skill$|^ktere verze skillu mam$/, ['skills.versions.list']],
@@ -867,14 +867,12 @@ export function estimateWork(input) {
     const tier=t=>['standard','default','background'].includes(t)?'standard':
         t==='priority' && /^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)/.test(model)?'fast':t;
     const inconsistentTier=!inherited && tier(service_tier)!==tier(mode);
-    const longCard=/^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-(?:terra|sol)|6-(?:luna|astra|sol)|5\.6-(?:sol|terra|luna))(?:-\d{4}-\d\d-\d\d)?$/.test(model);
-    const threshold=pricing?.longThresholdTokens ?? 272000;
-    const splitRate=longCard || pricing?.longPerMillion!=null || pricing?.longThresholdTokens!=null;
+    const {threshold,splitRate,invalid:invalidBands}=rateBands(model,pricing);
     const ambiguous=forecast?.multiStep || mode==='batch' && forecast?.singleRequest!==true;
     const promoEnd=zonedTime('2027-03-01T00:00:00-08:00');
     const transition=mode==='ultrafast' && /^gpt-6\.2-(astra|sol)(-|$)/.test(model) &&
         (zonedTime(pricing?.checkedAt)??0n)<promoEnd && (BigInt(Date.now())*1000000n>=promoEnd || horizon!=null && horizon>=promoEnd);
-    const cardInvalid=splitRate && (!validCount(threshold) || !threshold || longCard && threshold!==272000) ||
+    const cardInvalid=invalidBands ||
         pricing?.discountIncluded!=null && typeof pricing.discountIncluded!=='boolean';
     const discountKnown=/^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-terra|6-luna)(?:-\d{4}-\d\d-\d\d)?$/.test(model);
     const windowValid=background_options===undefined || background===true && mode!=='batch' &&
@@ -926,21 +924,7 @@ export function estimateWork(input) {
             if (ambiguous) return null;
             rates=pricing.longPerMillion;
         }
-        if (bill.some(([count, unit]) => count && !validMoney(rates?.[unit]))) return null;
-        // Explicit rate schedules win. Never apply the normal card silently
-        // across the threshold or to an aggregate of unknown request sizes.
-        // Accumulate decimal rates before the one rounding to a JS number.
-        let sum = 0n, scale = 0;
-        for (const [count, unit] of bill) {
-            if (!count || !rates[unit]) continue;
-            const [digits, exp = '0'] = String(rates[unit]).split('e');
-            const places = (digits.split('.')[1]?.length ?? 0) - Number(exp) + 6;
-            if (places > scale) { sum *= 10n ** BigInt(places - scale); scale = places; }
-            const value = BigInt(count) * BigInt(digits.replace('.', ''));
-            if (!Number(String(value)+'e'+(-places))) return NaN;
-            sum += value * 10n ** BigInt(scale - places);
-        }
-        return Number(String(sum*BigInt(Math.round(discount*10)))+'e-'+(scale+1));
+        return tokenCharge(bill,rates,discount);
     }
     const badCapacity = !capacity || typeof capacity !== 'object' || Array.isArray(capacity) ||
         ['tpm','rpm','tpmUsed','rpmUsed','sharedQueueInputTokens','sharedQueueUsed'].some(k =>
