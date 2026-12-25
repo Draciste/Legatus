@@ -121,7 +121,7 @@
     "scripts/tests/effect-ledger.test.mjs": "5a597c244377322130a43fa48656a1bcff12ab98e18ddc45f5eafa9689a5ff17",
     "scripts/tests/evaluation.test.mjs": "0aa504a77db37149b933874706b3d660165135ae8a77ca6b9113239f217eb573",
     "scripts/tests/evidence-contracts.test.mjs": "e459cf20d85463087a2af7df8817b67277e531e9846c92540502e048017f8665",
-    "scripts/tests/finance-036.test.mjs": "3d4944b76f71f9f8537ecd83e49737d3bcdb3a513c7153914aee1601fc33fbfb",
+    "scripts/tests/finance-036.test.mjs": "9674f8037e352bae4564272c77ecabdb59ee8d24a0985a73424444d9b96c3c9b",
     "scripts/tests/funding-and-provider.test.mjs": "fea11922cf38002d8e0e3143de45779e98b29e8aa7530856a59cc8b3789a1cbf",
     "scripts/tests/hardening.test.mjs": "5ff0c57e3d16e00021be099694c56c43cee60bbb315368df956839af81d5ae6f",
     "scripts/tests/http-routes.json": "a07bf2ed9a1578f8dd2dc33abbc5a8ffdabdd02fcdaabb188cf4836f5a09a2ed",

@@ -242,10 +242,15 @@ test('standalone stale platform or funding cache schedules refresh and local wit
     assert.deepEqual([current.versions.connector,current.candidates.length],['v2',0]);
     assert.deepEqual(await readFile(join(dir,'cache.json')),before);
     const calls=[];
-    t.mock.method(globalThis,'fetch',async url=>{
+    // On the minimum Node 22 release fetch is a lazy accessor. Restore the
+    // descriptor as well as the callable after the offline transport test.
+    const original=Object.getOwnPropertyDescriptor(globalThis,'fetch');
+    assert.equal(original.configurable,true);
+    t.after(()=>Object.defineProperty(globalThis,'fetch',original));
+    Object.defineProperty(globalThis,'fetch',{configurable:true,writable:true,value:async url=>{
         calls.push(String(url));
         return new Response(String(url).endsWith('deprecations.md')?dates:'');
-    });
+    }});
     const local=await refresh(ctx,{now:at});
     assert.deepEqual([local.platform.funding.versions.connector,local.platform.funding.candidates.length,calls.length],['v2',0,0]);
     local.platform.funding.checked=at-day;
