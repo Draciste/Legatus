@@ -159,7 +159,7 @@ test('image edit can retain existing provider files and rejects ambiguous or inv
     const request = { model: 'gpt-image-2.6-flare', prompt: 'A green rectangle', images: [{ file_id: 'file-fixture' },
         { image_url: 'https://example.test/input.png' }], mask: { file_id: 'file-mask' } };
     assert.equal((await invoke(client, 'images.edit', request)).exit, 0);
-    assert.deepEqual(calls[0], request);
+    assert.deepEqual(calls[0], {...request,store:false});
     for (const bad of [[], [{ image_url: 'file:///local.png' }], [{ file_id: 'file-example', image_url: 'https://example.test/x' }],
         [{ image_url: 'https://user:password@example.test/x' }], Array(17).fill({ file_id: 'file-duplicate' })]) {
         assert.equal((await invoke(client, 'images.edit', { ...request, images: bad })).result.dispatch, 'not-attempted');

@@ -147,9 +147,18 @@ media locally and check supported file formats and evidence of completeness.
 [Files, tools, and media](references/api-workflows.md#files-tools-and-media) ·
 [GPT-Live and recording](references/extended-workflows.md#gpt-live-and-recording)
 
+**Plan and check a delegation.** Prepare a review of a specific pull request
+or failed GitHub Actions attempt. Compare the pinned revision, accepted
+agent, service tier and spending limit with the intended job. Check a
+saved event trace or signed webhook against the original resource ID.
+[Worked operations](references/operations.md)
+
 **Optional usage diagnostics.** A separate Admin credential enables twelve
 read-only usage and cost reports, including search, images, audio and storage.
-These reports cannot establish remaining credit.
+Reconcile recorded Agents costs across pages, including corrections and
+available list prices. Check project permissions, retention, default tier
+and key expiry with separate read-only calls. These reports cannot establish
+remaining credit.
 [Admin reports](references/platform-billing.md#optional-admin-usage-and-costs)
 
 **Defensive reviews with Daybreak.** Send an authorized defensive review of
@@ -184,7 +193,7 @@ availability depends on the selected OpenAI project and credentials.
    generation and editing with GPT‑Image 2.6 Sunburst or Flare, and local
    checks on saved image files.
 7. [OpenAI Audio and GPT‑Live](references/extended-workflows.md#gpt-live-and-recording)
-   for speech synthesis, transcription, and voice sessions with GPT‑Live 1.1,
+   for speech synthesis, transcription, and voice sessions with GPT‑Live 1.2 or 1.1,
    including capture of audio and available transcripts.
 8. [OpenAI API resource operations](references/api-workflows.md#files-tools-and-media)
    for files and uploads, Conversations, vector stores, embeddings, moderation,

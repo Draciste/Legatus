@@ -188,6 +188,23 @@ to adapt the inputs. A simulated recipient or a field such as `unit` tests the
 decision rule. Separately inspect the actual attachment, provider receipt or
 recipient ledger before drawing conclusions about a live workflow.
 
+## Release challenges for operational checks
+
+Run the [pinned scenarios](../scripts/tests/repair-033.test.mjs) and
+[local commands](operations.md). Carry each check through to its consumer.
+
+| Case | Experiment | Evidence to inspect |
+| --- | --- | --- |
+| O01 | Compare one long request with two shorter calls, including cache hits at 272,000 and 272,001 input tokens. | Whole-call rates, the itemized total and the unknown result without a long card. |
+| O02 | Compare an inherited tier, explicit Standard and a different returned tier. | A queued response keeps its ID. Discount evidence remains separate from acceptance. |
+| O03 | Return HTTP 429 with zero retry delay and a retry veto. Stall an HTTP 500 body after headers. | Count actual dispatches. Retain the status and request ID on a deadline. |
+| O04 | Repeat an edit by reference, stored request ID and encrypted state. | Inspect the wire format, the storage choice and conflicts rejected before dispatch. |
+| O05 | Compare an unchanged head with a rerun of CI at the same SHA. Change a vault independently. | Identity, attempt and reported configuration each affect the verdict. |
+| O06 | Replay a signed event and alter its raw whitespace. Restart the MCP server between scans. | Bind delivery and API IDs, reject altered text and recover by the original job ID. |
+| O07 | Insert a negative adjustment, drop a costs page, switch organizations or cross midnight UTC. | Preserve signed sums. Keep costs, discounts, eligibility and remaining credit distinct. |
+| O08 | Remove one indexed file or truncate a skill ZIP after a valid prefix. | Inspect failed files, store identity and the final directory before consuming bytes. |
+| O09 | Offer audio and video, then refuse just the video stream. Check a retiring voice snapshot without a date. | Negotiation, actual media flow and the lifecycle of the exact model require separate evidence. |
+
 ## Repeatable starting points
 
 Run [the offline qualification](../README.md#test). Inspect the exact suite

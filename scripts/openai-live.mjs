@@ -17,6 +17,7 @@ function wellFormedTranscript(text, truncated) {
     return { text: text.toWellFormed(), repaired: !text.isWellFormed() };
 }
 
+import { liveEvidence } from './openai-contracts.mjs';
 export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
     const format = session?.audio?.format;
@@ -158,6 +159,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                         throw Error('Live session identity is invalid.');
                     }
                     receipt.liveSessionId = id;
+                    liveEvidence(receipt,params,body);
                     if (body.session.audio && Object.hasOwn(body.session.audio, 'format')) {
                         const outputFormat = body.session.audio.format;
                         if (outputFormat?.type !== 'audio/pcm' || ![16000, 24000].includes(outputFormat.rate)) {

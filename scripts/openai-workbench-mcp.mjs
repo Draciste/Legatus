@@ -281,7 +281,8 @@ async function serve(checkpoints, results, powerShell) {
     }];
     if (checkpoints) tools.push({
         name: 'list_jobs', description: 'Read local checkpoints and suggest how to verify or resume. Entries do not attest to server state.',
-        inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 }, cursor: { type:'string', minLength:1, maxLength:2048 } }, additionalProperties: false },
+        inputSchema: { type: 'object', properties: { resourceId:{type:'string',pattern:'^(resp|batch|sess)_[A-Za-z0-9_-]{1,240}$',
+            description:'Filter this page by accepted API ID. Continue with the same ID and nextCursor.'}, limit: { type: 'integer', minimum: 1, maximum: 30 }, cursor: { type:'string', minLength:1, maxLength:2048 } }, additionalProperties: false },
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
     if (results) tools.push({
@@ -359,12 +360,14 @@ async function serve(checkpoints, results, powerShell) {
                 return discover(args.query, args.limit, { mcpTools: tools.map(tool => tool.name), readOnly:args.readOnly });
             }
             case 'list_jobs': {
-                if (Object.keys(args).some(key => !['limit','cursor'].includes(key))) throw new ToolInputError('Use optional limit and cursor.');
+                if (Object.keys(args).some(key => !['limit','cursor','resourceId'].includes(key)) ||
+                    args.resourceId!==undefined && (typeof args.resourceId!=='string'||!/^(resp|batch|sess)_[A-Za-z0-9_-]{1,240}$/.test(args.resourceId)))
+                    throw new ToolInputError('Use an accepted resourceId, limit and cursor.');
                 const source = async () => {
                     const identity = await lstat(checkpoints, { bigint: true });
                     if (!identity.isDirectory() || !identity.ino || await realpath(checkpoints) !== checkpoints)
                         throw new ToolInputError('Checkpoint source is unavailable. Restart listing from the configured directory.');
-                    return createHash('sha256').update(JSON.stringify([checkpoints, String(identity.dev), String(identity.ino)])).digest('hex');
+                    return createHash('sha256').update(JSON.stringify([checkpoints, String(identity.dev), String(identity.ino),args.resourceId??null])).digest('hex');
                 };
                 const sourceId = await source();
                 const cursor = typeof args.cursor === 'string' && args.cursor.startsWith(sourceId + '.')
@@ -391,6 +394,11 @@ async function serve(checkpoints, results, powerShell) {
                             throw new ToolInputError('Checkpoint source changed during listing. Restart without a cursor.');
                         const page = JSON.parse(stdout);
                         if (validJobCursor(page.nextCursor)) page.nextCursor = sourceId + '.' + page.nextCursor;
+                        if(args.resourceId){
+                            page.jobs=page.jobs.filter(j=>j.next?.id===args.resourceId);
+                            page.match=page.jobs.length?'checkpoint-found':'unverified-on-page';
+                            page.remoteStatusVerified=false;
+                        }
                         return page;
                     } catch (error) {
                         if (error.killed) throw new LocalTextError('checkpoint_scan_timeout',
@@ -437,7 +445,10 @@ async function serve(checkpoints, results, powerShell) {
         }
     }
 
-    let protocolVersion;
+    // Task IDs live only on this connection. The accepted API ID is the restart key.
+    const tasks=new Map();
+    let protocolVersion,canTask=false;
+    const prune=()=>{ for(const [id,t] of tasks) if(performance.now()>=t.expires) tasks.delete(id); };
     async function request(message) {
         const validId = typeof message?.id === 'string' || Number.isSafeInteger(message?.id);
         if (!recordObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
@@ -471,9 +482,11 @@ async function serve(checkpoints, results, powerShell) {
                 return rpcError(-32602, 'Supply a capabilities object and clientInfo with a name and version.');
             }
             protocolVersion = versions.includes(requested) ? requested : versions[0];
+            canTask=Boolean(checkpoints && requested==='2025-11-25');
+            if(canTask) tools.find(t=>t.name==='list_jobs').execution={taskSupport:'optional'};
             return reply({ protocolVersion,
                 serverInfo: { name: 'legatus-mcp', version: legatusVersion },
-                capabilities: { tools: {}, logging: {} } });
+                capabilities: { tools: {}, logging: {}, ...(canTask?{tasks:{requests:{tools:{call:{}}}}}:{}) } });
         }
         if (message.method === 'ping') return reply({});
         if (protocolVersion && message.method==='logging/setLevel') {
@@ -481,6 +494,15 @@ async function serve(checkpoints, results, powerShell) {
             logLevel=message.params.level;
             if (levels.indexOf(logLevel)<=levels.indexOf('notice')) await stopMonitor?.refresh?.();
             return reply({});
+        }
+        if (canTask && ['tasks/get','tasks/result'].includes(message.method)) {
+            prune();
+            const id=message.params?.taskId;
+            const item=tasks.get(id);
+            if(!item) return rpcError(-32602,'Unknown or expired local task. Resume with the original API ID.');
+            if(message.method==='tasks/get')return reply({...item.task});
+            const result=await item.done;
+            return reply({...result,_meta:{'io.modelcontextprotocol/related-task':{taskId:id}}});
         }
         if (protocolVersion && message.method === 'tools/list') {
             if (message.params && Object.hasOwn(message.params, 'cursor')) return rpcError(-32602, 'Unknown or invalid tools/list cursor.');
@@ -494,6 +516,29 @@ async function serve(checkpoints, results, powerShell) {
             }
             if (!tools.some(tool => tool.name === params.name)) return rpcError(-32602, 'Unknown MCP tool.');
             try {
+                if(Object.hasOwn(params,'task')) {
+                    if(!canTask || params.name!=='list_jobs')return rpcError(-32601,'Task mode unavailable for this call.');
+                    const {task,...normal}=params;
+                    if(!recordObject(task)||Object.keys(task).some(k=>k!=='ttl')||
+                        task.ttl!==undefined && (!Number.isSafeInteger(task.ttl)||task.ttl<0))
+                        return rpcError(-32602,'Invalid task options.');
+                    prune();
+                    if(tasks.size>=24 || [...tasks.values()].filter(t=>t.task.status==='working').length>=2)
+                        return rpcError(-32000,'Local task capacity reached. Use a normal checkpoint read.');
+                    const taskId=randomUUID(),now=new Date().toISOString();
+                    const item={task:{taskId,status:'working',createdAt:now,lastUpdatedAt:now,ttl:120000,pollInterval:1500},
+                        expires:performance.now()+120000};
+                    tasks.set(taskId,item);
+                    const finish=result=>{
+                        item.task.status=result.isError?'failed':'completed';
+                        item.task.lastUpdatedAt=new Date().toISOString();
+                        item.task.statusMessage='Local checkpoint scan only. Remote execution is unverified.';
+                        return result;
+                    };
+                    const failed={isError:true,content:[{type:'text',text:'Local checkpoint task failed.'}]};
+                    item.done=request({...message,params:normal}).then(r=>finish(r?.result??failed),()=>finish(failed));
+                    return reply({task:{...item.task}});
+                }
                 const result = await callTool(params);
                 return reply({ content: [{ type: 'text', text: JSON.stringify(result) }] });
             } catch (error) {

@@ -1,5 +1,11 @@
 # Funding routes and evidence
 
+Read `dailyCoverage` for the overall daily-sharing decision. A positive
+observed organization balance, project and model eligibility, a current
+token allowance and an explicit estimate are all needed. Check again
+after 00:00 UTC. An estimated fit cannot guarantee free execution.
+Use [recorded costs](operations.md) separately from credit evidence.
+
 Match the task to the account that will pay for it. Inspect the provider's
 status and the corresponding balance on demand. A grant amount, remaining
 balance, model entitlement, rate limit and permission to launch work are

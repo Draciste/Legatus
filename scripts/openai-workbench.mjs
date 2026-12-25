@@ -59,7 +59,25 @@ export async function localText(filename, maximum = maxDocumentBytes, expectedFi
     }
 }
 
+import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook,reviewRecipes,decimalSum} from './openai-review.mjs';
 const recipes = {
+    'agent.prepare': ['Prepare a pinned read-only GitHub CI diagnosis or pull request review locally.', ''],
+    'costs.review': ['Reconcile complete signed Agents API costs by project and family.', ''],
+    'events.review': ['Check nested Codex command and search events alongside Plugin Eval.', ''],
+    'webhook.review': ['Check delivery status or verify a signed event without dispatch.', ''],
+    'recipes.review': ['Check model dates, endpoint migrations and inherited service tiers.', ''],
+    'admin.projects.watermark.retrieve': ['Read the project watermark setting and its source.', ''],
+    'admin.watermark.retrieve': ['Read the organization text watermark settings.', ''],
+    'admin.projects.tier.retrieve': ['Read the default project service tier.', ''],
+    'admin.projects.modelpermissions.retrieve': ['Read the project model allow or deny list.', ''],
+    'admin.projects.hostedtoolpermissions.retrieve': ['Inspect hosted tool permissions for a project.', ''],
+    'admin.projects.keyexpiry.retrieve': ['Read project API key expiration policy.', ''],
+    'admin.projects.retention.retrieve': ['Read project data retention settings.', ''],
+    'admin.projects.health.rules.list': ['List project Health alert rules.', ''],
+    'admin.health.rules.list': ['List organization Health alert rules.', ''],
+    'vectorstores.batches.files': ['List files in one vector store indexing batch and inspect failures.', ''],
+    'vectorstores.batches.retrieve': ['Check indexing status and counts before relying on an empty search.', ''],
+    'skills.versions.content.retrieve': ['Download one skill ZIP by numeric version and optionally compare its digest.', ''],
     'models.list': ['List models visible to the selected project key.', 'list models model availability seznam modelů'],
     'responses.inputtokens': ['Count input tokens with API framing from a count request or a prepared Responses create request.', 'token count tokens input count tokenizer preflight spočítat počet tokenů'],
     'batches.retrieve': ['Check the current state of a known batch.', 'batch status resume recover verify dávka dávky stav ověř obnov'],
@@ -112,6 +130,11 @@ const recipes = {
 };
 
 const examples = {
+    'agent.prepare': '& $node $workbench agent.prepare $planPath',
+    'costs.review': '& $node $workbench costs.review $planPath',
+    'events.review': '& $node $workbench events.review $planPath',
+    'webhook.review': '& $node $workbench webhook.review $planPath',
+    'recipes.review': '& $node $workbench recipes.review $planPath',
     'models.list': '& $api models.list',
     'responses.inputtokens': '& $api responses.inputtokens -RequestPath $requestJsonPath',
     'audit.review': '& $node $workbench audit.review $trustedKeyPath $recordPath',
@@ -137,6 +160,11 @@ const examples = {
 };
 
 const localActions = {
+    'agent.prepare': {input:'JSON path (see references/operations.md)',run:async file=>prepareAgent(await readJson(file))},
+    'costs.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewCosts(await readJson(file))},
+    'events.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewEvents(await readJson(file))},
+    'webhook.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewWebhook(await readJson(file))},
+    'recipes.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewRecipes(await readJson(file))},
     discover: { input: 'query, optional limit and optional --read-only', run: (query, limit) => discover(query, limit === undefined ? undefined : Number(limit)) },
     'audit.schema': { input: 'none', run: () => ({ type: 'json_schema', name: 'audit_findings', strict: true, schema: auditSchema }) },
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
@@ -341,7 +369,7 @@ export function compactCatalog() {
     });
 }
 
-const localReads = new Set(['audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
+const localReads = new Set(['agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
     'result.list','result.read','update.status','update.verify']);
 
 export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) {
@@ -444,7 +472,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         : exact;
     // Whole-phrase matches only. Do not route a qualified or negative
     // request to a remote action merely because one noun matches.
-    const phrase = literal.normalize('NFD').replace(/\p{M}/gu,'').replace(/[\s-]+/g,' ')
+    const phrase = literal.normalize('NFD').replace(/\p{M}/gu,'').replace(/[\s\p{Dash_Punctuation}]+/gu,' ')
         .replace(/\b(?:please|prosim)\b|(?: for me| pro me)$|(?:…|\p{Extended_Pictographic}\uFE0F?)+$/gu,' ')
         .trim().replace(/\s+/g,' ');
     const requestedIds = [...new Set((literal.match(/[\p{L}\d_]+(?:[.-][\p{L}\d_]+)*/gu) ?? [])
@@ -477,8 +505,29 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     // Strip affirmative prefixes only when the entire remainder is a literal
     // catalog key. In particular, "skip" is part of the key update.skip.
     const prefixedId = literal.normalize('NFC').replace(/^(?:(?:please|prosím|prosim|akce|action|run|spust|spusť|pouzij|použij|use)\s+)+/u, '');
-    const outsideCatalog = /^(?:list (?:all |my |the )?(?:conversations|responses)|ukonci konverzaci|end (?:a |the )?conversation)$/.test(phrase);
+    const webhookList=/^(?:webhook list|list (?:all )?webhooks|seznam webhooku)$/.test(phrase);
+    const outsideCatalog = webhookList || /^(?:list (?:all |my |the )?(?:conversations|responses)|ukonci konverzaci|end (?:a |the )?conversation)$/.test(phrase);
     const targeted = [
+        [/^(?:ci diagnosis agent|github pull request review|github pr review|revize pull requestu)$/, 'agent.prepare'],
+        [/^(?:responses tools configuration update|configuration_update|zmena nastroju responses)$/, 'responses.create'],
+        [/^(?:gpt 6\.3 astra|gpt image 2\.6 (?:sunburst|flare))$/, 'models.retrieve'],
+        [/^(?:openai developers(?: plugin)?|openai platform plugin)$/, 'funding'],
+        [/^(?:list model permissions|project model allow list)$/, 'admin.projects.modelpermissions.retrieve'],
+        [/^(?:project text watermarking|project watermark settings)$/, 'admin.projects.watermark.retrieve'],
+        [/^(?:run remote session|start remote session)$/, 'sessions.create'],
+        [/^(?:check indexing batch|vector store batch status)$/, 'vectorstores.batches.retrieve'],
+        [/^(?:download skill version|stahnout verzi skillu)$/, 'skills.versions.content.retrieve'],
+        [/^(?:gpt live 1\.2(?: video)?|live video|video pres webrtc|zive video)$/, 'live.create'],
+        [/^(?:gpt transcribe|prepis zvukoveho souboru|prepis audio souboru|prepis souboru se zvukem|transcribe audio file)$/, 'audio.transcriptions.create'],
+        [/^(?:(?:get |show )?usage costs by model(?: family)?|naklady podle modelu|agents api costs)$/, 'admin.usage.costs'],
+        [/^(?:(?:diagnose|troubleshoot) (?:a )?failed github actions run|diagnostika (?:selhani )?github actions|openai ci v1|openai code review v1|review (?:a )?pull request|kontrola pull requestu|openai security v1)$/, 'agent.prepare'],
+        [/^(?:(?:predchozi uprava )?previous_request_id|encrypted_edit_state|continue (?:an )?image edit|pokracovat v uprave obrazku)$/, 'images.edit'],
+        [/^(?:model deprecations|model shutdowns|koncici modely|zastarale modely)$/, 'recipes.review'],
+        [/^(?:project model permissions|povolene modely projektu)$/, 'admin.projects.modelpermissions.retrieve'],
+        [/^(?:webhook delivery|verify webhook|overeni webhooku)$/, 'webhook.review'],
+        [/^(?:plugin eval events|codex command failures)$/, 'events.review'],
+        [/^(?:cost reconciliation|reconcile agents costs)$/, 'costs.review'],
+        [/^(?:project service tier|vychozi tarif projektu)$/, 'admin.projects.tier.retrieve'],
         [/^(?:list (?:all |my )?results|find local results)$/, 'result.list'],
         [/^(?:precti vysledek ulohy|pokracuj ve cteni vysledku)$/, 'result.read'],
         [/^(?:review audit evidence|check audit findings|(?:zkontroluj|over) (?:dukazy|nalezy) auditu)$/, 'audit.review'],
@@ -605,7 +654,9 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             startsJob: meta.startsJob ?? false,
             startsRemoteWork };
     }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || a.action.localeCompare(b.action));
-    const targetedGuidance = outsideCatalog ?
+    const targetedGuidance = webhookList ?
+        'No endpoint listing in Legatus. Use an authorized Admin client. webhook.review checks a supplied delivery locally.' :
+        outsideCatalog ?
         'No matching collection or end action. Specify an individual ID or the intended operation.' :
         choices?.[0] === 'jobs' ?
         'Start with local checkpoints. Use the original Response or Batch ID for remote status. A retry plan is not a resubmission.' :
@@ -695,6 +746,18 @@ function estimateContext(context, forecast) {
 }
 
 export function estimateWork(input) {
+    if (Object.hasOwn(input,'requests')) {
+        const {requests}=input;
+        if (Object.keys(input).length!==1 || !Array.isArray(requests) || !requests.length || requests.length>10000 ||
+            requests.some(r=>!r?.forecast || r.forecast.multiStep || r.forecast.multi_step || Object.hasOwn(r,'requests')))
+            throw Error('Supply only requests, each a complete single-request plan (1–10000).');
+        const items=requests.map(r=>estimateWork({...r,forecast:{...r.forecast,singleRequest:true}}));
+        const currency=items[0].currency;
+        const total=items.every(i=>i.currency===currency && i.estimatedTokenCost!=null && i.planValidation==='valid')
+            ? decimalSum(items.map(row=>row.estimatedTokenCost)):null;
+        return {items,currency:items.every(i=>i.currency===currency)?currency:null,
+            estimatedTokenCost:validMoney(total)?total:null,scope:'individual-requests',advisoryOnly:true};
+    }
     const {model,mode,pricing,background,background_options,service_tier,stream}=input;
     let {scope,capacity={},forecast,usage,context}=input;
     const unusedFields=[];
@@ -711,7 +774,7 @@ export function estimateWork(input) {
         }
         return out;
     }
-    forecast=normalize('forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens cachedInputTokens cacheWriteTokens cacheWriteTokensDetails');
+    forecast=normalize('forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep singleRequest queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens cachedInputTokens cacheWriteTokens cacheWriteTokensDetails');
     if(Array.isArray(forecast?.minuteWindows)) forecast.minuteWindows=forecast.minuteWindows.map((v,i)=>normalize('forecast.minuteWindows['+i+']',v,'modelInputTokens modelOutputTokens'));
     capacity=normalize('capacity',capacity,'tpm rpm tpmUsed rpmUsed sharedQueueInputTokens sharedQueueUsed source sourceAction sourceMethod checkedAt validUntil organization project model limitGroup mode scopeConfirmed');
     scope=normalize('scope',scope,'organization project limitGroup');
@@ -723,19 +786,32 @@ export function estimateWork(input) {
     if(lifetime.shutdownDate && horizon!=null)
         lifetime.overlapsShutdownDate=horizon >= zonedTime(lifetime.shutdownDate+'T00:00:00Z');
     const window=background_options?.completion_window;
-    const queued=window!=null || mode==='batch';
+    const deferred=window==='2h' || window==='8h';
+    const queued=deferred || mode==='batch';
+    const inherited=service_tier==null || service_tier==='auto';
+    const tier=t=>['standard','default','background'].includes(t)?'standard':
+        t==='priority' && /^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)/.test(model)?'fast':t;
+    const inconsistentTier=!inherited && tier(service_tier)!==tier(mode);
+    const longCard=/^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-(?:terra|sol)|6-(?:luna|astra|sol)|5\.6-(?:sol|terra|luna))(?:-\d{4}-\d\d-\d\d)?$/.test(model);
+    const threshold=pricing?.longThresholdTokens ?? 272000;
+    const splitRate=longCard || pricing?.longPerMillion!=null || pricing?.longThresholdTokens!=null;
+    const ambiguous=forecast?.multiStep || mode==='batch' && forecast?.singleRequest!==true;
+    const promoEnd=zonedTime('2027-03-01T00:00:00-08:00');
+    const transition=mode==='ultrafast' && /^gpt-6\.2-(astra|sol)(-|$)/.test(model) &&
+        (zonedTime(pricing?.checkedAt)??0n)<promoEnd && (BigInt(Date.now())*1000000n>=promoEnd || horizon!=null && horizon>=promoEnd);
+    const cardInvalid=splitRate && (!validCount(threshold) || !threshold || longCard && threshold!==272000) ||
+        pricing?.discountIncluded!=null && typeof pricing.discountIncluded!=='boolean';
     const discountKnown=/^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-terra|6-luna)(?:-\d{4}-\d\d-\d\d)?$/.test(model);
-    const windowValid=background_options===undefined || background===true && discountKnown &&
-        ['standard','default','background'].includes(mode) && (service_tier==null || ['default','auto'].includes(service_tier)) &&
-        (stream==null || stream===false) && ['2h','8h'].includes(window);
-    const standard=['standard','default','background'].includes(mode);
+    const windowValid=background_options===undefined || background===true && mode!=='batch' &&
+        (window==='soonest' || deferred && discountKnown && ['standard','default','background'].includes(mode) &&
+            (inherited || service_tier==='default') && (stream==null || stream===false));
     const astra63=/^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$/.test(model);
-    const discount=windowValid && service_tier!=='auto' && !pricing?.discountIncluded ?
+    const discount=windowValid && deferred && !inherited && !pricing?.discountIncluded ?
         ({'2h':0.7,'8h':0.6}[window]??1):1;
 
     // Preserve extension metadata. Misspelt planning fields must not produce a positive fit.
     for (const [section,data,known] of [
-        ['forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens'],
+        ['forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens singleRequest'],
         ['capacity',capacity,'tpm rpm tpmUsed rpmUsed sharedQueueInputTokens sharedQueueUsed'],
         ['context',context,'windowTokens partitioning additionalInputTokens outputAllowanceTokens headroomTokens usesTools']
     ]) {
@@ -759,7 +835,7 @@ export function estimateWork(input) {
         !validCount(forecast.inputTokens) || !validCount(forecast.outputTokens)) {
         throw Error('Supply model, mode and estimated input/output token counts. Include reasoning in output.');
     }
-    const matchingPrice = pricing?.model === model && (pricing?.mode === mode || mode==="background" && pricing?.mode==="standard") && typeof pricing.currency === 'string' &&
+    const matchingPrice = pricing?.model === model && tier(pricing?.mode) === tier(mode) && typeof pricing.currency === 'string' &&
         /^[A-Z]{3}$/.test(pricing.currency) && typeof pricing.source === 'string' && Boolean(pricing.source.trim()) &&
         pricingDate(pricing.checkedAt) !== null;
     const modeKnown = ['standard','default','fast','priority','flex','ultrafast','batch','background'].includes(mode) &&
@@ -769,17 +845,11 @@ export function estimateWork(input) {
         const ordinary = input - cached - writes.reduce((sum, [count]) => sum + count, 0);
         if (ordinary < 0) return null;
         const bill = [[ordinary, 'input'], [cached, 'cachedInput'], ...writes, [output, 'output']];
-        if (!matchingPrice || !windowValid || !modeKnown || window && service_tier==='auto') return null;
+        if (!matchingPrice || !windowValid || !modeKnown || deferred && inherited || inconsistentTier || transition || cardInvalid) return null;
         let rates=pricing.perMillion;
-        if(astra63 && input>272000){
-            if(forecast.multiStep || mode==='batch') return null;
+        if (splitRate && input>threshold) {
+            if (ambiguous) return null;
             rates=pricing.longPerMillion;
-            // Pinned Standard USD schedule, only for the matching public card.
-            const base=pricing.perMillion;
-            if(!rates && standard && pricing.currency==='USD' && !pricing.discountIncluded &&
-                /^https:\/\/developers\.openai\.com\/api\/docs\/pricing\/?$/.test(pricing.source) &&
-                [8,16].includes(base?.input) && base.output===(base.input===8?40:60))
-                rates={input:16,cachedInput:0.8,output:60,cacheWrite30m:20,cacheWrite12h:40};
         }
         if (bill.some(([count, unit]) => count && !validMoney(rates?.[unit]))) return null;
         // Explicit rate schedules win. Never apply the normal card silently
@@ -846,7 +916,8 @@ export function estimateWork(input) {
             !(forecast.minuteWindowsCoverPeak && windowPeak === 0)) &&
         (forecast.queueScope === undefined || queued && forecast.queueScope === 'partition' &&
             validCount(forecast.queuedInputTokens) && forecast.queuedInputTokens > 0);
-    const validPlan = windowValid && !unusedFields.length && !cacheIssues.length && !badCapacity && modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
+    const validPlan = windowValid && !inconsistentTier && !cardInvalid &&
+        (forecast.singleRequest===undefined || typeof forecast.singleRequest==='boolean' && !(forecast.singleRequest && forecast.multiStep)) && !unusedFields.length && !cacheIssues.length && !badCapacity && modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
         (forecast.minuteWindowsCoverPeak === undefined || typeof forecast.minuteWindowsCoverPeak === 'boolean') &&
         (forecast.sameMinuteAdditionalInputTokens === undefined || validCount(forecast.sameMinuteAdditionalInputTokens));
     const singleRequest = !queued && forecast.multiStep !== true
@@ -909,7 +980,7 @@ export function estimateWork(input) {
         ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), queueNeed],
     ].map(([kind, free, need]) => {
         const numericalFit = free !== null && validCount(need) ? need <= free : null;
-        const canConfirmFit = validPlan && (!window || kind==='sharedQueueInputTokens') && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
+        const canConfirmFit = validPlan && (!deferred || kind==='sharedQueueInputTokens') && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
         return { kind, free, need: validCount(need) ? need : null, numericalFit,
             fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
     });
@@ -925,15 +996,18 @@ export function estimateWork(input) {
         observedTokens: usage ? { input: usage.input_tokens, output: usage.output_tokens,
             reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
         ...(unusedFields.length?{unusedFields}:{}),
-        ...(window?{completionWindow:window,tokenDiscountFactor:windowValid && service_tier!=='auto'?discount:null}:{}),
+        ...(window?{completionWindow:window,tokenDiscountFactor:windowValid && !(deferred && inherited) && !inconsistentTier ? discount:null}:{}),
         planningWarnings: [
             ...(['invalid-date','different-model','date-reached'].includes(lifetime.state) || lifetime.overlapsShutdownDate
                 ? ['review-model-lifecycle']:[]),
             ...(input.expectedFinish!=null && horizon==null ? ['invalid-finish-time']:[]),
             ...(!windowValid?['unsupported-background-window']:[]),
-            ...(window && service_tier==='auto'?['confirm-actual-tier']:[]),
+            ...(deferred && inherited?['confirm-actual-tier']:[]),
+            ...(inconsistentTier?['service-tier-conflict']:[]),
+            ...(cardInvalid?['invalid-price-card']:[]),
+            ...(transition?['ultrafast-price-transition']:[]),
             ...(unusedFields.length?['unused-planning-fields']:[]),
-            ...(astra63 && forecast.inputTokens>272000?[forecast.multiStep||mode==='batch'?'price-per-request-required':'long-context-rate-required']:[]),
+            ...(splitRate && forecast.inputTokens>threshold && estimate==null?[ambiguous?'price-per-request-required':'long-context-rate-required']:[]),
             ...(['batch','security'].includes(sourceAction)?['specify-source-operation']:[]),
             ...(!matchingPrice || !(priceCheckedAt !== null && priceValidUntil !== null && priceCheckedAt <= now &&
                 priceValidUntil >= now) ? ['price-unconfirmed'] : []),

@@ -21,6 +21,7 @@ foreach ($suite in 'delegation','buffered-portability') {
     } else {
         @('An empty output array is valid.', 'Batch Cancel effect cancelled','Batch Cancel effect cancelling','Batch Cancel effect in_progress','Batch Cancel effect completed', 'Tool classification approval-required',
             'Tool classification tool-failed', 'Tool classification tool-pending', 'Tool classification tool-unverified',
+            'A different reported tier cannot justify the deferred rate', 'Soonest can use the project tier',
             'Unverified output needs a review index', 'Review preserves the item type',
             'Shared shell_call_output tool-failed', 'Shared program_output structured', 'Shared program_output tool-unverified',
             'Shared output corpus size', 'Shared mcp_call tool-unverified', 'Shared mcp_call structured',

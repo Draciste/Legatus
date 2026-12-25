@@ -213,8 +213,15 @@ and `live.create` for a caller-owned SDP offer. Read the answer from
 peer. Session negotiation is not a media round trip. Close from that
 session's data channel with `session.close` and await `session.closed`.
 Explicit opt-in session storage enables supported recording download by ID
-via `live.sessions.downloadrecording`. Select `gpt-live-1.1` explicitly for improved
-pronunciation, multilingual transcription or accent consistency. Set language
+via `live.sessions.downloadrecording`. Select an available version explicitly,
+such as `gpt-live-1.2` or `gpt-live-1.1`. For supported sessions set
+`speech_eagerness` to `low`, `medium` or `high`. Review the returned session
+and the SDP offer and answer in `receipt.liveConfiguration`. For video,
+check audio, H.264 and media direction. Verify actual flow with the peer.
+When opting into audio delegation, set `session.delegation.type` to
+`responses`, supply its `responses.model` and explicitly decide whether to
+enable `responses.include_input_audio`. Check consent before forwarding
+any audio. Delivery requires independent evidence. Set language
 and dialect preferences in the session instructions. For WebRTC standby, pass
 `session.wake_policy = @{ type = 'speech' }` and optionally
 `session.idle_timeout_s = 20` (5–60) with the SDP offer. The caller owns the active

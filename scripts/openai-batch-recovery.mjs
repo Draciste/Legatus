@@ -325,9 +325,12 @@ function retryInput(x) {
 }
 // Shared, local preflight. Unknown future features are not a promise of
 // compatibility. Batch replay also requires an independently safe input shape.
+import {toolsIssue} from './openai-contracts.mjs';
 export function responseIssues(body,batch=false) {
+    const issueTools=toolsIssue(body);
     const issues=[];
     const issue=path=>issues.push(path);
+    if(issueTools) issue(issueTools);
     if(body.prompt!=null) issue('prompt');
     if(body.model!==undefined&&!visibleText(body.model)) issue('model');
     if(body.previous_response_id!=null && body.conversation!=null) issue('conversation');
@@ -354,9 +357,10 @@ export function responseIssues(body,batch=false) {
     const tool=(type,execution)=>Array.isArray(body.tools)&&body.tools.some(t=>t?.type===type&&(!execution||t.execution===execution));
     if(persistent!=null && (!astra || persistent.deadline!=='24h' || effort!==undefined || !tool('clock') || batch))
         issue('reasoning.experimental.persistent');
-    if(body.background_options!=null && (batch || body.background!==true || body.stream===true ||
+    if(body.background_options!=null && (batch || body.background!==true || !object(body.background_options) ||
+        body.background_options.completion_window!=='soonest' && (body.stream===true ||
         !['2h','8h'].includes(body.background_options.completion_window) ||
-        body.service_tier!=null && !['auto','default'].includes(body.service_tier))) issue('background_options.completion_window');
+        body.service_tier!=null && !['auto','default'].includes(body.service_tier)))) issue('background_options.completion_window');
     const approvals = new Set();
     if(Array.isArray(body.input)) for(const [i,x] of body.input.entries()){
         const prefix='input['+i+']';

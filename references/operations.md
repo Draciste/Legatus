@@ -1,0 +1,185 @@
+# Operational checks
+
+Run the following local commands from the Legatus root. For each, save
+the example immediately below the command as the named UTF-8 JSON file.
+They use fictional data. Keep real receipts, event bodies and credentials
+outside the repository. Review current [API documentation](https://developers.openai.com/api/reference/)
+before dispatch. The examples below make no API calls.
+
+## Prepare a GitHub diagnosis
+
+`node scripts/openai-workbench.mjs agent.prepare run.json`
+
+```json
+{"kind":"ci","repository":"owner/repo","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workflow":23,"runId":567,"attempt":2,"completed":true,"vaultId":"vault_fixture","readOnlyConfirmed":true,"limitCents":25}
+```
+
+Check the underlying GitHub repository and permission scope yourself.
+Confirm a read-only vault and obtain a fresh observation of the repository,
+head SHA, workflow ID, run ID, attempt and completion flag. Pass those
+six fields as `observed`. Missing evidence leaves the draft unverified.
+A changed target suppresses the proposed invocation. Inspect the draft,
+refresh the target and confirm the limit in USD cents before using
+`sessions.create`. Use a separate project key for the Agents API.
+Availability of hosted templates depends on the account.
+
+For `review` or `security` replace the four CI fields with the pull
+request number `pull`, full commit IDs `baseTip` and `mergeBase`, and
+the positive `changedFiles` count. Compare the observed PR scope to those
+fields, repository and head. Check the actual diff and the returned evidence
+on the same revision. The templates are `openai-ci-v1`,
+`openai-code-review-v1` and `openai-security-v1`. Legatus submits nothing
+during preparation and changes no repository permission. Check
+`receipt.agentConfiguration`, `receipt.sessionBudget`, the root turn,
+and any missing vault or environment evidence after launch.
+
+## Verify an interval in the fallback CLI
+
+For the OpenAI CLI use 1.66.1 or later when combining JSON and individual
+nested overrides. In 1.66.0 replacing only an upper bound could drop the
+lower bound. Supply the complete interval together on that version.
+Check the serialized query, including zero, before drawing conclusions
+from a filtered report.
+
+## Review a trace
+
+`node scripts/openai-workbench.mjs events.review events.json`
+
+```json
+{"events":[{"type":"item.completed","item":{"id":"a","type":"command_execution","status":"failed","exit_code":1}},{"type":"item.completed","item":{"id":"b","type":"web_search"}}]}
+```
+
+Use one Codex trace at a time. Expect one failed command and a search.
+Repeated identical item completions count once. Review pending items,
+unknown events and conflicting completions against the original transcript.
+A task can still succeed after a failed command. Check the saved result.
+This companion leaves the optional Plugin Eval installation untouched.
+
+## Resolve a project discrepancy
+
+Start with the exact key scope, requested model, request ID, HTTP status,
+reported tier and error code. Use `models.retrieve` with that project key.
+For an authorized administrator, the following read-only checks take a
+separate `OPENAI_ADMIN_KEY` in the process environment. Never pass it in
+a request JSON file. Use the exact project ID as `-Id`.
+
+| Question | Action |
+| --- | --- |
+| Which models are allowed or denied? | `admin.projects.modelpermissions.retrieve` |
+| Which hosted tools are enabled? | `admin.projects.hostedtoolpermissions.retrieve` |
+| What tier does the project inherit? | `admin.projects.tier.retrieve` |
+| Which text watermark settings are configured? | `admin.projects.watermark.retrieve` or `admin.watermark.retrieve` (organization, omit ID) |
+| What retention policy applies? | `admin.projects.retention.retrieve` |
+| Which expiry limit applies to keys? | `admin.projects.keyexpiry.retrieve` |
+| Which alerts are configured? | `admin.projects.health.rules.list` or `admin.health.rules.list` (organization, omit ID) |
+
+A denied Admin read leaves the original failure unresolved. Settings
+cannot prove a watermark on an output, successful access, individual key validity,
+service health, credit availability or authorization to change policy.
+Compare `receipt.serviceTier` on SDK Responses with the plan. For buffered
+PowerShell use `-IncludeReceipt` and inspect `tierVerification`.
+After a timeout check `receipt.httpErrorObservation` and `timeoutPhase`
+for status or request IDs observed before an incomplete body. Recover by
+accepted ID and reconcile writes before considering another request.
+
+## Reconcile recorded costs
+
+Use `admin.usage.costs` with Unix seconds `start_time` inclusive and
+`end_time` exclusive, `bucket_width: "1d"`, `api_source: "agents_api"`,
+one ID in `project_ids` and the four `group_by` fields below. Follow
+`next_page` via `page`. Preserve the full SDK envelopes and attach
+`organization` to each after checking the organization of the Admin key.
+The annotation is caller evidence. A contradictory response header fails
+the check. The compact fixture demonstrates one full day.
+
+`node scripts/openai-workbench.mjs costs.review costs.json`
+
+```json
+{
+  "organization":"org_fixture","projectId":"proj_fixture",
+  "startTime":1797552000,"endTime":1797638400,
+  "pages":[{
+    "organization":"org_fixture",
+    "receipt":{"action":"admin.usage.costs","httpStatus":200,"credentialRoute":"openai-admin-api-key",
+      "usageQuery":{"startTime":1797552000,"endTime":1797638400,"bucketWidth":"1d",
+        "apiSource":"agents_api","projectIds":["proj_fixture"],"filters":{},"page":null,
+        "groupedBy":["model_family","api_source","completion_window","project_id"]}},
+    "data":{"object":"page","has_more":false,"next_page":null,"data":[
+      {"object":"bucket","start_time":1797552000,"end_time":1797638400,"results":[
+        {"object":"organization.costs.result","project_id":"proj_fixture","api_source":"agents_api",
+          "completion_window":"8h","model_family":"gpt-6",
+          "amount":{"currency":"usd","value":0.3},"list_amount":{"currency":"usd","value":0.5}}
+      ]}
+    ]}
+  }]
+}
+```
+
+Expect 0.30 billed, 0.50 list and a 0.20 difference. Adjustments can be
+negative. Missing groups, incomplete periods and missing currencies can
+invalidate a total. A missing list amount leaves the difference unknown.
+Compare list prices only for supported buckets from 17 December 2026.
+The difference can include adjustments. A cost report cannot establish
+remaining credit or the exact cost of a specific session.
+
+## Check migrations
+
+`node scripts/openai-workbench.mjs recipes.review recipes.json`
+
+```json
+{"asOf":"2026-12-25T12:00:00Z","recipes":[{"id":"speech","model":"tts-1-hd-1106"},{"id":"regional","model":"gpt-5.4","region":"EU","projectTier":"fast"}]}
+```
+
+Review both the uncertain voice snapshot and the inherited EU Fast tier.
+Include an exact model ID and optional `endpoint`, `region`,
+`service_tier`, `projectTier` and `scope` (active, example, historical
+user or migration-test). Give each recipe a distinct ID. Recheck when
+a date, deployment region, project default or endpoint changes, even if an
+earlier product update was skipped. This check is independent of the product
+update notification state. Use `/v1/audio/translations` to assess the endpoint transition.
+The dated advisory table records known changes as of 25 December 2026.
+A date boundary is a planning signal. Verify time, availability, access
+and the actual replacement route against [deprecations](https://developers.openai.com/api/docs/deprecations/)
+and [pricing](https://developers.openai.com/api/docs/pricing/). No match
+leaves availability open. Keep original user choices until confirmed.
+
+## Track completion and delivery
+
+`node scripts/openai-workbench.mjs webhook.review delivery.json`
+
+```json
+{"test":{"status_code":204}}
+```
+
+A 2xx delivery still leaves processing unverified. For signed delivery
+use a separate input with the exact raw UTF-8 body as `payload`, an object
+`headers` with only `webhook-id`, `webhook-signature`, `webhook-timestamp`,
+the original `expectedId` and an array `seen` of known delivery and event
+IDs. Provide `OPENAI_WEBHOOK_SECRET` locally. The SDK checks the signature
+and freshness before event parsing. The caller owns durable deduplication
+and ordering. Retrieve the current resource before acting on an event.
+This command opens no listener and sends no acknowledgements.
+
+With an explicitly configured checkpoint directory, MCP clients negotiating
+`2025-11-25` can optionally request a task for `list_jobs`. Use `tasks/get`
+and `tasks/result`. Up to two local task scans may be pending. Results are
+connection-local for up to 120 seconds, with a total capacity of 24 tasks.
+Normal reads remain available. On restart use the original `resp_`,
+`batch_` or `sess_` ID as `resourceId` and follow each page cursor with the
+same filter. The filter selects a checkpoint's next recovery ID. An empty
+page leaves the job unverified. A completed scan cannot certify remote work.
+Use the appropriate retrieve call to verify its state.
+
+## Check indexed files and skill versions
+
+For `vectorstores.batches.retrieve` supply the file batch ID and
+`request.vector_store_id`. Check total, completed and failed counts. Use
+`vectorstores.batches.files` with `filter: "failed"` when needed. Inspect
+each failed file and paginate before relying on search coverage.
+
+For `skills.versions.content.retrieve` supply a numeric version string
+as ID, `request.skill_id`, a new output file and optionally a trusted
+lowercase hex digest in `request.expected_sha256`. Legatus strips the
+digest before dispatch and compares bytes before publication. It checks
+ZIP signatures and directory boundaries, leaving archive entries untouched.
+Review provenance and contents independently before installing a skill.

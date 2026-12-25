@@ -224,8 +224,17 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         if (row.balanceState==='reported' && current && row.kind==='platform-balance' && row.remaining!==current.remaining)
             warnings.add('legacy-balance-disagrees');
     }
+    const daily=currentRows.filter(r=>r.kind==='daily-sharing' && r.modelGroup===modelGroup && r.applicable);
+    const missing=[];
+    if(sharingEligible!==true) missing.push('project-and-model-eligibility');
+    if(unit!=='tokens'||estimatedAmount==null) missing.push('request-token-estimate');
+    if(!current || current.balanceState!=='observed' || current.availability!=='available' || !(current.remaining>0))
+        missing.push('observed-positive-organization-balance');
+    if(!daily.length || daily.some(r=>r.eligibleEstimateFits==null)) missing.push('current-daily-allowance');
+    const dailyCoverage={state:missing.length?'unknown':daily.every(r=>r.eligibleEstimateFits)?'estimated-fit':'exceeds-allowance',
+        missing,reset:'00:00 UTC',guaranteed:false};
     return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
-        ...(workload === 'platform' ? { organizationBalance: {
+        ...(workload === 'platform' ? { dailyCoverage, organizationBalance: {
             state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',
             checkedAt:current?.checkedAt ?? null, source:current?.source ?? null,
             freePortion:null,

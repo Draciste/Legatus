@@ -1,0 +1,125 @@
+// Distinguish client intent, acknowledgement and evidence of the final effect.
+import { isDeepStrictEqual } from 'node:util';
+const text=v=>typeof v==='string' && v.trim().length>0;
+const safe=v=>typeof v==='string' && /^[\w.-]{1,256}$/.test(v)?v:null;
+const object=v=>v && typeof v==='object' && !Array.isArray(v);
+export function toolsIssue(body) {
+    const servers=new Map();
+    function changed(tool) {
+        if(tool?.type!=='mcp') return false;
+        const key=tool.server_label;
+        if(!text(key) || servers.has(key) && !isDeepStrictEqual(servers.get(key),tool)) return true;
+        servers.set(key,tool);
+        return false;
+    }
+    if(Array.isArray(body.tools) && body.tools.some(changed)) return 'tools.server_label';
+    if(!Array.isArray(body.input)) return;
+    for (const [i,item] of body.input.entries()) {
+        if(item?.type==='additional_tools' && Array.isArray(item.tools) && item.tools.some(changed))
+            return 'input['+i+'].tools.server_label';
+        if(item?.type!=='configuration_update'||item.tools==null) continue;
+        const update=item.tools, fields=Object.keys(update), at='input['+i+'].tools';
+        if(!object(update)||!fields.length || fields.includes('replace') && fields.length!==1 ||
+            fields.some(k=>!['replace','add','remove'].includes(k)||!Array.isArray(update[k]))) return at;
+        const names=new Set(),mcp=new Map();
+        for(const key of fields) for(const entry of update[key]){
+            if(!object(entry)) return at+'.'+key;
+            if(key!=='remove' && Number(Object.hasOwn(entry,'definition'))+Number(Object.hasOwn(entry,'reference'))!==1) return at+'.'+key;
+            const tool=key==='remove'?entry:entry.definition??entry.reference;
+            if(!text(tool?.type) || entry.definition && changed(tool)) return at+'.'+key;
+            if(['function','namespace','custom'].includes(tool.type) && !text(tool.name))return at+'.'+key;
+            if(tool.type==='mcp'){
+                if(!text(tool.server_label) || tool.name!=null && !text(tool.name)) return at+'.'+key;
+                if(mcp.has(tool.server_label) && (!tool.name || !mcp.get(tool.server_label)))return at+'.conflict';
+                mcp.set(tool.server_label,tool.name);
+            }
+            const id=JSON.stringify([tool.type,tool.namespace,tool.server_label,tool.name]);
+            if (names.has(id)) return at+'.conflict';
+            names.add(id);
+        }
+    }
+}
+
+export function tierEvidence(receipt,request,result) {
+    const requested=safe(request.service_tier), actual=safe(result?.service_tier);
+    if(requested===null && actual===null && !request.background_options) return;
+    const deferred=['2h','8h'].includes(request.background_options?.completion_window);
+    const inherited=requested==null || requested==='auto';
+    const equivalent=requested===actual || (/^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)/.test(request.model) &&
+        ['priority','fast'].includes(requested) && ['priority','fast'].includes(actual));
+    const state=!actual?'not-reported':(deferred && actual!=='default' || !inherited && !equivalent)?'mismatch':inherited?'project-selected':'matched';
+    receipt.serviceTier={requested,reported:actual,source:inherited?'project':'explicit',
+        completionWindow:safe(request.background_options?.completion_window),state};
+    if(state==='mismatch'|| state==='not-reported' && (!inherited||deferred)) receipt.reviewConfiguration=true;
+}
+
+export function agentEvidence(receipt,q,res) {
+    if(!q.agent_id) return;
+    const issues=[],unreported=[];
+    function check(k,want,got){
+        if(want===undefined) return;
+        if(got==null) unreported.push(k);
+        else if(!isDeepStrictEqual(want,got)) issues.push(k);
+    }
+    check('agent_id',q.agent_id,res.agent?.id??res.agent_id);
+    if(res.agent && res.agent_id!=null) check('agent_id',q.agent_id,res.agent_id);
+    check('environment.type',q.environment?.type,res.environment?.type);
+    check('environment.id',q.environment?.id,res.environment?.id);
+    check('agent.model',q.agent?.model,res.agent?.model);
+    check('agent.reasoning.effort',q.agent?.reasoning?.effort,res.agent?.reasoning?.effort);
+    if(Array.isArray(q.vault_ids)) check('vault_ids',[...q.vault_ids].sort(),
+        Array.isArray(res.vault_ids)?[...res.vault_ids].sort():res.vault_ids);
+    for(const key of ['tools','permissions','instructions','service_tier'])
+        check('agent.'+key,q.agent?.[key],res.agent?.[key]);
+    receipt.agentConfiguration={requested:safe(q.agent_id),reported:safe(res.agent?.id??res.agent_id),
+        state:issues.length?'mismatch':unreported.length?'unverified':'matched',issues,unreported};
+    if(issues.length || unreported.length) receipt.reviewConfiguration=true;
+}
+
+export function checkLive(q) {
+    const session=q.session??{};
+    if(session.speech_eagerness!==undefined && !['low','medium','high'].includes(session.speech_eagerness))
+        throw Error('Use speech_eagerness low, medium or high.');
+    const d=session.delegation?.responses;
+    if(d?.include_input_audio!==undefined && (typeof d.include_input_audio!=='boolean' ||
+        d.include_input_audio && (!text(d.model)||session.delegation.type!=='responses')))
+        throw Error('Audio delegation needs a boolean option and a named Responses model.');
+}
+
+function media(sdp,answer=false) {
+    const parts=String(sdp??'').split(/^m=/m), head=parts.shift();
+    const direction=/^a=(sendonly|recvonly|sendrecv|inactive)\s*$/m;
+    const usable=(part)=>!/^\S+\s+0(?:\s|$)/.test(part) &&
+        !['inactive',answer?'sendonly':'recvonly'].includes((part.match(direction)??head.match(direction))?.[1]);
+    const audio=parts.some(part=>part.startsWith('audio ') && usable(part));
+    const video=parts.filter(part=>part.startsWith('video ') && usable(part));
+    const h264=video.some(part=>[...part.matchAll(/^a=rtpmap:(\d+) H264\/90000\s*$/gim)]
+        .some(m=>part.split(/\r?\n/,1)[0].split(/\s+/).slice(3).includes(m[1])));
+    return {audio,video:video.length>0,h264};
+}
+
+export function liveEvidence(receipt,q,answer){
+    const session=q.session??{},d=session.delegation?.responses, reported=answer.session??{};
+    const problems=[];
+    for(const key of ['model','speech_eagerness']) if(session[key]!=null && reported[key]!==session[key])
+        problems.push(key+(reported[key]==null?'-unverified':'-mismatch'));
+    const offer=media(q.transport?.sdp),accepted=media(answer.transport?.sdp,true);
+    if (offer.video && !(offer.audio && offer.h264 && accepted.audio && accepted.video && accepted.h264))
+        problems.push('video-unconfirmed');
+    receipt.liveConfiguration={state:problems.length?'review':'observed',problems,
+        speechEagerness:{requested:safe(session.speech_eagerness),reported:safe(reported.speech_eagerness)},
+        ...(q.transport?{offer,accepted,mediaFlow:'unverified'}:{}),
+        ...(d?.include_input_audio?{delegatedAudio:{requested:true,model:safe(d.model),delivery:'unverified'}}:{})};
+    if(problems.length){receipt.reviewConfiguration=true;receipt.nextStep='review';}
+}
+
+export function checkImageEdit(q,local,markup) {
+    const prev=q.previous_request_id,state=q.encrypted_edit_state;
+    if(prev!==undefined && (local || !text(prev) || !/^[A-Za-z0-9._-]{1,128}$/.test(prev)))
+        throw Error('Stored edits need the previous x-request-id and a JSON request.');
+    if(q.store!==undefined && (local || typeof q.store!=='boolean')) throw Error('Image edit store requires a boolean in a JSON edit.');
+    if(state!==undefined && (!text(state) || state.length>33555456 || prev!==undefined || q.store===true ||
+        (q.images && q.images.length!==1) || (q.n??1)!==1 || q.stream || q.partial_images!=null || q.mask!=null ||
+        markup || q.markup!=null || !['png','jpeg','webp'].includes(q.output_format??'png')))
+        throw Error('Encrypted edit state requires the matching single image, without stored history, streaming, partial images, mask or markup.');
+}

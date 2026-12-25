@@ -282,6 +282,26 @@
     "environment prewarm carries an idempotency header and input fingerprint but no isolation guarantee",
     "schema assertions distinguish structural mismatches from unresolved keywords and refusal"
   ],
+  "scripts/tests/repair-033.test.mjs": [
+    "rate boundary counts cached input and applies to each entire request separately",
+    "soonest and deferred windows distinguish dispatch, project defaults and actual tier",
+    "daily sharing checks eligibility, positive balance and UTC turnover together",
+    "SDK Batch wait respects provider veto and preserves status if the body stalls",
+    "image edit uses explicit JSON retention for references and separates encrypted history",
+    "count conversion discloses omissions and rejects semantic loss or contradictory tools",
+    "Live 1.2 separates the SDP answer and the absence of media evidence",
+    "CI preparation binds a completed run to its attempt and checks the accepted agent",
+    "Agents cost reconciliation handles adjustments, listing gaps and changed organizations",
+    "trace review keeps conflicting events separate from verified task success",
+    "recipe dates distinguish exact names, uncertain snapshots and local time offsets",
+    "webhook review binds signed text and replay evidence to the intended resource",
+    "discovery identifies tools by model, field and multilingual intent",
+    "MCP task result reports local checkpoint scope and loses only the ephemeral ID on restart",
+    "administrator settings and alert rules do not certify effective access or service health",
+    "file indexing checks the parent, count totals and failed item pagination",
+    "skill ZIP checks are local and do not publish partial or mismatched content",
+    "configuration changes distinguish a whole MCP server from two separate methods"
+  ],
   "scripts/tests/result-contract-matrix.test.mjs": [
     "cursor checks cover all item routes, including compatible nullable item IDs",
     "Admin interval checks preserve raw overlapping pages and distinguish group totals",

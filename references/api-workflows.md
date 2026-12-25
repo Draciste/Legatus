@@ -550,7 +550,14 @@ actual media and intended content separately.
   separately. A count or format discrepancy preserves inline results and
   returns nonzero. Reconcile the available results before another generation.
   For GPT-Image 2.6, choose `gpt-image-2.6-sunburst` or `gpt-image-2.6-flare`.
-  A local edit uses `-InputFile`. For an existing source, pass
+  A local edit uses `-InputFile` with multipart transfer. Omit `store` there.
+  JSON edits default to `store: false`. Use `store: true` only with approval
+  for remote retention. For a stored continuation use `previous_request_id`
+  from the original HTTP `x-request-id` in the same project, within the
+  supported lifetime. For a stateless continuation supply the previous
+  `encrypted_edit_state` and the matching single image. Avoid masks, markup,
+  streaming, partial results and stored history in that mode.
+  For an existing source, pass
   `images` with 1–16 HTTPS URL or Files API ID references in the request
   and omit the local file. A JSON edit can include one `mask` or `markup`
   reference when supported. Use an authorized origin or file in the current
@@ -654,7 +661,9 @@ tool. For a fine-tuned model check the base model's lifecycle as well.
 ### Text to speech
 
 The [legacy TTS models](https://developers.openai.com/api/docs/guides/text-to-speech)
-are scheduled to close on 6 January 2027. Use `audio.speech.create` only with
+listed in [the migration schedule](https://developers.openai.com/api/docs/deprecations/)
+are scheduled to close on 6 January 2027. Treat the two `1106` snapshots
+as at risk with unconfirmed individual dates. Use `audio.speech.create` only with
 a still available model for that endpoint. Changing its model to a Realtime
 name is invalid. The experimental alternative uses a separate authenticated
 WebSocket and a single out-of-conversation response.

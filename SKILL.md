@@ -140,6 +140,10 @@ recommended route, timing and estimated cost. Check the shared Batch/Background
 queued input-token budget independently of TPM. Use deferred processing only when
 it fits the user's request. Keep ordinary API calls on their existing path.
 
+For a discounted window request the supported Standard tier explicitly.
+Check the returned tier and any receipt warning before relying on the price.
+Price each request separately using the [long-input rules](references/workbench.md#planning-with-model-and-price-observations).
+
 ## Optional managed Agents API
 
 For remotely managed multi-step work, use the [Agents API guide](references/agents-api.md)
@@ -150,6 +154,12 @@ and billing according to the task. For approved defensive work, see the optional
 [Daybreak path](references/agents-api.md#optional-daybreak). Check project and
 model eligibility before dispatch. Preserve structured policy outcomes and
 recover uncertain jobs by their original IDs.
+
+For GitHub CI and PR work use [agent.prepare](references/operations.md).
+Validate the repository, revision, attempt, vault permissions and budget
+before submission. Reconcile any `reviewConfiguration` with the accepted ID
+before proceeding. An MCP task for a checkpoint read finishes locally.
+Confirm remote progress separately.
 
 ## Check changing API contracts
 
@@ -167,6 +177,10 @@ recover uncertain jobs by their original IDs.
 - Read `receipt.delivery` together with tool, schema and usage evidence.
   Reconcile mismatches before continuing. For Batch use JSON `preview: true`
   without an output path. Never append a guessed preview flag.
+
+Use [recipes.review](references/operations.md) for shutdowns, region and
+tier dependencies. Check retained image edits, model access and signed
+notifications against the current project. Keep webhook secrets local.
 
 ## Additional API workflows
 
@@ -468,7 +482,8 @@ $count
 **Optional Plugin Eval.** Use `plugin-eval:evaluate-skill` or
 `plugin-eval:evaluate-plugin` for a local static review when installed. Its
 scores and token budgets are approximate. Version 0.1.2 can omit tool activity
-from current Codex event envelopes. Use direct tests and verified host events
+from current Codex event envelopes. Cross-check a saved trace with
+[events.review](references/operations.md). Use direct tests and verified host events
 for behavioral, activity and cost conclusions. Check upstream before trusting
 observed usage from a newer benchmark adapter. [Plugin Eval](https://github.com/openai/plugins/tree/main/plugins/plugin-eval) ·
 [Telemetry issue](https://github.com/openai/codex/issues/50373)

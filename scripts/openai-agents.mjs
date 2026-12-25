@@ -1,4 +1,6 @@
 import { base64Length, embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
+import {checkLive,liveEvidence,checkImageEdit,agentEvidence,tierEvidence} from './openai-contracts.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, mkdtemp, open, realpath, rmdir, unlink, readFile } from 'node:fs/promises';
@@ -109,7 +111,21 @@ const usageMetrics = {
 };
 const adminUsageActions = new Set([...Object.keys(usageMetrics).map(key=>'admin.usage.'+key), 'admin.usage.completions', 'admin.usage.costs']);
 const adminAlertActions = new Set(['admin.health.alerts.retrieve', 'admin.projects.health.alerts.retrieve']);
-const adminActions = new Set([...adminUsageActions, ...adminAlertActions]);
+const projectSettings=new Map([
+    ['modelpermissions','modelPermissions'],['hostedtoolpermissions','hostedToolPermissions'],
+    ['tier','serviceTierSettings'],['retention','dataRetention'],['keyexpiry','expiryPolicy'],['watermark','textWatermarking']
+]);
+const settingsActions=new Set();
+for (const [label,name] of projectSettings) {
+    const resource='admin.projects.'+label;
+    expose(resource, {retrieve:[read,true]},'admin.organization.projects.'+name);
+    settingsActions.add(resource+'.retrieve');
+}
+expose('admin.watermark',{retrieve:[read]},'admin.organization.textWatermarking');
+expose('admin.health.rules',{list:[read,false,true]},'admin.organization.health.alertRules');
+expose('admin.projects.health.rules',{list:[read,true,true]},'admin.organization.projects.health.alertRules');
+const rulesActions=new Set(['admin.health.rules.list','admin.projects.health.rules.list']);
+const adminActions = new Set([...adminUsageActions, ...adminAlertActions,...settingsActions,...rulesActions,'admin.watermark.retrieve']);
 const providerWorkActions = new Set([
     'responses.compact', 'decisions.create', 'embeddings.create', 'moderations.create', 'provenance.create',
     'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
@@ -138,6 +154,10 @@ expose('vectorstores.files', {
     retrieve: [read, true, true, ['vector_store_id']], delete: [write, true, true, ['vector_store_id']],
 }, 'vectorStores.files');
 expose('skills', crud, 'skills');
+expose('skills.versions.content',{retrieve:[download,true,true,['skill_id']]},'skills.versions.content');
+expose('vectorstores.batches',{retrieve:[read,true,true,['vector_store_id']]},'vectorStores.fileBatches');
+operations.set('vectorstores.batches.files',{sdkPath:'vectorStores.fileBatches',method:'listFiles',kind:read,id:true,
+    params:true,required:['vector_store_id']});
 expose('skills.versions', {
     create: [write, true, true], list: [read, true, true],
     retrieve: [read, true, true, ['skill_id']], delete: [write, true, true, ['skill_id']],
@@ -280,15 +300,15 @@ const terminalSessionTypes = new Set(['agent.session.failed', 'agent.session.del
 const knownCommands = new Set(['version', 'catalog', 'doctor', 'qualify']);
 const release = Object.freeze(JSON.parse(readFileSync(new URL('./RELEASE.json', import.meta.url), 'utf8')));
 export const legatusVersion = release.version;
-const metadataKeys = ['x-request-id', 'retry-after', 'retry-after-ms', 'x-ratelimit-limit-requests',
+const metadataKeys = ['x-request-id', 'x-should-retry', 'retry-after', 'retry-after-ms', 'x-ratelimit-limit-requests',
     'x-ratelimit-remaining-requests', 'x-ratelimit-reset-requests',
     'x-ratelimit-limit-tokens', 'x-ratelimit-remaining-tokens', 'x-ratelimit-reset-tokens',
     'x-ratelimit-limit-project-tokens', 'x-ratelimit-remaining-project-tokens', 'x-ratelimit-reset-project-tokens',
     'openai-organization', 'openai-processing-ms'];
 
-const inputCountFields = new Set(['conversation', 'input', 'instructions', 'model', 'parallel_tool_calls',
+const inputCountFields = new Set(['access_programs', 'conversation', 'input', 'instructions', 'model', 'parallel_tool_calls',
     'personality', 'previous_response_id', 'reasoning', 'text', 'tool_choice', 'tools', 'truncation']);
-const inputCountOmissions = new Set(['background', 'background_options', 'include', 'max_output_tokens',
+const inputCountOmissions = new Set(['max_tool_calls', 'background', 'background_options', 'include', 'max_output_tokens',
     'metadata', 'prompt_cache_key', 'prompt_cache_options', 'prompt_cache_retention', 'safety_identifier',
     'service_tier', 'store', 'stream', 'stream_options', 'temperature', 'top_logprobs', 'top_p', 'user']);
 
@@ -353,6 +373,9 @@ function requestBody({ request, rawRequest }) {
 
 function resolveOperation(client, { sdkPath, method, socketOnly }) {
     if(socketOnly) return renderSpeech;
+    // The pinned SDK has no typed expiry-policy reader. Keep this one read on a fixed path.
+    if(sdkPath==='admin.organization.projects.expiryPolicy' && typeof client.get==='function')
+        return (id,options)=>client.get('/organization/projects/'+id+'/api_key_expiry_policy',{...options,__security:{adminAPIKeyAuth:true}});
     const resource = sdkPath.split('.').reduce((parent, key) => parent?.[key], client);
     if (typeof resource?.[method] !== 'function') throw Error('Installed SDK does not expose ' + sdkPath + '.' + method);
     return resource[method].bind(resource);
@@ -407,8 +430,10 @@ function parseInvocation(invocation) {
             throw Error('Supply exactly one of -InputFile or a valid file_id for attaching to the container.');
         }
     } else if (action === 'images.edit') {
+        checkImageEdit(request,inputFile,markupFile);
         if (Object.hasOwn(request, 'image') ||
             (inputFile ? Object.hasOwn(request, 'images') :
+                request.previous_request_id && !Object.hasOwn(request,'images') ? false :
                 !Array.isArray(request.images) || request.images.length < 1 || request.images.length > 16 ||
                     !request.images.every(validImageReference))) {
             throw Error('Supply one local -InputFile or 1–16 image references with one file_id or HTTPS image_url each.');
@@ -483,6 +508,8 @@ function parseInvocation(invocation) {
     }
     let inputCountRequest;
     if (countFromResponse) {
+        const conditional = ['storage_routing','context_management','image','moderation'].filter(k=>Object.hasOwn(params,k));
+        if (conditional.length) throw Error('Cannot preserve these options when counting. Provide a separate representative input and check data routing: '+conditional.join(', '));
         const omittedFields = Object.keys(params).filter(field => inputCountOmissions.has(field)).sort();
         for (const field of omittedFields) delete params[field];
         const forwardedFields = Object.keys(params).sort();
@@ -490,6 +517,10 @@ function parseInvocation(invocation) {
             unclassifiedFields: forwardedFields.filter(field => !inputCountFields.has(field)) };
     }
     if (responseCreates.has(action) && params.background !== true && params.store == null) params.store = false;
+    // SDK 7.81+ sends reference edits as JSON. Eligible requests may otherwise be retained.
+    if (action === 'images.edit' && !inputFile && params.store == null) {
+        params.store = false;
+    }
     if (action.startsWith('responses.multiagent.')) {
         if (Object.hasOwn(params, 'betas') || Object.hasOwn(params, 'access_programs')) {
             throw Error('Use the dedicated Multi-agent beta route without beta-header or access-program overrides.');
@@ -510,6 +541,12 @@ function parseInvocation(invocation) {
         (typeof cacheBaseline !== 'string' || !/^resp_[A-Za-z0-9_-]{1,251}$/.test(cacheBaseline))) {
         throw Error('Prompt-cache diagnostics require a valid baseline response ID.');
     }
+    if ((settingsActions.has(action)||action==='admin.projects.health.rules.list') &&
+        !/^proj_[A-Za-z0-9_-]{1,250}$/.test(id)) throw Error('Supply the project ID (proj_…).');
+    if (action==='skills.versions.content.retrieve' && (typeof id!=='string' || !/^[1-9][0-9]{0,15}$/.test(id) ||
+        Object.keys(params).some(k=>!['skill_id','expected_sha256'].includes(k)) ||
+        params.expected_sha256!==undefined && (typeof params.expected_sha256!=='string'|| !/^[0-9a-f]{64}$/.test(params.expected_sha256))))
+        throw Error('Specify a numeric skill version and optionally the expected_sha256 of its ZIP.');
     if (adminAlertActions.has(action) && (!/^alertnotif_[A-Za-z0-9_-]{1,250}$/.test(id) ||
         (action === 'admin.projects.health.alerts.retrieve' && !/^proj_[A-Za-z0-9_-]{1,250}$/.test(params.project_id)))) {
         throw Error('Supply the alertnotif_ notification ID and, for a project-owned notification, its proj_ owner.');
@@ -553,6 +590,7 @@ function parseInvocation(invocation) {
             throw Error('Use a local MarkupFile or one valid JSON image reference for markup or mask.');
         }
     }
+    if (['live.create','live.audio'].includes(action)) checkLive(params);
     if (action === 'live.create' && (params.transport?.type !== 'webrtc' ||
         typeof params.transport.sdp !== 'string' || !params.transport.sdp.trim())) {
         throw Error('Use live.create with an explicit WebRTC SDP offer.');
@@ -638,6 +676,8 @@ function validDecisionQuestion(question) {
     return true;
 }
 
+// Keep error headers scoped to one SDK dispatch, even if its body times out.
+const transportObservation = new AsyncLocalStorage();
 function headersOf(headers) {
     const result = {};
     for (const key of metadataKeys) {
@@ -799,14 +839,14 @@ function speechOutput(response, params) {
     return { kind: 'speech-audio', format: params.response_format ?? 'mp3' };
 }
 
-async function saveDownload(response, destination, signal, { speech, recording, target } = {}) {
+async function saveDownload(response, destination, signal, { speech, recording, target, skillZip, expectedDigest } = {}) {
     if (response.status !== 200 || response.headers.has('content-range'))
         throw Object.assign(Error('Expected a complete HTTP 200 download.'), {code:'unexpected_http_representation'});
     if (!response.body) throw Error('API returned no downloadable body.');
     if (target) await checkPublicationTarget(target);
     else target = await pinPublicationTarget(destination);
     const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
-    const file = await openStagedArtifact(temporary, speech || recording ? 'wx+' : 'wx', target);
+    const file = await openStagedArtifact(temporary, speech || recording || skillZip ? 'wx+' : 'wx', target);
     const checksum = createHash('sha256');
     let bytes = 0, media, staged;
     try {
@@ -821,6 +861,26 @@ async function saveDownload(response, destination, signal, { speech, recording, 
             const declaredLength = response.headers.get('content-length');
             if (!response.headers.has('content-encoding') && /^\d+$/.test(declaredLength ?? '') &&
                 bytes !== Number(declaredLength)) throw Error('Downloaded file length does not match the HTTP response.');
+            if(skillZip) {
+                const magic=Buffer.alloc(4);
+                await file.read(magic,0,4,0);
+                if(bytes<22||magic.readUInt32LE()!==0x04034b50) throw Error('Expected skill ZIP signature.');
+                // Check the final directory before publishing. No entry is extracted.
+                const end=Buffer.alloc(Math.min(bytes,65535+22));
+                if((await file.read(end,0,end.length,bytes-end.length)).bytesRead!==end.length)
+                    throw Error('Short skill directory read.');
+                let offset;
+                for(let p=end.length-22;p>=0;p--){
+                    if(end.readUInt32LE(p)!==0x06054b50 || p+22+end.readUInt16LE(p+20)!==end.length)continue;
+                    const count=end.readUInt16LE(p+10), length=end.readUInt32LE(p+12), start=end.readUInt32LE(p+16);
+                    if(!count || count!==end.readUInt16LE(p+8) || end.readUInt32LE(p+4)!==0 ||
+                        length<46*count || start<30 || start+length>bytes-end.length+p)continue;
+                    offset=start;
+                    break;
+                }
+                if(offset==null || (await file.read(magic,0,4,offset)).bytesRead!==4 || magic.readUInt32LE()!==0x02014b50)
+                    throw Error('Expected a complete single-volume skill ZIP directory.');
+            }
             if (speech) media = { ...speech, ...await verifySpeech(file, speech.format, bytes, signal) };
             if (recording) {
                 const wave = await verifyWave(file, bytes, signal);
@@ -832,6 +892,7 @@ async function saveDownload(response, destination, signal, { speech, recording, 
             await file.close();
         }
         const sha256 = checksum.digest('hex');
+        if(expectedDigest && expectedDigest!==sha256) throw Error('Skill version SHA-256 mismatch.');
         const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, signal, target });
         return { path: destination, bytes, sha256, publication, ...(media ? { media } : {}) };
     } finally {
@@ -891,12 +952,17 @@ async function readJsonResponse(response, allowEmpty = false) {
 }
 
 // The polling GET owns retries here. Creation, recovery and SDK retries stay separate.
-async function readBatchWithBackoff(client,id,options,record,observeDispatch,observeHttp) {
+async function readBatchWithBackoff(client,id,options,record,observeDispatch,observeHttp,receipt) {
     for (let attempt=0;;attempt++) {
         options.signal.throwIfAborted();
         observeDispatch('attempted');
         try {
-            const response = await client.batches.retrieve(id,options).asResponse();
+            const transport={};
+            const response = await transportObservation.run(transport,()=>client.batches.retrieve(id,options).asResponse())
+                .catch(error=>{
+                    if (transport.failure && !Number.isInteger(error?.status)) receipt.httpErrorObservation=transport.failure;
+                    throw error;
+                });
             observeDispatch('response-received');
             observeHttp({ httpStatus: response.status, headers: headersOf(response.headers) }, 'response-observation');
             return response;
@@ -908,6 +974,11 @@ async function readBatchWithBackoff(client,id,options,record,observeDispatch,obs
             if (httpStatus) {
                 observeDispatch('response-received');
                 observedAt = observeHttp(details, 'failure-observation');
+            }
+            const veto=(headers['x-should-retry']??receipt.httpErrorObservation?.headers['x-should-retry'])?.toLowerCase();
+            if (veto==='false') {
+                receipt.retryStopped='server-veto';
+                throw error;
             }
             const billing = billingFailure(apiCode, apiType);
             const throttle = classifyOpenAiFailure(details) === 'rate-limit';
@@ -954,7 +1025,7 @@ async function waitForBatch(client, invocation, options, receipt, record, observ
             Object.assign(receipt, { httpStatus, headers, headerScope, headerObservedAt: new Date().toISOString() });
             if (headerScope === 'failure-observation') receipt.batchReadError = { apiCode, apiType };
             return receipt.headerObservedAt;
-        });
+        },receipt);
         assertRepresentation(response);
         batch = await readJsonResponse(response);
         if (batch?.id !== id || batch.object !== 'batch' || batch.error != null || !safeToken(batch.status)) {
@@ -1378,6 +1449,11 @@ function adminMetricIssue(action, row, params) {
         !matchesReportedFilter(row.project_id, params.project_ids))) return 'project-filter';
     if (action === 'admin.usage.costs') {
         const amount = row.amount;
+        if(row.api_source!=null && params.api_source!=null && row.api_source!==params.api_source) return 'api-source-filter';
+        if(row.model_family!=null && params.model_families!=null &&
+            ![params.model_families].flat().includes(row.model_family))return 'family-filter';
+        if(row.list_amount!=null && (!finiteJsonNumber(row.list_amount.value)||!amount?.currency||
+            row.list_amount.currency!==amount.currency)) return 'list-amount';
         if (!matchesReportedFilter(row.line_item, params.line_items)) return 'line-item-filter';
         if (!(row.object === 'organization.costs.result' &&
             (amount === undefined || (plainObject(amount) &&
@@ -1600,6 +1676,54 @@ function verifyResult(action, id, params, result, operation, receipt) {
         !(operation.method !== 'list' && /^(?:sessions|files|batches|fineTuning\.jobs|videos|evals\.runs)\./.test(action) &&
           ['failed', 'cancelled', 'expired', 'incomplete'].includes(result.status) && identifier(result.id))) {
         throw Error('API result contains an error alongside a success envelope.');
+    }
+    if (action==='admin.watermark.retrieve') {
+        if(result.object!=='organization.text_watermarking' || !Array.isArray(result.enabled_model_ids) ||
+            !result.enabled_model_ids.every(v=>safeModel(v))) throw Error('Unexpected organization watermark settings.');
+        receipt.watermark={scope:'organization',outputVerified:false};
+        return;
+    }
+    if (settingsActions.has(action)) {
+        const stringList=a=>Array.isArray(a) && a.every(x=>typeof x==='string' && x.length);
+        const ok={
+            'admin.projects.watermark.retrieve':()=>result.object==='project.text_watermarking' &&
+                ['organization_default','project_override'].includes(result.source) && stringList(result.enabled_model_ids),
+            'admin.projects.modelpermissions.retrieve':()=>result.object==='project.model_permissions' &&
+                ['allow_list','deny_list'].includes(result.mode) && stringList(result.model_ids),
+            'admin.projects.tier.retrieve':()=>result.object==='project.service_tier_settings' && ['standard','fast','scale'].includes(result.default),
+            'admin.projects.retention.retrieve':()=>result.object==='project.data_retention' && Boolean(safeToken(result.type)),
+            'admin.projects.keyexpiry.retrieve':()=>result.object==='project.api_key_expiry_policy' &&
+                (result.max_expiry_seconds===null || Number.isSafeInteger(result.max_expiry_seconds) && result.max_expiry_seconds>0),
+            'admin.projects.hostedtoolpermissions.retrieve':()=>['code_interpreter','file_search','image_generation','web_search','mcp']
+                .every(k=>typeof result[k]?.enabled==='boolean')
+        };
+        if(!ok[action]() || result.project_id!=null && result.project_id!==id) throw Error('Project settings shape or scope mismatch.');
+        receipt.projectSettings={projectId:id,scope:result.project_id===id?'matched':'request-only',effectiveAccess:'unverified'};
+        return;
+    }
+    if (rulesActions.has(action)) {
+        if(result.object!=='page'||!Array.isArray(result.data)||result.data.some(r=>r?.object!=='health.alert_rule'||!identifier(r.id))||
+            typeof result.has_more!=='boolean'||(result.has_more? !identifier(result.next)||result.next===params.page:result.next!=null))
+            throw Error('Unverified alert rule list or cursor.');
+        receipt.healthRules={owner:id??'organization',count:result.data.length,serviceHealth:'unknown'};
+        return {hasMore:result.has_more,nextPage:result.next};
+    }
+    if (action==='vectorstores.batches.retrieve') {
+        const count=result.file_counts,keys=['completed','failed','cancelled','in_progress'];
+        if(result.object!=='vector_store.files_batch'||result.id!==id||result.vector_store_id!==params.vector_store_id||
+            ![...keys,'total'].every(k=>Number.isSafeInteger(count?.[k]) && count[k]>=0) ||
+            keys.reduce((n,k)=>n+count[k],0)!==count.total) throw Error('Indexing batch ID, store or counts disagree.');
+        receipt.indexing={complete:result.status==='completed' && count.total>0 && count.completed===count.total,
+            failed:count.failed,next:count.failed?'vectorstores.batches.files':null};
+        if(!receipt.indexing.complete) receipt.nextStep=result.status==='in_progress'?'monitor':'review';
+        return;
+    }
+    if (action==='vectorstores.batches.files') {
+        if(result.object!=='list'||!Array.isArray(result.data)||result.data.some(f=>f?.object!=='vector_store.file' ||
+            f.vector_store_id!==params.vector_store_id||!identifier(f.id)||params.filter && f.status!==params.filter)||
+            typeof result.has_more!=='boolean'||(result.has_more && (!identifier(result.last_id)||result.last_id===params.after||
+                result.last_id!==result.data.at(-1)?.id))) throw Error('Unverified indexing files or pagination.');
+        return {hasMore:result.has_more,after:result.has_more?result.last_id:null};
     }
     if (adminAlertActions.has(action)) {
         if (!['health.alert', 'service_health.alert'].includes(result?.object) || result.id !== id ||
@@ -2193,7 +2317,7 @@ function recordSessionBudget(receipt, session, requested) {
 // A successful create only acknowledges a resource. Do not retry on review.
 function recordNextStep(receipt, status, session) {
     const budget = receipt.sessionBudget;
-    if (['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
+    if (receipt.reviewConfiguration || ['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
         receipt.batchEvidenceVerification?.state === 'unverified' || receipt.batchCountVerification?.state === 'unverified' ||
         receipt.toolEvidence?.state==='review'||receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
         receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
@@ -2462,7 +2586,9 @@ export function operationCatalog() {
                 ...(name === 'models.list' ? { bufferedEquivalent: 'openai-api.ps1 -Operation Models' } : {}) }]));
     Object.assign(catalog['realtime.speech'],{required:['model','input','voice'],transport:'WebSocket',quality:'experimental',
         output:'24 kHz mono signed PCM16 little endian',exampleRequest:{model:'gpt-realtime-2.1-mini',voice:'marin',input:'Example'}});
-    Object.assign(catalog['audio.speech.create'],{legacy:true,shutdownDate:'2027-01-06',replacement:'realtime.speech'});
+    Object.assign(catalog['audio.speech.create'],{legacy:true,replacement:'realtime.speech',
+        modelDates:{'tts-1':'2027-01-06','tts-1-hd':'2027-01-06','tts-1-1106':null,'tts-1-hd-1106':null,
+            'gpt-4o-mini-tts':'2027-01-06','gpt-4o-mini-tts-2025-03-20':'2027-01-06','gpt-4o-mini-tts-2025-12-15':'2027-01-06'}});
     for(const action of ['models.retrieve','models.list']) catalog[action].observation='receipt.modelLifecycle';
     for(const action of ['sessions.outcomeevaluations.list','sessions.outcomeevaluations.retrieve']){
         catalog[action].idRole=action.endsWith('.list')?'outcome_id':'evaluation_id';
@@ -2507,12 +2633,16 @@ export function operationCatalog() {
     for (const action of ['responses.multiagent.create', 'responses.multiagent.retrieve']) {
         catalog[action].beta = 'responses_multi_agent=v1';
     }
+    // Use the same authority as dispatch, including new organization reads.
+    for (const action of adminActions) catalog[action].credential='openai-admin-api-key';
     for (const action of adminUsageActions) {
-        Object.assign(catalog[action], { credential: 'openai-admin-api-key', required: ['start_time'], page: 'receipt.pagination.nextPage' });
+        Object.assign(catalog[action], { required: ['start_time'], page: 'receipt.pagination.nextPage' });
     }
+    for (const action of [...settingsActions,...rulesActions,'admin.watermark.retrieve'])
+        catalog[action].scope=catalog[action].id?'project':'organization';
+    catalog['skills.versions.content.retrieve'].localOptions=['request.expected_sha256'];
     for (const action of adminAlertActions) {
-        Object.assign(catalog[action], { credential: 'openai-admin-api-key',
-            idShape: 'alertnotif_…', scope: 'notification owner', observation: 'receipt.healthAlert' });
+        Object.assign(catalog[action], { idShape: 'alertnotif_…', scope: 'notification owner', observation: 'receipt.healthAlert' });
     }
     catalog['environments.files.list'].page = 'receipt.pagination.nextPage';
     catalog['environments.files.create'].required = ['path'];
@@ -2528,7 +2658,8 @@ export function operationCatalog() {
         catalog[action].outputFile = 'optional, one image with explicit output_format';
     }
     for (const action of ['live.create', 'live.audio']) {
-        catalog[action].currentModels = ['gpt-live-1.1'];
+        catalog[action].currentModels = ['gpt-live-1.2','gpt-live-1.1'];
+        catalog[action].speechEagerness=['low','medium','high'];
         catalog[action].deprecatedModels = { 'gpt-live-1': { shutdown: '2027-06-01', replacement: 'gpt-live-1.1' } };
     }
     catalog['uploads.transfer'].required = ['purpose', 'mime_type'];
@@ -2541,8 +2672,10 @@ export function operationCatalog() {
     catalog['live.create'].required = ['transport'];
     catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string' },
         session: { model: 'string', wake_policy: { type: 'speech (optional)' }, idle_timeout_s: '5..60 (optional)' } };
+    Object.assign(catalog['images.edit'],{mutatesRemoteState:true,
+        storage:'JSON defaults to store:false. Use previous_request_id for a stored edit, encrypted_edit_state with a matching image for ZDR.'});
     catalog['images.edit'].localOptions = ['inputFile', 'inputMediaType', 'markupFile'];
-    catalog['images.edit'].inputFile = 'local input file or request.images with 1–16 file_id or HTTPS image_url references';
+    catalog['images.edit'].inputFile = 'local input file, previous_request_id or request.images with 1–16 file_id or HTTPS image_url references';
     catalog['images.edit'].localImageByteLimits = { inputFile: maxEditImageBytes, markupFile: maxMarkupBytes };
     catalog['batches.wait'].localOptions = ['outputDirectory', 'pollSeconds', 'verifyInputIds'];
     const daybreak = describeDaybreak();
@@ -2559,7 +2692,7 @@ export function operationCatalog() {
             entry.required.push(...entry.bodyRequired);
             entry.exampleRequest = { ...example };
             // Provenance of these hand-checked examples, not a runtime version requirement.
-            entry.schemaSource = 'openai@7.77.0';
+            entry.schemaSource = 'openai@7.82.1';
             if (entry.inputFile === true) entry.launcherSupplies = { file: 'inputFile' };
         }
         entry.usesNetwork ??= true;
@@ -2611,11 +2744,18 @@ async function runApiInvocation(client, invocation, emit) {
             ? 'GET' : (responseCreates.has(action) || ['sessions.create', 'responses.inputtokens'].includes(action)) ? 'POST' : undefined,
         ...(adminUsageActions.has(action) ? { usageQuery: { startTime: params.start_time, endTime: params.end_time,
             bucketWidth: params.bucket_width ?? '1d',
-            groupedBy: params.group_by, projectIds: params.project_ids } } : {}),
+            groupedBy: params.group_by, projectIds: params.project_ids,
+            ...(action==='admin.usage.costs'?{apiSource:params.api_source,page:params.page??null,
+                filters:Object.fromEntries(Object.keys(params).filter(k=>!['start_time','end_time','bucket_width','group_by',
+                    'project_ids','page','limit','api_source'].includes(k)).map(k=>[k,true]))}:{}) } } : {}),
         ...(responseCreates.has(action) ? { requestedModel: safeModel(params.model),
             ...(params.model != null && !safeModel(params.model) ? {modelIdentity:{state:'invalid-request'}} : {}), requestedEffort: safeToken(params.reasoning?.effort),
             storeRequested: typeof params.store === 'boolean' ? params.store : undefined,
             inputCoverage: describeFileInputs(params.input) } : {}),
+        ...(action === 'images.edit' ? {imageEdit:{transport:inputFile?'multipart':'json',storage:'unverified',
+            continuation:params.previous_request_id?'stored':params.encrypted_edit_state?'encrypted':'initial'}}:{}),
+        ...(action === 'images.edit' && typeof params.store === 'boolean' ?
+            { storeRequested: params.store } : {}),
         ...(trackedCreation ? { requestedModel: safeModel(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
         ...(daybreak ? { daybreak } : {}),
         ...(inputCountRequest ? { inputCountRequest } : {}),
@@ -2816,13 +2956,27 @@ async function runApiInvocation(client, invocation, emit) {
             if (result.outcome !== 'completed') process.exitCode = 1;
             return;
         }
-        const args = [...(operation.id ? [id] : []), ...(operation.params ? [params] : []), options];
+        const skillZip=action==='skills.versions.content.retrieve';
+        const wireParams=skillZip?{skill_id:params.skill_id}:params;
+        const args = [...(operation.id ? [id] : []), ...(operation.params ? [wireParams] : []), options];
         stage = 'request';
         await record('dispatch_pending');
         dispatch = 'attempted';
         if (daybreak) daybreak.acceptanceState = 'unconfirmed';
-        const request = method(...args);
-        const response = await request.asResponse();
+        const transport = {};
+        let request, response;
+        try {
+            response = await transportObservation.run(transport, () => {
+                request = method(...args);
+                return request.asResponse();
+            });
+        } catch (error) {
+            if (transport.failure && !Number.isInteger(error?.status)) {
+                // Transport evidence alone cannot confirm the effect of a write.
+                receipt.httpErrorObservation = transport.failure;
+            }
+            throw error;
+        }
         dispatch = 'response-received';
         Object.assign(receipt, {
             httpStatus: response.status, headers: headersOf(response.headers),
@@ -2838,8 +2992,11 @@ async function runApiInvocation(client, invocation, emit) {
             stage = 'download';
             const speech = action === 'audio.speech.create' ? speechOutput(response, params) : undefined;
             const saved = await saveDownload(response, outputFile, signal, {
+                skillZip, expectedDigest:skillZip?params.expected_sha256:undefined,
                 speech, recording: action === 'live.sessions.downloadrecording', target: targets.get(outputFile),
             });
+            if(skillZip) receipt.skillBundle={skillId:params.skill_id,version:id,sha256:saved.sha256,
+                comparison:params.expected_sha256?'matched':'unverified',execution:false};
             if (saved.media?.format === 'opus') {
                 receipt.mediaCompletion = saved.media.completion;
                 if (saved.media.completion !== 'ogg-eos-verified') process.exitCode = 1;
@@ -2907,7 +3064,11 @@ async function runApiInvocation(client, invocation, emit) {
             if (result?.object === 'response' || action === 'responses.compact') {
                 recordResponseUsage(receipt, result, action === 'responses.compact');
             }
-            if (responseStream) observeResponse(receipt,result,params);
+            if (responseStream) {
+                tierEvidence(receipt,params,result);
+                observeResponse(receipt,result,params);
+            }
+            if (creatingSession) agentEvidence(receipt,params,result);
             if (responseStream) recordCacheDiagnostics(receipt, result, params.prompt_cache_options?.comparison_response_id);
             if (['sessions.create', 'sessions.update', 'sessions.retrieve'].includes(action)) {
                 recordSessionBudget(receipt, result, params.spend_control);
@@ -2968,6 +3129,7 @@ async function runApiInvocation(client, invocation, emit) {
                     throw Error('Live creation did not return a session and WebRTC answer.');
                 }
                 receipt.resourceStatus = 'negotiated';
+                liveEvidence(receipt,params,result);
             }
             if (action === 'uploads.create' || action === 'uploads.complete' || action === 'uploads.cancel') {
                 const state = { 'uploads.create': 'pending', 'uploads.complete': 'completed', 'uploads.cancel': 'cancelled' }[action];
@@ -3071,6 +3233,7 @@ async function runApiInvocation(client, invocation, emit) {
                     }
                     recordResponseStorage(receipt, event.response);
                     recordResponseUsage(receipt, event.response);
+                    tierEvidence(receipt,params,event.response);
                     observeResponse(receipt,event.response,params);
                     recordCacheDiagnostics(receipt, event.response, params.prompt_cache_options?.comparison_response_id);
                     observeDaybreak(receipt, event.response, 'response-terminal-event');
@@ -3114,6 +3277,7 @@ async function runApiInvocation(client, invocation, emit) {
                 if (!state.sessionId || event.session?.object !== 'agent.session' || event.session.id !== state.sessionId) {
                     throw Error('The created event did not identify a session resource.');
                 }
+                agentEvidence(receipt,params,event.session);
                 bindEnvironment(receipt,event.session.environment);
                 if (trackedCreation) {
                     verifyDaybreakSession(daybreak, event.session);
@@ -3214,6 +3378,7 @@ async function runApiInvocation(client, invocation, emit) {
             reconcile:receipt.streamIntegrity?.state!=='contiguous-observed'||finalResult.outcome!=='response.completed'};
         if (responseStream) recordNextStep(receipt, finalResult.outcome === 'response.completed' &&
             receipt.streamIntegrity?.state !== 'incomplete-history' ? 'completed' : undefined, false);
+        if(receipt.reviewConfiguration) receipt.nextStep='review';
         await recordResult('stream_ended', { end, outcome: finalResult.outcome });
         if (eventOutputFailed || receipt.responseOutputVerification?.state === 'unverified' ||
             ['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification) || (responseStream && (outcome !== 'response.completed' ||
@@ -3233,6 +3398,8 @@ async function runApiInvocation(client, invocation, emit) {
         if (transcript) receipt.streamIntegrity = transcript.snapshot();
         const details = errorDetails(error);
         const retainedBatchHttp = operation.kind === 'wait' && !details.httpStatus && receipt.batchReadError;
+        if (receipt.httpErrorObservation) receipt.timeoutPhase=signal.aborted || error.name?.includes('Timeout') ? 'reading-error-body':'error-body-unavailable';
+        else if(signal.aborted || error.name?.includes('Timeout')) receipt.timeoutPhase=receipt.httpStatus?'reading-response':'before-headers';
         if (retainedBatchHttp) {
             Object.assign(details, receipt.batchReadError, { httpStatus: receipt.httpStatus, headers: receipt.headers });
         }
@@ -3352,6 +3519,10 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
                 throw Error('Unexpected API destination.');
             }
             const response = await fetcher(url, { ...init, redirect: 'error' });
+            const transport = transportObservation.getStore();
+            if (transport && !response.ok) transport.failure = {
+                status: response.status, headers: headersOf(response.headers), observedAt: new Date().toISOString()
+            };
             if (!response.body || (response.ok && !streamMedia.test(response.headers.get('content-type') ?? ''))) return response;
             let bytes = 0;
             const bounded = response.body.pipeThrough(new TransformStream({ transform(chunk, controller) {

@@ -44,6 +44,15 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $uncertainOnFailure = $true
     $Operation = 'Responses'
     $BatchAction = $null
+    $tier = 'default'
+    $modelName = 'gpt-6.3-astra'
+    $requestedWindow = '8h'
+    $reported = '{"object":"response","id":"resp_fixture","status":"completed","output":[],"service_tier":"fast"}'
+    Assert-Equal (Write-LocalApiResult $reported @{} 'application/json' $null).receipt.tierVerification 'mismatch' 'A different reported tier cannot justify the deferred rate'
+    $requestedWindow = 'soonest'
+    $tier = 'auto'
+    Assert-Equal (Write-LocalApiResult $reported @{} 'application/json' $null).receipt.tierVerification 'project-selected' 'Soonest can use the project tier'
+    $requestedWindow = $tier = $modelName = $null
     $known = '{"object":"response","id":"resp_fixture","status":"completed","output":[]}'
     Assert-Equal (Write-LocalApiResult $known @{} 'application/json' $null).receipt.responseStatus 'completed' 'An empty output array is valid.'
     foreach ($fixture in @(

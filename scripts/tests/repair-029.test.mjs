@@ -58,7 +58,8 @@ test('Astra pricing applies long rates to the whole request and never stacks aut
     assert.equal(plan(271999).estimatedTokenCost,1.055992);
     assert.equal(plan(272000).estimatedTokenCost,1.056);
     assert.equal(plan(272001).estimatedTokenCost,1.912016);
-    assert.equal(plan(272000,window).estimatedTokenCost,0.6336);
+    assert.equal(plan(272000,{...window,service_tier:'default'}).estimatedTokenCost,0.6336);
+    assert.equal(plan(272000,window).estimatedTokenCost,null);
     assert.equal(plan(272000,{...window,service_tier:'auto'}).estimatedTokenCost,null);
     assert.throws(()=>plan(1,{forecast:{input_tokens:2,inputTokens:1}}),/Conflicting/);
     assert.ok(plan(100,{capacity:{strange:1}}).unusedFields.includes('capacity.strange'));

@@ -63,7 +63,9 @@ if ($ClientRequestId -and $actionName -notin 'responses.create','responses.multi
 $hasStableText = $PSBoundParameters.ContainsKey('StableInstructionsText')
 if ($StableInstructionsPath -and $hasStableText) { throw 'Supply stable instructions by path or as an existing snapshot.' }
 $workspace = $actionName -in 'workspace.trigger', 'workspace.status'
-$admin = $actionName -in 'admin.usage.audio_speeches','admin.usage.audio_transcriptions','admin.usage.code_interpreter_sessions','admin.usage.decisions','admin.usage.embeddings','admin.usage.file_search_calls','admin.usage.images','admin.usage.moderations','admin.usage.vector_stores','admin.usage.web_search_calls','admin.usage.completions','admin.usage.costs','admin.health.alerts.retrieve','admin.projects.health.alerts.retrieve'
+$admin = $actionName -in 'admin.usage.audio_speeches','admin.usage.audio_transcriptions','admin.usage.code_interpreter_sessions','admin.usage.decisions','admin.usage.embeddings','admin.usage.file_search_calls','admin.usage.images','admin.usage.moderations','admin.usage.vector_stores','admin.usage.web_search_calls','admin.usage.completions','admin.usage.costs','admin.health.alerts.retrieve','admin.projects.health.alerts.retrieve',
+    'admin.projects.modelpermissions.retrieve','admin.projects.hostedtoolpermissions.retrieve','admin.projects.tier.retrieve','admin.projects.retention.retrieve','admin.projects.keyexpiry.retrieve','admin.projects.health.rules.list','admin.health.rules.list',
+    'admin.projects.watermark.retrieve','admin.watermark.retrieve'
 if ($admin -and $CredentialSource -eq 'WindowsCredentialManager') {
     throw 'Admin API reads require OPENAI_ADMIN_KEY in the process environment.'
 }

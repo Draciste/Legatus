@@ -590,16 +590,29 @@ announced in that observation. A calendar date does not specify the hour of
 shutdown. Recheck availability, access, credit eligibility and pricing
 before moving a queued or recovered job. No model is silently substituted.
 
-A single GPT-6.3 Astra request above 272,000 input tokens needs the long
-rate for the full request, including cached reads and output. Supply
-`pricing.longPerMillion` alongside `pricing.perMillion`. For a matching
-public Standard USD card the estimator also knows the schedule reviewed
-on 18 December 2026. Check [current prices](https://developers.openai.com/api/docs/pricing).
-Model each call separately when the aggregate crosses the threshold.
-With `background: true` use `background_options.completion_window` of
-`2h` or `8h` for eligible Standard work. The modeled token factors are
-0.7 and 0.6. Set `pricing.discountIncluded` to true for already discounted
-rates. With explicit `service_tier: "auto"` confirm the actual tier first.
+For the covered GPT-6 models and GPT-5.6 Sol, Terra and Luna, a single
+request above 272,000 input tokens uses the long rate for the entire call.
+Count cache hits toward the threshold. Include matching rates for cached
+reads, cache writes and output. Supply `pricing.longPerMillion` alongside
+`pricing.perMillion`. Missing rates for a used component leave the cost
+unknown. Check [current prices](https://developers.openai.com/api/docs/pricing/).
+For an additional model with two schedules supply `pricing.longThresholdTokens`
+and both rate cards. The threshold is fixed for the built-in families.
+
+To total independent calls, pass one object with a `requests` array of
+complete single-call plans. An incomplete price or mixed currency leaves the
+total unknown. A Batch aggregate above the threshold also needs that breakdown.
+Set `forecast.singleRequest` to true only for an individual Batch item.
+For a multi-step forecast set `forecast.multiStep` and split it into calls
+before relying on a long-input estimate.
+
+With `background: true`, `background_options.completion_window` may be
+`soonest` at normal rates. Eligible Standard work with explicit
+`service_tier: "default"` can use `2h` or `8h` at factors of 0.7 or 0.6
+on model tokens. Set `pricing.discountIncluded` to true for already discounted
+rates. With `auto` or an omitted tier, a deferred estimate remains unknown.
+Check the tier in the actual response. Refresh an Ultrafast price observation
+for GPT-6.2 Astra or Sol if execution can cross the March 2027 change.
 File, sandbox and other tool charges remain separate.
 
 Inspect `unusedFields` and `planningWarnings`. Supported snake_case

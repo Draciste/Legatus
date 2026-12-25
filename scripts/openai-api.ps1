@@ -71,7 +71,7 @@ function Write-LocalApiCheckpoint {
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
         'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
-        'responseCompletion',
+        'responseCompletion', 'requestedServiceTier', 'reportedServiceTier', 'tierVerification', 'requestedWindow',
         'inputFileId', 'batchCreateState', 'scanId', 'scanStatus') {
         if ($Details -and $Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_-]{1,240}\z') {
             $entry[$name] = $Details[$name]
@@ -1055,6 +1055,21 @@ function Write-LocalApiResult {
             }
             if ($Operation -in 'Responses', 'RetrieveResponse') {
                 $Receipt.responseId = $root.GetProperty('id').GetString()
+                if ($Operation -eq 'Responses') {
+                    $actual = if ($root.TryGetProperty('service_tier', [ref]$value) -and $value.ValueKind -eq 'String' -and
+                        $value.GetString() -cmatch '\A[A-Za-z0-9_-]{1,120}\z') { $value.GetString() }
+                    if ($tier -or $actual -or $requestedWindow) {
+                        if ($tier -cmatch '\A[A-Za-z0-9_-]{1,120}\z') { $Receipt.requestedServiceTier = $tier }
+                        if ($actual) { $Receipt.reportedServiceTier = $actual }
+                        if ($requestedWindow) { $Receipt.requestedWindow = $requestedWindow }
+                        $equivalent = $modelName -cmatch '^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)' -and
+                            $tier -cin 'fast','priority' -and $actual -cin 'fast','priority'
+                        $Receipt.tierVerification = if (!$actual) { 'not-reported' }
+                            elseif ($requestedWindow -cin '2h','8h' -and $actual -cne 'default') { 'mismatch' }
+                            elseif (!$tier -or $tier -ceq 'auto') { 'project-selected' }
+                            elseif ($equivalent -or $tier -ceq $actual) { 'matched' } else { 'mismatch' }
+                    }
+                }
                 $responseStatus = $root.GetProperty('status').GetString()
                 if ($responseStatus -cin 'completed','failed','in_progress','cancelled','queued','incomplete') {
                     $Receipt.responseStatus = $responseStatus
@@ -1163,6 +1178,9 @@ function Get-LocalApiFailureKind {
 $usesJson = $Operation -in 'Responses', 'InputTokens'
 $background = $false
 $storeRequested = $null
+$tier = $null
+$requestedWindow = $null
+$modelName = $null
 if ($usesJson) {
     if ([string]::IsNullOrWhiteSpace($Json)) {
         Stop-LocalApiSetup "$Operation requires a JSON request object in -Json."
@@ -1227,10 +1245,12 @@ if ($usesJson) {
             }
             $part = [System.Text.Json.JsonElement]::new()
             if ($argsObject.TryGetProperty('background_options',[ref]$part) -and $part.ValueKind -ne 'Null') {
-                if (!$background -or $part.ValueKind -ne 'Object' -or ($tier -and $tier -cnotin 'auto','default') -or
-                    !$part.TryGetProperty('completion_window',[ref]$nodeValue) -or $nodeValue.ToString() -cnotin '2h','8h') {
-                    Stop-LocalApiSetup 'A completion window requires compatible background processing with 2h or 8h.'
+                if (!$background -or $part.ValueKind -ne 'Object' -or
+                    !$part.TryGetProperty('completion_window',[ref]$nodeValue) -or $nodeValue.ToString() -cnotin 'soonest','2h','8h' -or
+                    ($nodeValue.ToString() -cne 'soonest' -and $tier -and $tier -cnotin 'auto','default')) {
+                    Stop-LocalApiSetup 'A completion window requires compatible background processing with soonest, 2h or 8h.'
                 }
+                $requestedWindow = $nodeValue.ToString()
             }
             if ($argsObject.TryGetProperty('reasoning',[ref]$part) -and $part.ValueKind -ne 'Null') {
                 if ($part.ValueKind -ne 'Object') { Stop-LocalApiSetup 'reasoning must be an object.' }

@@ -43,6 +43,12 @@ the configured completion window and the provider's rules for the selected
 model and service tier. Compare that window with standard Background and
 Batch pricing before treating a queued request as cheaper.
 
+For immediate background scheduling, omit the window or select `soonest`.
+It has no deferred discount. Use an eligible model and explicit
+`service_tier = 'default'` for discounted windows. An omitted or automatic
+tier depends on the project. Compare the actual tier with the request and
+[price each call separately](workbench.md#planning-with-model-and-price-observations).
+
 ## Submit and resume
 
 - **Background.** Use `Responses` over HTTP with `background = $true`,

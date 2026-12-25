@@ -107,6 +107,9 @@ or the signed-in billing page.
 
 ## Optional Admin usage and costs
 
+See [operational checks](operations.md) for cross-page Agents cost reports,
+read-only project diagnostics and the evidence required before relying on them.
+
 Use `admin.usage.completions` for metered completion usage and
 `admin.usage.costs` for recorded monetary amounts. These are read-only actions
 with a separately authorized `OPENAI_ADMIN_KEY` in the launching process.

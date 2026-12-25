@@ -41,6 +41,8 @@ test('each HTTP operation reaches its pinned SDK endpoint with the expected auth
       if(action==='images.generate')request.prompt='offline';
       const args={action,request};
       if(meta.id)args.id=action.includes('alerts.')?'alertnotif_test':action==='batches.wait'?'batch_x':'obj_id';
+      if(meta.id && action.startsWith('admin.projects.') && !action.includes('alerts.'))args.id='proj_fixture';
+      if(action==='skills.versions.content.retrieve')args.id='2';
       if(meta.inputFile===true)args.inputFile=blob;
       if(meta.outputFile===true)args.outputFile=resolve(dir,action+'.dat');
       if(action==='batches.wait')args.outputDirectory=resolve(dir,'test');
