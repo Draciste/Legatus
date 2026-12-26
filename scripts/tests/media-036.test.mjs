@@ -16,6 +16,11 @@ test('Live checks the effective configuration before sending PCM and after each 
     const source=Buffer.alloc(6400,0x71);
     await writeFile(inputFile,source);
     const cases=[
+        ['session-expired',s=>{s.expires_at=1;}],
+        ['session-expired',s=>{s.expires_at=1;},'late'],
+        ['session-expired',s=>{s.expires_at=NaN;}],
+        ['session-state',s=>{s.status='closed';}],
+        ['session-id',s=>{s.id=[s.id];}],
         ['store-mismatch',s=>{s.store=true;}],
         ['store-unverified',s=>{delete s.store;}],
         ['voice-mismatch',s=>{s.audio.output.voice='cedar';}],
@@ -121,4 +126,26 @@ test('An in-place version change is visible to an unmanaged MCP client',async()=
     assert.equal(stale.installed,initial.installed);
     assert.equal(stale.clientObservation.reconnectRequired,true);
     assert.match(stale.guidance,/reconnect/);
+});
+
+test('discovery separates denied writes, positive reads and workload setup in both languages',()=>{
+    for(const readOnly of [false,true]){
+        const find=q=>discover(q,5,{readOnly});
+        for(const q of ['Nemůžeme smazat soubor','Nemohu smazat soubor','Delete files? Nope.',
+            'Delete files is out of the question','I wouldn’t delete files','Stop trying to delete files']){
+            assert.ok(find(q).matches.every(m=>!m.mutatesRemoteState&&!m.startsRemoteWork),q);
+        }
+        for(const q of ['Nerušte dávku, jen vypište dávky.','Ukaž dostupné dávky, žádnou nespouštěj',
+            'všechny existující dávky','Do not cancel a batch, list batches']){
+            assert.equal(find(q).matches[0]?.action,'batches.list',q);
+        }
+        for(const q of ['make an SRT from transcription','generate a WebVTT from the transcript']){
+            assert.equal(find(q).matches[0]?.action,'audio.captions',q);
+        }
+        assert.ok(!find('do not make an SRT from transcription').matches.some(m=>m.action==='audio.captions'));
+        for(const q of ['WIF','Federovaná identita','workload identity federation']){
+            assert.match(find(q).guidance,/choose-a-project-credential/);
+        }
+    }
+    assert.equal(discover('smazat soubor').matches[0].action,'files.delete');
 });

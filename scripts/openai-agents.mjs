@@ -1754,7 +1754,12 @@ function verifyResult(action, id, params, result, operation, receipt) {
         return;
     }
     if (action==='vectorstores.batches.files') {
-        if(result.object!=='list'||!Array.isArray(result.data)||result.data.some(f=>f?.object!=='vector_store.file' ||
+        if(result.object!=='list'||!Array.isArray(result.data)||
+            new Set(result.data.map(f=>f?.id)).size!==result.data.length||
+            Object.hasOwn(result,'first_id')&&result.first_id!==(result.data[0]?.id??null)||
+            Object.hasOwn(result,'last_id')&&result.last_id!==(result.data.at(-1)?.id??null)||
+            result.data.some(f=>f?.object!=='vector_store.file'||f.id===params.after||
+            !['in_progress','completed','cancelled','failed'].includes(f.status) ||
             f.vector_store_id!==params.vector_store_id||!identifier(f.id)||params.filter && f.status!==params.filter)||
             typeof result.has_more!=='boolean'||(result.has_more && (!identifier(result.last_id)||result.last_id===params.after||
                 result.last_id!==result.data.at(-1)?.id))) throw Error('Unverified indexing files or pagination.');
@@ -3589,6 +3594,15 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
                 scope.dispatch.started = true;
             }
             const response = await fetcher(url, { ...init, redirect: 'error' });
+            const requestedProject=new Headers(init.headers).get('OpenAI-Project')??project;
+            if(response.ok&&requestedProject&&response.headers.has('OpenAI-Project')&&
+                response.headers.get('OpenAI-Project')!==requestedProject){
+                await response.body?.cancel().catch(()=>{});
+                const fault=Error('Response project conflicts with the selected project. Reconcile before retrying.');
+                fault.code='legatus_project_conflict';
+                if(scope?.client===client)scope.error=fault;
+                throw fault;
+            }
             const transport = transportObservation.getStore();
             if (transport && !response.ok) transport.failure = {
                 status: response.status, headers: headersOf(response.headers), observedAt: new Date().toISOString()

@@ -20,7 +20,7 @@ const response={object:'response',id,status:'completed',model:'fixture',output:[
 const turn={object:'agent.session.turn',session_id:session,id:turnId,agent_id:'openai-ci-v1',status:'completed',subagent_id:null};
 const batch={id:batchPlan.resourceId,object:'batch',status:'completed',input_file_id:'file-in',
     output_file_id:'file-ok',error_file_id:'file-err',request_counts:{total:2,completed:1,failed:1}};
-const refs={output:'file-ok',errors:'file-err',counts:batch.request_counts};
+const refs={input:batch.input_file_id,output:'file-ok',errors:'file-err',counts:batch.request_counts};
 const body=data=>({asResponse:async()=>Response.json(data)});
 const client=(r=response,b=batch,t=turn,items=[output])=>({
     responses:{retrieve:()=>body(r)},batches:{retrieve:()=>body(b)},
@@ -87,6 +87,8 @@ test('a failed, unresolved or malformed tool cannot reserve a handoff, even alon
     for(const items of [
         [clock],[time],[time,clock],[clock,{...time,call_id:'other'}],[{...time,output:'not a time'}],
         [clock,{...time,output:'not a time'}],[clock,{...time,output:'2026-02-29T12:00:00Z'}],
+        [{...tools,execution:'client'}],[{...metadata,execution:'client',output:'diagnostic'}],
+        [{...video,file_id:undefined},frames],[{...video,video_id:'vid_2'},frames],
         [search],[tools],[tools,search],[search,{...tools,call_id:'other'}],[search,{...tools,execution:'client'}],
         [{...search,arguments:undefined},tools],[search,{...tools,tools:[{type:'unknown'}]}],
         [search,{...search,id:'other'},tools,{...tools,id:'other_output'}],
@@ -97,6 +99,8 @@ test('a failed, unresolved or malformed tool cannot reserve a handoff, even alon
         await assert.rejects(retrieve(items),/tool-unverified|tool-call/);
         await assert.rejects(receipt(hostedDir,keyFor(plan)),{code:'ENOENT'});
     }
+    await assert.rejects(retrieve([video,{...frames,id:video.id}]),/output-duplicate-item-id/);
+    await assert.rejects(receipt(hostedDir,keyFor(plan)),{code:'ENOENT'});
     for(const items of [[clock,time],[search,tools],[video,frames],[info,metadata],
         [clock,{...search,call_id:'call_4'},time,{...tools,call_id:'call_4'}],
         [search,tools,{...search,id:'next'},{...tools,id:'next_output'}]]){
@@ -199,7 +203,7 @@ test('pilot binds a recovered GET to its exact WebSocket continuation, keeping a
     const old=process.exitCode;
     t.after(()=>{process.exitCode=old;});
     for(const [name,reported,live,match] of [
-        ['diverge',other],['missing',undefined],['reset',null],['created',parent,other],
+        ['earlymodel',parent],['diverge',other],['missing',undefined],['reset',null],['created',parent,other],
         ['terminal',parent,null],['correct',parent,undefined,true]
     ]){
         const sent=[],reads=[],child='resp_'+name;
@@ -210,6 +214,7 @@ test('pilot binds a recovered GET to its exact WebSocket continuation, keeping a
                 const push=(type,data)=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type,response:data})}));
                 if(sent.length===1)return push('response.completed',{...response,id:parent,output:[message]});
                 push('response.created',{id:child,object:'response',status:'in_progress',
+                    ...(name==='earlymodel'?{model:'different'}:{}),
                     ...(name==='created'?{previous_response_id:live}:{})});
                 if(name==='terminal')push('response.completed',{...response,id:child,previous_response_id:live,output:[message]});
                 this.close();
@@ -265,4 +270,52 @@ test('process exit unlinks only its own active staging file, retaining receipts 
         assert.equal(remaining.length,stage==='replaced'?1:0,stage);
         if(stage==='replaced')assert.equal(await readFile(join(dir,remaining[0]),'utf8'),'keep');
     }
+});
+
+test('recovery binds program results and times before publication and repairs a legacy bad reminder',async t=>{
+    const dir=await folder(t);
+    const call={type:'program',id:'p',code:'print(1)',call_id:'abc',fingerprint:'test',status:'completed'};
+    const reply={type:'program_output',id:'o',call_id:'abc',status:'completed',result:'1'};
+    const clock={type:'current_time_reminder',id:'when',current_time:'no clock'};
+    const deadline={type:'reasoning_deadline',reason:'activated',deadline:'2026-12-25T18:20:00+00:00'};
+    const read=items=>client({...response,output:[...items,message]});
+    for(const parts of [[clock],[deadline],[call],[reply],[reply,call],[call,{...reply,call_id:'foreign'}]]){
+        await assert.rejects(recover(plan,read(parts),dir),/tool-unverified/);
+        await assert.rejects(receipt(dir,keyFor(plan)),{code:'ENOENT'});
+    }
+    const original={project,id,status:'completed',result:[clock,message]};
+    const old=JSON.stringify(original),file=join(dir,keyFor(plan)+'.json');
+    await writeFile(file,old);
+    const valid=[{...clock,current_time:'2026-12-25T18:19:00Z'},{...deadline,id:'d'},call,reply];
+    const {handoff}=await recover({...plan,supersedeDigest:hash(original.result)},read(valid),dir);
+    assert.deepEqual((await receipt(dir,handoff.key)).result,[...valid,message]);
+    assert.equal(await readFile(file,'utf8'),old);
+});
+
+test('partial Batch counts retain file roles and completed delivery includes the input file',async t=>{
+    const dir=await folder(t),counts={total:5,completed:2,failed:1};
+    for(const status of ['in_progress','expired','cancelled']){
+        const partial=await recover(batchPlan,client(undefined,{...batch,status,request_counts:counts}),dir);
+        const {batchProgress:p}=partial;
+        assert.deepEqual([p.counts,p.unresolved,p.notStarted,partial.handoff],[counts,2,null,undefined]);
+        assert.deepEqual(p.files,{input:'file-in',output:'file-ok',errors:'file-err'});
+    }
+    const a=await recover(batchPlan,client(),dir);
+    assert.equal(a.handoff.digest,hash(refs));
+    await assert.rejects(recover(batchPlan,client(undefined,{...batch,input_file_id:'file-new'}),dir));
+    assert.deepEqual((await receipt(dir,a.handoff.key)).result,refs);
+});
+
+test('completed turns bind both terminal cursors and every timestamp before publication',async t=>{
+    const dir=await folder(t);
+    for(const change of [{subagent_id:undefined},{started_at:20,completed_at:18},{created_at:6,started_at:3}]){
+        await assert.rejects(recover(agentPlan,client(undefined,undefined,{...turn,...change}),dir));
+    }
+    for(const k of ['first_id','last_id']){
+        const c=client();
+        c.beta.agents.sessions.turns.items.list=()=>body({data:[output],has_more:false,[k]:'msg_other'});
+        await assert.rejects(recover(agentPlan,c,dir),/cursor/);
+    }
+    assert.deepEqual(await readdir(dir),[]);
+    assert.equal((await recover(agentPlan,client(),dir)).handoff.first,true);
 });

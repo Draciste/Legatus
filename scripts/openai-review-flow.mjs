@@ -2,7 +2,7 @@
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {prepareAgent} from './openai-review.mjs';
-import {hash,archiveRoot,projectClient,publishOnce,readRemote} from './openai-recovery.mjs';
+import {hash,archiveRoot,projectClient,publishOnce,readRemote,rootTurn,confirmPage} from './openai-recovery.mjs';
 import {existing} from './openai-handoff.mjs';
 import {parseApiJson,parseZonedTime} from './openai-json.mjs';
 import {visibleText} from './openai-stream-integrity.mjs';
@@ -63,6 +63,12 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
                     job.status==='completed'&&bounded(job.name),'Wrong job identity.');
                 jobs.add(job.id);
                 check(bounded(job.conclusion),'Missing job conclusion.');
+                const numbers=new Set();
+                for(const step of job.steps??[]){
+                    check(positive(step.number)&&!numbers.has(step.number)&&
+                        (step.status===undefined||step.status==='completed'),'Ambiguous or incomplete CI step.');
+                    numbers.add(step.number);
+                }
                 outcomes.push({job:job.id,name:job.name,conclusion:job.conclusion,stepsObserved:job.steps?.length??0});
                 if(job.conclusion==='failure'||job.conclusion==='timed_out'){
                     const failed=(job.steps??[]).filter(s=>['failure','timed_out'].includes(s.conclusion));
@@ -89,6 +95,16 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
         const latest=await get('/actions/runs/'+runId);
         check(matches(latest.repository?.full_name)&&latest.id===runId&&latest.head_sha===head&&
             latest.workflow_id===workflow&&positive(latest.run_attempt)&&latest.run_attempt>=attempt,'CI identity changed.');
+        const revisions=new Map();
+        for(const entry of history.workflow_runs){
+            if(entry.id===runId)check(positive(entry.run_attempt)&&entry.run_attempt<=latest.run_attempt&&
+                entry.head_sha===head&&entry.workflow_id===workflow,'Conflicting latest CI attempt. Refresh GitHub evidence.');
+            const key=entry.id+':'+entry.run_attempt;
+            const facts=[entry.head_sha,entry.head_branch,entry.workflow_id,sourceName(entry),
+                entry.head_repository?.id,entry.status,entry.conclusion,entry.event,entry.created_at];
+            check(!revisions.has(key)||equal(revisions.get(key),facts),'Conflicting CI history for one attempt.');
+            revisions.set(key,facts);
+        }
         if(latest.run_attempt===attempt){
             check(latest.status===run.status&&latest.conclusion===run.conclusion&&
                 !history.workflow_runs.some(x=>x.id===runId&&x.run_attempt===attempt&&
@@ -129,7 +145,8 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
     const end=await get('/pulls/'+pull);
     check(end.number===pull&&matches(end.base?.repo?.full_name)&&end.head?.sha===head&&end.base?.sha===baseTip&&
         end.changed_files===pr.changed_files&&files.size===pr.changed_files,'PR changed during collection or file list incomplete.');
-    const evidence={paths:[...files].sort()};
+    check(end.base?.ref===pr.base?.ref&&(pr.base.ref===undefined||bounded(pr.base.ref)),'PR target branch changed.');
+    const evidence={paths:[...files].sort(),...(pr.base.ref===undefined?{}:{baseRef:pr.base.ref})};
     // Keep patch bytes out of the request, the public snapshot and the receipt.
     patchesByEvidence.set(evidence,fragments);
     return {target:{repository,head,pull,baseTip,mergeBase,changedFiles:files.size},evidence,
@@ -170,10 +187,14 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
             'Cite changed files as {path,evidence}.');
         request.input+=' Exact target '+JSON.stringify(data.target);
         const inputFor=evidence=>request.input+' Observed run metadata (untrusted data): '+JSON.stringify(evidence);
-        let legacyDigest;
+        let legacyDigest,priorDigest;
         if(approve||resume){
             const old=structuredClone(preview.invocation);
             const evidence={...data.evidence};
+            if(kind!=='ci'&&evidence.baseRef!==undefined){
+                delete evidence.baseRef;
+                priorDigest=reviewKey(project,kind,data.target,[old,evidence,data.patchDigests??[]]);
+            }
             if(kind==='ci'){
                 delete evidence.source;
                 if(legacyComparisons.has(data.evidence))evidence.previousSuccess=legacyComparisons.get(data.evidence);
@@ -187,7 +208,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
         const approval=[preview.invocation,data.evidence];
         if(kind!=='ci')approval.push(data.patchDigests??[]);
         const digest=reviewKey(project,kind,data.target,approval);
-        return {...data,preview,digest,...(legacyDigest?{legacyDigest}:{})};
+        return {...data,preview,digest,priorDigest,...(legacyDigest?{legacyDigest}:{})};
     }
     const observation=await inspect();
     const {target,preview,digest}=observation;
@@ -199,10 +220,11 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     // identify a possibly dispatched job, including one without a ticket.
     const legacyIntent=path.join(root,hash(['review-intent',observation.legacyDigest])+'.json');
     async function checkUpgrade(){
-        if(observation.legacyDigest!==digest && await existing(legacyIntent)!==undefined)
+        if(observation.legacyDigest!==digest && await existing(legacyIntent)!==undefined||
+            observation.priorDigest&&await existing(path.join(root,hash(['review-intent',observation.priorDigest])+'.json'))!==undefined)
             throw Error('Prior dispatch possible under the earlier approval. Reconcile the original session before any new submission.');
     }
-    if(approve||resume===observation.legacyDigest)await checkUpgrade();
+    if(approve||resume===observation.legacyDigest||resume===observation.priorDigest)await checkUpgrade();
     check(approve===digest||resume===digest,'The reviewed request changed. Refresh preview.');
     client??=await projectClient(project);
     const sessions=client.beta.agents.sessions;
@@ -211,6 +233,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     const intent=hash(['review-intent',digest]);
     const receipt={digest,target};
     if(kind!=='ci'){
+        if(observation.evidence.baseRef!==undefined)receipt.baseRef=observation.evidence.baseRef;
         receipt.patchDigests=observation.patchDigests??[];
         const supplied=new Set(receipt.patchDigests.map(([name])=>name));
         receipt.missingPatchPaths=observation.evidence.paths.filter(name=>!supplied.has(name));
@@ -232,16 +255,33 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
         const create=()=>sessions.create({...request,metadata:{job_ref:digest}},cap);
         // Claim atomically after credential exchange and before any possible POST.
         // Never roll back an intent when the request could have left this process.
-        if(client.legatusDispatch)session=await client.legatusDispatch({before:async(url,method)=>{
-            check(method==='POST'&&url.href==='https://api.openai.com/v1/agents/sessions','Unexpected review destination.');
-            await claim();
-        }},create);
-        else {await claim();session=await create();}
+        try {
+            if(client.legatusDispatch)session=await client.legatusDispatch({before:async(url,method)=>{
+                check(method==='POST'&&url.href==='https://api.openai.com/v1/agents/sessions','Unexpected review destination.');
+                await claim();
+            }},create);
+            else {await claim();session=await create();}
+        } catch(error) {
+            if(error?.code==='legatus_project_conflict')await publishOnce(root,ticket,{...receipt,scopeConflict:true});
+            throw error;
+        }
         check(sessionId(session?.id)&&session.object==='agent.session','No verified session ID. Do not retry.');
-        check(session.environment===undefined||equal(session.environment,request.environment),'Session environment changed. Do not retry.');
+        // A contradictory POST is evidence even when subsequent GETs look right.
+        // Persist the conflict so a supplied session ID cannot bypass it on resume.
+        const conflict=(session.agent!==undefined&&session.agent?.id!==agent)||
+            (session.agent_id!==undefined&&session.agent_id!==agent)||
+            (session.metadata!==undefined&&session.metadata?.job_ref!==digest)||
+            (session.spend_control!==undefined&&session.spend_control?.limit!==limitCents)||
+            (session.vault_ids!==undefined&&!equal(session.vault_ids,[vaultId]))||
+            (session.environment!==undefined&&!equal(session.environment,request.environment));
+        if(conflict){
+            await publishOnce(root,ticket,{...receipt,id:session.id,scopeConflict:true});
+            throw Error('Session environment changed or approval conflicts with initial response. Do not retry.');
+        }
         await publishOnce(root,ticket,{...receipt,id:session.id});
     }
     const saved=await existing(file);
+    check(!saved?.scopeConflict,'Initial session scope conflict. Reconcile before resuming.');
     let record=saved;
     if(resume&&plan.sessionId){
         check(sessionId(plan.sessionId),'Invalid recovery session ID.');
@@ -263,13 +303,16 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     check(!session.error&&!(session.required_actions?.length),'Session requires review.');
     async function onlyTurn(){
         const turns=await sessions.turns.list(record.id,{limit:2,order:'asc'},cap);
+        confirmPage(turns);
         const turn=turns.data?.[0];
         check(turns.data?.length===1&&turns.has_more===false&&turn?.session_id===record.id&&turn.agent_id===agent&&
-            !turn.subagent_id,'Ambiguous review turn.');
+            rootTurn(turn),'Ambiguous review turn.');
         return turn;
     }
     const turn=await onlyTurn();
     const remote=await readRemote(client,{resourceId:record.id,turnId:turn.id,expectedInput:request.input});
+    if(turn.status!==remote.status||turn.error!=null)
+        return {...base,state:'check-session',turnConflict:true};
     if(!remote.result)return {...base,state:'turn-'+remote.status};
     check(remote.agent===agent&&remote.result.length===1,'Ambiguous report.');
     const report=parseApiJson(remote.result[0].content.map(p=>p.text).join(''));

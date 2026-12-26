@@ -81,6 +81,16 @@ session and turn separately and inspect the evidence. Keep the old records.
 Changed GitHub observations, comparison history, parameters or state paths
 can prevent a match. Never assume that a missing match proves no submission.
 
+### Consistency across attempts and upgrades
+
+Review a fresh preview after upgrading. The target branch name, when supplied
+by GitHub, is part of the approval even if two branches share a commit. If an
+older intent exists, reconcile it before approving more work. Duplicate CI
+step numbers or a newer success inconsistent with the latest run require
+fresh source data. A conflicting creation receipt blocks automatic resumption,
+including a manual session ID. Check the original session, project, vault and
+budget with its owner before any new submission.
+
 ## Recover by ID
 
 Save `{"project":"proj_example","resourceId":"resp_example"}` in
@@ -145,6 +155,23 @@ status and acknowledgement instead of inferring delivery from individual
 files. Keep the entire private state directory together. No listener is
 installed. Normal polling works independently.
 
+### Partial results and old records
+
+For a Batch that has not completed, read `batchProgress` through recovery,
+MCP Tasks or webhook reconciliation. It separates the reported file roles,
+completed and failed counts, and the unresolved remainder. Invalid counts or
+references remain unknown. `notStarted: null` means the status does not tell
+you which requests started. Inspect the input, output and error records by
+custom ID before selecting retries. An expired job can still have billable
+results. A completed handoff binds the input file as well. A legacy receipt
+missing this field requires a fresh read and explicit correction. Keep both
+receipts and check downstream effects before acknowledging the corrected one.
+
+A terminal page still has to agree with its supplied cursors. Check the
+root turn and the order of its timestamps. A program result needs the
+preceding matching call. An invalid time reminder or deadline cannot
+authorize a final handoff. UTC timestamps accept `Z` and `+00:00`.
+
 ## Choose a project credential
 
 Use the usual `OPENAI_API_KEY` for direct Node project calls or configure
@@ -196,6 +223,11 @@ receiver, use `compareVideoMarkers(expected, received, sessionId)` with
 ordered arrays of `{sessionId,marker,atMs}` and unique known markers.
 A match covers those samples alone. Keep receipt unverified when only
 sender stats or negotiated directions are available.
+
+Check any supplied expiry and state before sending audio or enabling source
+tracks. A closed session, an expired deadline or inconsistent identifiers stop
+input. Renew with a fresh confirmed session. Previously sent bytes cannot be
+recalled. The video sender owns only its cloned tracks.
 
 ## Local previews and audio planning
 
@@ -260,6 +292,15 @@ identity and cue alignment against the recording. Rendering is local.
   Read `admin.spend.retrieve` for the organization. For the project use
   `admin.projects.spend.retrieve` or `admin.projects.rates.list` with its
   ID. No spending threshold establishes remaining credit.
+
+Compare the parent, prompt cache key and TTL against every explicit echo.
+Supply a matching tier on a nonstandard price card. An unlabelled card
+cannot price a Fast observation. In `requests` each row must represent one
+request. Never pass an aggregate as a row. Saved Costs receipts must agree
+with the actual page tail and the next cursor. Pass opaque cursors unchanged.
+At the same observation time an explicit availability flag adds information
+to an otherwise identical balance. A simultaneous block or conflicting
+amount prevents a positive daily estimate.
 
 ## Watch services and access
 

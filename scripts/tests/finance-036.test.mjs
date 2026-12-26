@@ -4,6 +4,7 @@ import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {buildClient,runInvocation} from '../openai-agents.mjs';
+import {reviewCosts} from '../openai-review.mjs';
 import {cacheComparison,collectCosts} from '../openai-paired.mjs';
 import {estimateWork} from '../openai-workbench.mjs';
 import {balanceCapabilities,fundingReview} from '../openai-funding.mjs';
@@ -170,14 +171,14 @@ test('completed cost pagination is distinct from full daily coverage and a match
     async function read(kind){
         let page=0;
         const client=await sdk(async url=>{
-            const i=page++,q=new URL(url).searchParams;
+            const i=page++,q=new URL(url).searchParams,token=n=>kind==='opaque'?'Z2Vu/'+n+'+=':'cursor_'+n;
             assert.equal(q.get('bucket_width'),'1d');
-            assert.equal(q.get('page'),i?'cursor_'+i:null);
+            assert.equal(q.get('page'),i?token(i):null);
             const more=i<(kind==='missing'?1:kind==='merged'?0:2);
             const result={object:'organization.costs.result',project_id:projectId,api_source:'agents_api',
                 model_family:'gpt-6',completion_window:'8h',amount:{currency:'usd',value:[1.71,-0.56,0.07][i]},
                 list_amount:{currency:'usd',value:1}};
-            return Response.json({object:'page',has_more:more,next_page:more?'cursor_'+(i+1):null,
+            return Response.json({object:'page',has_more:more,next_page:more?token(i+1):null,
                 data:[{object:'bucket',start_time:startTime+i*seconds,end_time:kind==='merged'?plan.endTime:startTime+(i+1)*seconds,
                     results:kind==='empty'?[]:[result]}]},{headers:{'openai-organization':organization}});
         });
@@ -191,6 +192,7 @@ test('completed cost pagination is distinct from full daily coverage and a match
     }
     await assert.rejects(read('merged'),/daily width/);
     const ok=await read('full');
+    assert.equal((await read('opaque')).amount,1.22);
     assert.deepEqual([ok.pageCount,ok.paginationComplete,ok.complete,ok.amount,ok.difference],[3,true,true,1.22,1.78]);
 });
 
@@ -260,4 +262,61 @@ test('standalone stale platform or funding cache schedules refresh and local wit
     assert.equal(rebuilt.platform.funding.checked,at);
     assert.equal(rebuilt.platform.dates.beta,'2027-01-16');
     assert.equal(needsRefresh(rebuilt,at),false);
+});
+
+test('Batch rejects nested summaries and ambiguous flags before applying long context rates',()=>{
+    const pricing={model,mode:'batch',source:'fixture',currency:'USD',checkedAt,
+        perMillion:{input:1,cachedInput:0.05,output:5},longPerMillion:{input:2,cachedInput:0.1,output:7.5}};
+    const row=flags=>({model,pricing,mode:'batch',forecast:{inputTokens:300000,outputTokens:10000,...flags}});
+    for(const flags of [{singleRequest:false},{single_request:false},{singleRequest:'true'},{multiStep:0},{multi_step:true}]){
+        assert.throws(()=>estimateWork({requests:[row(flags)]}),/single-request/);
+    }
+    const half=row({inputTokens:150000,outputTokens:5000});
+    assert.equal(estimateWork({requests:[row({single_request:true})]}).estimatedTokenCost,0.675);
+    assert.equal(estimateWork({requests:[half,half]}).estimatedTokenCost,0.35);
+});
+
+test('cache comparison binds effective parent, key, TTL and price tier across the entire trial',()=>{
+    for(const mode of ['static-tools','configuration-update']){
+        const evidence=pair(mode);
+        for(const r of evidence.runs)for(const obj of [r.request,r.response]){
+            Object.assign(obj,{previous_response_id:'resp_parent',prompt_cache_key:'key',prompt_cache_options:{ttl:'30m'}});
+        }
+        assert.ok(cacheComparison(evidence).pairs[0].estimatedCostDeltaUSD!=null);
+        for(const field of ['previous_response_id','prompt_cache_key','prompt_cache_options']){
+            const mismatch=structuredClone(evidence);
+            mismatch.runs[1].response[field]=field==='prompt_cache_options'?{ttl:'12h'}:'other';
+            assert.throws(()=>cacheComparison(mismatch),/cache context/);
+        }
+        for(const r of evidence.runs){delete r.request.service_tier;r.response.service_tier='fast';}
+        assert.equal(cacheComparison(evidence).pairs[0].estimatedCostDeltaUSD,null);
+        evidence.prices.service_tier='fast';
+        assert.ok(cacheComparison(evidence).pairs[0].estimatedCostDeltaUSD!=null);
+    }
+});
+
+test('the same token evidence in either order supports the same daily decision',()=>{
+    const row={...grant,kind:'platform-balance',grantId:undefined,expiresAt:undefined};
+    const group={...row,kind:'daily-sharing',unit:'tokens',scopeId:projectId,remaining:1800,modelGroup:'group-one'};
+    const plan={unit:'tokens',estimatedAmount:1800,workload:'platform',scope:funds.scope,modelGroup:group.modelGroup,sharingEligible:true};
+    for(const flag of [undefined,false]){
+        const other={...row,available:flag};
+        for(const observations of [[row,other,group],[group,other,row]]){
+            assert.equal(fundingReview({...plan,observations},now).dailyCoverage.state,flag===false?'unknown':'estimated-fit');
+        }
+    }
+});
+
+test('Costs receipts cannot contradict the page tail or the opaque cursor',()=>{
+    const startTime=0,endTime=86400;
+    const usageQuery={startTime,endTime,bucketWidth:'1d',apiSource:'agents_api',projectIds:[projectId],
+        groupedBy:['project_id','model_family','api_source','completion_window'],filters:{}};
+    const receipt={action:'admin.usage.costs',credentialRoute:'openai-admin-api-key',httpStatus:200,usageQuery};
+    const data={object:'page',has_more:false,data:[]};
+    const testPage=pagination=>reviewCosts({organization,projectId,startTime,endTime,
+        pages:[{organization,receipt:{...receipt,pagination},data}]});
+    assert.equal(testPage({hasMore:false,state:'complete'}).paginationComplete,true);
+    for(const p of [{hasMore:true},{nextPage:'different'},{state:'next-page-available'},null]){
+        assert.throws(()=>testPage(p),/pagination/);
+    }
 });

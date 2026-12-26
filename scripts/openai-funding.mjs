@@ -210,8 +210,11 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
             r.estimateFits = null;
         }
     }
+    // At equal observation times, a missing availability flag cannot cancel
+    // an explicit one. A blocked or conflicting peer already vetoes a fit.
+    const rank = {conflicting:3,blocked:2,available:1,unknown:0};
     const totals = currentRows.filter(r => r.kind === 'platform-balance').sort((a,b) =>
-        Number(moment(b)-moment(a)) || Number(exactZonedTime(b.checkedAt)-exactZonedTime(a.checkedAt)) ||
+        Number(moment(b)-moment(a)) || rank[b.availability]-rank[a.availability] || Number(exactZonedTime(b.checkedAt)-exactZonedTime(a.checkedAt)) ||
         (a.source < b.source ? -1 : a.source > b.source ? 1 : Number(Boolean(b.dataAsOf))-Number(Boolean(a.dataAsOf))));
     const latest = totals.find(r => r.balanceState === 'observed') ?? totals.find(r => r.balanceState === 'estimated');
     let current = latest && latest.availability !== 'conflicting' ? latest : undefined;

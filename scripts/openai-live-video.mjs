@@ -40,8 +40,16 @@ export function checkMediaOptions(session){
 
 // The HTTP answer may contain only an ID. The active event must confirm
 // requested settings before a track carrying source data can be enabled.
+export function liveIdentity(id){
+    return typeof id==='string' && /^live_[A-Za-z0-9_-]{1,235}$/.test(id);
+}
+
 export function liveChoices(session,reported,partial=false){
     const problems=[];
+    if(reported.id!==undefined&&!liveIdentity(reported.id))problems.push('session-id');
+    if(reported.status!==undefined&&reported.status!=='active')problems.push('session-state');
+    if(reported.expires_at!==undefined&&(!Number.isSafeInteger(reported.expires_at)||
+        reported.expires_at<=Date.now()/1000))problems.push('session-expired');
     const owner=reported.delegation;
     if((!partial||owner!==undefined)&&((session.delegation?.type??'client')!==(owner==null?'client':owner.type)||
         (owner?.responses!==undefined&&owner.type!=='responses')||(owner?.decisions!==undefined&&owner.type!=='decisions')))
@@ -75,10 +83,23 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
     checkMediaOptions(requested);
     requested.store??=false;
     const pc=new RTCPeerConnection(),owned=[];
-    let closed=false,detach=()=>{};
+    let closed=false,detach=()=>{},timer,expires=Infinity;
+    function bindExpiry(snapshot){
+        if(snapshot.expires_at===undefined||closed)return;
+        // An omitted or later echo must not silently extend an earlier bound.
+        expires=Math.min(expires,snapshot.expires_at*1000);
+        clearTimeout(timer);
+        const expire=()=>{
+            const left=expires-Date.now();
+            if(left<=0)close();
+            else if(!closed)timer=setTimeout(expire,Math.min(left,2147483647));
+        };
+        expire();
+    }
     function close(){
         if(closed)return;
         closed=true;
+        clearTimeout(timer);
         detach();
         signal?.removeEventListener('abort',close);
         for(const track of owned){track.enabled=false;track.stop();}
@@ -102,13 +123,16 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
         function onMessage({data}){
             let e;
             try{e=JSON.parse(data);}catch{return failed();}
+            if(e&&Object.hasOwn(e,'session_id')&&(!liveIdentity(e.session_id)||
+                e.session_id!==(e.type==='session.started'?e.session?.id:confirmation?.id)))return failed();
             if(e?.type==='session.started'){
                 if(confirmation)return failed();
                 confirmation=e.session;
                 notify(confirmation);
             }
             if(e?.type==='session.updated'&&(!confirmation||!e.session||e.session.id!==confirmation.id||
-                liveChoices(requested,e.session).length))failed();
+                liveChoices(requested,e.session).length))return failed();
+            if(e?.type==='session.updated')bindExpiry(e.session);
             if(['session.closed','error','session.error'].includes(e?.type))failed();
         }
         events.addEventListener('message',onMessage);
@@ -127,13 +151,16 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
         await waitFor(pc.setRemoteDescription({type:'answer',sdp:answer.transport.sdp}),stop);
         check([audio,video].every(t=>['sendonly','sendrecv'].includes(t.currentDirection)),'Audio or video refused.');
         const sessionId=answer.session.id;
-        check(typeof sessionId==='string'&&sessionId.trim(),'Missing Live identity.');
+        check(liveIdentity(sessionId)&&(!Object.hasOwn(answer,'session_id')||answer.session_id===sessionId),'Missing Live identity.');
         const active=await waitFor(started,stop);
         stop.throwIfAborted();
         check(!closed&&active?.id===sessionId&&active.model===requested.model&&events.readyState==='open',
             'No matching session.started for Live video.');
         check(!liveChoices(requested,active).length,'Live configuration missing or different. Media disabled.');
         check(owned.every(track=>track.readyState==='live'),'Live input ended during setup.');
+        bindExpiry(answer.session);
+        bindExpiry(active);
+        check(!closed&&Date.now()<expires,'Expired Live session.');
         for(const track of owned)track.enabled=true;
         const confirmed={type:'session.started',id:sessionId,model:active.model,
             speechEagerness:active.speech_eagerness??null,store:active.store??null,
@@ -150,6 +177,7 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
             return {sessionId,state,frames,bytes,atMs:performance.now(),receiverContent:'unverified'};
         }
         return {sessionId,confirmed,events,sample,close,setVideoEnabled(enabled){
+            if(Date.now()>=expires)close();
             check(!closed&&typeof enabled==='boolean'&&owned[1].readyState==='live','Video stopped or invalid flag.');
             owned[1].enabled=enabled;
         }};

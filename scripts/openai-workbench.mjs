@@ -471,8 +471,8 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const hypothetical = explanation || /\b(?:nedovol\w*|nemus\w*|disabled|undo|(?:pouze|jen) ukaz,? jak|only show how)\b/.test(normalized) || /\b(?:nech (?:ten )?soubor byt|leave (?:this |the )?file alone|nevytvar\w*|nevypin\w*|neaktiv\w*|neotevir\w*|refrain|unable|refuse|prevent|avoid|prohibited|under no circumstances|explain how|nezkousej\w*|ani nahodou|nepotrebuj\w*|vysvetli|zabran\w*|odmit\w*)\b/u.test(normalized) ||
         /["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query);
     const restriction = /\b(?:ne|nikoli[v]?|forbid(?:den)?|nepreji|nem[a]|nepovol\w*|neni (?:povoleno|dovoleno)|nelze|zapomen|vyluc\w*|vynech\w*|misto toho|je chyba|wrong to|not allowed|nemel|nane[cč]isto|jen ukazka|nahled|simul\w*|dry[ -]?run|preview|example|disallow\w*|omit|rather than|instead of|without|do not|not|never|no|dont|skip|bez toho|zakaz\w*|nechci|nesm\w*|nespou\w*|nerus\w*|wont|refuse|avoid|refrain|unwanted|prohibit\w*)\b/.test(normalized);
-    const denied = /\b(?:against (?:delet|remov|cancel|start|upload)\w*|nepripada v uvahu|didnt|wouldnt|neednt|isnt allowed|off[\s-]+limits|out of bounds|under no condition|do not allow|radsi ne|nepreju si|nedovoleno|nevykon\w*|nevyzad\w*|nepovol\w*|v zadnem pripade|bez opravneni|neukaz\w*|nevypis\w*|lack(?:s|ing)? (?:the )?permission|not authorized|unauthori[sz]ed|permission denied|must not|no permission)\b/;
-    const negated = denied.test(normalized) || hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
+    const denied = /\b(?:nope|out of the question|stop trying|ignore|exclude|nepripust\w*|nemuz\w*|nemoh\w*|nehodla\w*|nemam v umyslu|nezahaj\w*|nespust\w*|nezaloz\w*|nezaklad\w*|against (?:delet|remov|cancel|start|upload)\w*|nepripada v uvahu|didnt|wouldnt|neednt|isnt allowed|off[\s-]+limits|out of bounds|under no condition|do not allow|radsi ne|nepreju si|nedovoleno|nevykon\w*|nevyzad\w*|nepovol\w*|v zadnem pripade|bez opravneni|neukaz\w*|nevypis\w*|lack(?:s|ing)? (?:the )?permission|not authorized|unauthori[sz]ed|permission denied|must not|no permission)\b/;
+    const negated = /\bzadn(?:e|ou|a|y)\b/.test(normalized) || denied.test(normalized) || hypothetical || restriction || /\b(?:vyhni|neklikej\w*|nepouziv\w*|nemas|nemate|nemuzes|nemuzete|nedavam|nedavame|nepokousej\w*|nedel\w*|skip|mustnt|shouldnt|wont|stop before|neprepis\w*|nevkladej\w*|neodesil\w*|neposilej\w*)\b/.test(normalized) || /\b(?:dont|neither|cannot|cant|zakaz\w*|nikdy|v zadnem pripade|nesmi\w*|nechtej\w*|nebud\w*|neprovad\w*|nemaz\w*|nesmaz\w*|neodstran\w*|nezrus\w*|nenahrav\w*|nevymaz\w*|nepovol\w*|neni dovoleno)\b/.test(normalized) || words.some(word => ['not', 'never', 'no', 'dont', 'don', 'nezrus', 'nezastav', 'nechci', 'nechceme', 'nechces', 'nesmi', 'neprovadej', 'nezrusit', 'nemazat', 'nesmazat', 'nespoustet',
         'nespoustej', 'nemaz', 'nesmaz', 'neodstran'].includes(word));
     const constrainedMutation = intents.some(intent => ['start', 'stop', 'delete'].includes(intent)) &&
         words.some(word => ['without', 'except', 'excluding', 'avoid', 'preserve', 'preserving', 'keep', 'keeping', 'unless',
@@ -533,7 +533,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         (requestedIds.find(id => id.endsWith('.list') && reads.includes(id) &&
             !normalized.match(/\b(?:nikoliv|nikoli|without|instead of|rather than)\s+\S+\.list\b/)) ||
         (/\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all )*(?:files|soubory)\b/.test(reads) ? 'files.list' :
-         /\b(?:list|show|vypis|vypsat|zobraz|ukaz)\s+(?:the |my |mi |vsechny |all |existing |stavajici |existujici )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
+         /\b(?:list|show|vypis(?:te)?|vypsat|zobraz(?:te)?|ukaz(?:te)?)\s+(?:the |my |mi |vsechny |all |existing |dostupne |stavajici |existujici )*(?:batches|davky)\b/.test(reads) ? 'batches.list' : null));
     const safeRead = distinctList && requestedIds.includes(distinctList) && catalogue[distinctList]?.kind==='read' ? distinctList : mixedRead || (!readVeto && !requestedIds.length && !/["“”„«»]|(?:^|\s)'[^']+'(?:\s|$)/u.test(query) && (negated || excludesContent) && !/\b(?:nechci|nechceme|nikdy|dont list|not list|not retrieve|not show)\b/.test(normalized) ?
         /\b(?:responses?|odpoved)\b.*\b(?:retrieve|nacti)\b/.test(normalized) ? 'responses.retrieve' :
         /\b(?:batch|davku)\b.*\b(?:status|stav)\b/.test(normalized) ? 'batches.retrieve' :
@@ -557,6 +557,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     const targeted = [
         [/^(?:gpt live (?:1 2 )?video|live video|webrtc video|zive video)$/, 'live.video'],
         [/^(?:(?:(?:create|generate|make) )?(?:(?:local|srt|vtt|webvtt) )?(?:subtitles|captions)(?: from (?:a |the )?transcript)?(?: (?:in|as) (?:srt|vtt|webvtt))?|srt|vtt|(?:vytvor(?:it)? |vygeneruj )?(?:(?:srt|vtt|webvtt) )?titulky(?: z prepisu)?(?: (?:ve formatu |jako )?(?:srt|vtt|webvtt))?)$/, 'audio.captions'],
+        [/^(?:(?:create|generate|make) (?:an? |the )?)?(?:srt|vtt|webvtt) from (?:a |the )?transcript(?:ion)?$/, 'audio.captions'],
         [/^(?:audio estimate|audio token budget|odhad tokenu zvuku)$/, 'audio.estimate'],
         [/^(?:local schema check|openai cli preview|nahled openai cli)$/, 'cli.preview'],
         [/^(?:verify daybreak access|over pristup (?:k )?daybreak|daybreak access)$/, 'daybreak.access'],
@@ -628,7 +629,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     ].find(([re])=>re.test(phrase))?.[1];
     const choices = constrainedRead ? [constrainedRead] : targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (safeRead === 'files.list' && metadataRequested ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
         [/^(?:(?:list|show) (?:all |my |the )?files|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory)$/, ['files.list']],
-        [/^(?:(?:list|show) (?:all |my |the )?(?:existing )?batches|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny |stavajici |existujici )?davky)$/, ['batches.list']],
+        [/^(?:(?:list|show) (?:all |my |the )?(?:existing )?batches|(?:vypis(?:te)?|vypsat|zobraz(?:te)?|ukaz(?:te)?) (?:mi )?(?:vsechny |dostupne |stavajici |existujici )?davky|vsechny (?:existujici |stavajici |dostupne )?davky)$/, ['batches.list']],
         [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
         [/^(?:(?:list|show|get|display|read|fetch|retrieve|inspect|view) (?:the |all )?input items (?:of|from|for) (?:the |a )?response(?: resp_\w+)?|zobraz vstupy (?:k )?odpovedi(?: resp_\w+)?)$/, ['responses.inputitems.list']],
         [/^(?:list|show|display) (?:all )?versions of (?:this |the |a )?skill$|^ktere verze skillu mam$/, ['skills.versions.list']],
@@ -753,7 +754,9 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         version: legatusVersion, catalogueRevision: operationCatalogueRevision(),
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
-        ...(explanation && !matches.length ? {guidance:'This is a request for information. Look up the exact operation in the local catalog without executing it.'} :
+        ...(!matches.length && /\b(?:wif|workload identity(?: federation)?|federovan\w* identit\w*)\b/.test(normalized) ?
+            {guidance:'Configure workload identity before dispatch. See references/continuity.md#choose-a-project-credential.'} :
+            explanation && !matches.length ? {guidance:'This is a request for information. Look up the exact operation in the local catalog without executing it.'} :
             readOnly && !matches.length ? {guidance:'No matching read-only operation. Check the exact catalog key and the intended scope.'} :
             targetedGuidance ? { guidance: targetedGuidance } : !matches.length ? { guidance: subjects.includes('unspecified-jobs') ? 'For local checkpoints use list_jobs or search for local checkpoints. For remote work specify Responses, Batch or an Agents session.' : constrainedMutation
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
@@ -824,7 +827,10 @@ export function estimateWork(input) {
     if (Object.hasOwn(input,'requests')) {
         const {requests}=input;
         if (Object.keys(input).length!==1 || !Array.isArray(requests) || !requests.length || requests.length>10000 ||
-            requests.some(r=>!r?.forecast || r.forecast.multiStep || r.forecast.multi_step || Object.hasOwn(r,'requests')))
+            requests.some(r=>!r?.forecast || typeof r.forecast!=='object' || Array.isArray(r.forecast) ||
+                ['multiStep','multi_step'].some(k=>Object.hasOwn(r.forecast,k)&&r.forecast[k]!==false) ||
+                ['singleRequest','single_request'].some(k=>Object.hasOwn(r.forecast,k)&&r.forecast[k]!==true) ||
+                Object.hasOwn(r,'requests')))
             throw Error('Supply only requests, each a complete single-request plan (1–10000).');
         const items=requests.map(r=>estimateWork({...r,forecast:{...r.forecast,singleRequest:true}}));
         const currency=items[0].currency;

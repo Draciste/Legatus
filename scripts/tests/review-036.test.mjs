@@ -36,13 +36,13 @@ async function fixture(t,plan=pr,wif=false){
     };
     const snapshot=p=>githubSnapshot(p,async url=>{
         const route=new URL(url).pathname.slice(('/repos/'+repository).length);
-        if(route==='/pulls/909')return Response.json({number:909,head:{sha:head},base:{sha:base,repo:run.repository},changed_files:2});
+        if(route==='/pulls/909')return Response.json({number:909,head:{sha:head},base:{sha:base,repo:run.repository,ref:state.ref},changed_files:2});
         if(route==='/pulls/909/files')return Response.json(state.files);
         if(route==='/compare/'+base+'...'+head)return Response.json({base_commit:{sha:base},merge_base_commit:{sha:merge}});
         if(route==='/actions/runs/17/attempts/4')return Response.json(state.attempt);
         if(route==='/actions/runs/17')return Response.json(state.latest);
         if(route==='/actions/runs/17/attempts/4/jobs')return Response.json({total_count:1,jobs:[{id:53,run_id:17,run_attempt:4,
-            head_sha:head,status:'completed',name:'Mac',conclusion:'failure',steps:[{name:'Run tests',number:8,conclusion:'failure'}]}]});
+            head_sha:head,status:'completed',name:'Mac',conclusion:'failure',steps:state.steps??[{name:'Run tests',number:8,conclusion:'failure'}]}]});
         if(route==='/actions/workflows/5/runs')return Response.json({workflow_runs:state.history});
         assert.fail(route);
     },null);
@@ -64,11 +64,11 @@ async function fixture(t,plan=pr,wif=false){
                 environment:body.environment,metadata:body.metadata,spend_control:body.spend_control,vault_ids:body.vault_ids};
             if(state.lost)throw Error('Connection lost after request');
             if(state.unauthorized)return Response.json({error:'denied'},{status:401});
-            return Response.json(state.session);
+            return Response.json({...state.session,...state.echo},{headers:state.headers});
         }
-        const turn={object:'agent.session.turn',session_id:'sess_a',agent_id:state.session.agent.id,id:'turn_a',status:'completed'};
+        const turn={object:'agent.session.turn',session_id:'sess_a',agent_id:state.session.agent.id,id:'turn_a',status:'completed',subagent_id:null};
         if(u.pathname.endsWith('/sessions/sess_a'))return Response.json({...state.session,...state.change?.(++state.reads)});
-        if(u.pathname.endsWith('/turns'))return Response.json({data:[turn],has_more:false});
+        if(u.pathname.endsWith('/turns'))return Response.json({data:[{...turn,...state.listed}],has_more:false});
         if(u.pathname.endsWith('/turns/turn_a'))return Response.json(turn);
         assert.ok(u.pathname.endsWith('/turns/turn_a/items'));
         const user={type:'message',role:'user',status:'completed',turn_id:turn.id,id:'msg_in',phase:null,
@@ -297,4 +297,40 @@ test('Daybreak distinguishes omitted, invalid and wrong programs and preserves c
         for(const change of [{project:'proj_else'},{checkedAt:new Date(now-300000).toISOString()}])
             assert.equal(inspect({observations:[...observations,{...other,...change}]}).state,'reported-eligible');
     }
+});
+
+test('the first review response cannot be contradicted by a clean GET or a manual resume',async t=>{
+    for(const plan of [pr,ci])for(const field of ['agent','agent_id','environment','metadata','vault_ids','spend_control','project']){
+        const f=await fixture(t,plan,true);
+        await f.rotate(300);
+        if(field==='project')f.headers={'OpenAI-Project':'proj_other'};
+        else f.echo={[field]:field==='spend_control'?{limit:19}:null};
+        await assert.rejects(f.approve(),/conflict/i);
+        await assert.rejects(f.resume({sessionId:'sess_a'}),/conflict/i);
+        assert.equal(f.posts.length,1);
+        assert.equal(f.reads,0);
+    }
+});
+test('newer CI success, duplicate steps, PR retarget and a contradictory turn stop approval or handoff',async t=>{
+    const f=await fixture(t,ci);
+    f.history=[{...run,run_attempt:5,conclusion:'success'}];
+    await assert.rejects(f.approve(),/Conflicting/);
+    f.history=[success,{...success,head_sha:base}];
+    await assert.rejects(f.approve(),/Conflicting/);
+    f.history=[success];
+    const step={number:8,conclusion:'failure',name:'test'};
+    for(const steps of [[step,step],[{...step,status:'in_progress'}]]){
+        f.steps=steps;
+        await assert.rejects(f.approve(),/CI step/);
+    }
+    assert.equal(f.posts.length,0);
+    const g=await fixture(t);
+    g.ref='trunk';
+    const preview=await g.call();
+    g.ref='stable';
+    await assert.rejects(g.call({approve:preview.digest}),/changed/);
+    assert.equal(g.posts.length,0);
+    g.ref='trunk';g.listed={status:'failed'};
+    const result=await g.call({approve:preview.digest});
+    assert.deepEqual([result.turnConflict,result.handoff],[true,undefined]);
 });

@@ -278,6 +278,8 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         // echo is permissible. An explicit, different parent is not.
                         if (Object.hasOwn(response, 'previous_response_id') && response.previous_response_id !== expectedParent)
                             throw pilotError('response_parent_mismatch');
+                        if (!terminal && Object.hasOwn(response,'model') && response.model!==model)
+                            row.earlyModelState='different-identifier';
                         if (terminal) {
                             if (response.status !== terminal) throw pilotError('response_status_mismatch');
                             row.elapsedMs = Math.round(performance.now() - startedAt);
@@ -313,7 +315,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         const disconnectedAt=performance.now();
                         const {measureRecovery}=await import('./openai-recovery.mjs');
                         row.recovery=await measureRecovery({resourceId:row.responseId,stored:common.store,disconnectedAt,expectedParent,
-                            conflictingWitness:['response_parent_mismatch','response_identity_mismatch'].includes(error.pilotCode),
+                            conflictingWitness:row.earlyModelState==='different-identifier'||['response_parent_mismatch','response_identity_mismatch'].includes(error.pilotCode),
                             project:recoveryProject,signal,expectedText,expectedModel:model},client);
                     }
                     if (error.streamTypeConflict) row.streamTypeConflict = error.streamTypeConflict;

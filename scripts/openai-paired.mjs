@@ -1,7 +1,7 @@
 import {isDeepStrictEqual as equal} from 'node:util';
 import {exactZonedTime} from './openai-json.mjs';
 import {toolsIssue,tierEvidence} from './openai-contracts.mjs';
-import {reviewCosts,decimalSum} from './openai-review.mjs';
+import {reviewCosts,decimalSum,costCursor} from './openai-review.mjs';
 import {responseHandoffIssue} from './openai-stream-integrity.mjs';
 import {rateBands,responseUsageIssue,tokenCharge} from './openai-response-usage.mjs';
 import {hash} from './openai-recovery.mjs';
@@ -78,7 +78,7 @@ export async function collectCosts({organization,projectId,startTime,endTime},cl
             catch(e){throw invalid(e.message);}
         }
         page=row.data?.next_page;
-        check(token(page)&&!seen.has(page),'Cannot verify the next page.');
+        check(costCursor(page)&&!seen.has(page),'Cannot verify the next page.');
         seen.add(page);
     }
     throw Error('Partial cost interval. Narrow the period.');
@@ -95,6 +95,16 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
     const bands=rateBands(baseline?.model,prices);
     check(!bands.invalid,'Invalid long-context price threshold.');
     const seen=new Set(),pairs=[],warnings=new Set();
+    // Compare explicit echoes across all pairs, including settings inherited
+    // by the provider. Missing response fields are not proof of a change.
+    const settings=new Map();
+    function observe(obj,key,name=key) {
+        if (!obj || !Object.hasOwn(obj,key)) return;
+        const value=obj[key];
+        check(value===null || (typeof value==='string' && !!value.trim()),'Invalid cache context.');
+        check(!settings.has(name)||settings.get(name)===value,'Conflicting cache context: '+name);
+        settings.set(name,value);
+    }
     for(let i=0;i<runs.length;i+=2){
         const [control,changed]=runs.slice(i,i+2);
         const {request:requestA}=control,{request:requestB}=changed;
@@ -125,6 +135,14 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
                 r.output.filter(o=>o.type==='message'&&o.role==='assistant'&&o.phase!=='commentary')
                 .flatMap(o=>o.content).map(c=>c.type==='output_text'?c.text:'\0').join('')===expected,
                 'Unmatched result, usage, model or answer.');
+            for(const obj of [request,r]){
+                observe(obj,'previous_response_id');
+                observe(obj,'prompt_cache_key');
+                if (obj.prompt_cache_options!=null) {
+                    check(typeof obj.prompt_cache_options==='object'&&!Array.isArray(obj.prompt_cache_options),'Invalid cache options.');
+                    observe(obj.prompt_cache_options,'ttl','prompt_cache_options.ttl');
+                } else if (Object.hasOwn(obj,'prompt_cache_options')) observe(obj,'prompt_cache_options','prompt_cache_options.ttl');
+            }
             seen.add(r.id);
             const details=usage.input_tokens_details,split=details.cache_write_tokens_details;
             const writes=details.cache_write_tokens;
@@ -134,6 +152,7 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
             const tier={};
             tierEvidence(tier,request,r);
             const tierConflict=tier.serviceTier?.state==='mismatch'||
+                (priced&&r.service_tier!=='default'&&prices.mode==null&&prices.service_tier==null)||
                 !['default','priority','fast','flex','ultrafast'].includes(r.service_tier)||
                 [prices?.mode,prices?.service_tier].some(t=>{
                     if(t===undefined)return false;

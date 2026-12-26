@@ -665,7 +665,7 @@ function validTool(item) {
 // The SDK permits null call_id on hosted tool search, so at most one such
 // search can be outstanding at once. Explicit IDs can be interleaved.
 const hostedOutputs=new Map([
-    ['clock_call','clock_call_output'],['tool_search_call','tool_search_output'],
+    ['program','program_output'],['clock_call','clock_call_output'],['tool_search_call','tool_search_output'],
     ['video_read_call','video_read_call_output'],['video_metadata_call','video_metadata_call_output']
 ]);
 const hostedResults=new Set(hostedOutputs.values());
@@ -679,7 +679,24 @@ function hostedKinds(output){
         if(!resultType&&!hostedResults.has(type))continue;
         const clock=type==='clock_call'||type==='clock_call_output';
         const search=type==='tool_search_call'||type==='tool_search_output';
-        if(!clock&&execution==='client')continue; // Client calls still require action.
+        if(type==='program'||type==='program_output'){
+            kinds.set(item,'tool-unverified');
+            if(!identified(item.id)||!identified(key))continue;
+            if(type==='program'){
+                if(identified(item.code)&&identified(item.fingerprint))pending.set(key,item);
+            }else if(pending.get(key)?.type==='program'){
+                kinds.set(item,returnedKind(item));
+                kinds.set(pending.get(key),'structured');
+                pending.delete(key);
+            }
+            continue;
+        }
+        if(!clock&&execution==='client'){
+            // Client calls need an action. A client result in the model's
+            // output, without a verified external call, cannot finish it.
+            if(!resultType)kinds.set(item,'tool-unverified');
+            continue;
+        }
         kinds.set(item,'tool-unverified');
         if(!identified(item.id)||!identified(key)&&!(search&&key===null)||
             execution!=='server'&&!(clock&&execution===undefined)||
@@ -707,6 +724,11 @@ export function responseHandoffIssue(response) {
     const issue=responseOutputIssue(response);
     if(issue)return issue;
     if(response?.status!=='completed')return 'empty-or-incomplete';
+    if(response.output.some(x=>x.type==='reasoning_deadline'||x.type==='current_time_reminder')){
+        const evidence={};
+        observeResponse(evidence,response,{});
+        if(evidence.toolEvidence?.state==='review')return 'tool-unverified';
+    }
     const kinds=responseOutputKinds(response,{requireHostedCalls:true});
     const unresolved=kinds.find(kind=>['tool-unverified','tool-failed','tool-pending','tool-call','approval-required'].includes(kind));
     if(unresolved)return unresolved;

@@ -81,6 +81,19 @@ export async function projectClient(project,env=process.env,transport=fetch) {
     return buildClient(key,fileURLToPath(new URL('./agents-sdk/',import.meta.url)),transport,null,identity,project);
 }
 
+export function confirmPage(page){
+    check(Array.isArray(page?.data)&&typeof page.has_more==='boolean','Invalid turn item page.');
+    for(const [name,item] of [['first_id',page.data[0]],['last_id',page.data.at(-1)]]){
+        if(Object.hasOwn(page,name))check(page[name]===(item?.id??null),'Unverified turn page cursor.');
+    }
+}
+
+export function rootTurn(turn){
+    if (turn?.subagent_id!==null) return false;
+    const times=[turn.created_at,turn.started_at,turn.completed_at].filter(v=>v!=null);
+    return times.every((v,i)=>Number.isSafeInteger(v)&&v>=0&&(!i||v>=times[i-1]));
+}
+
 async function bodyOf(promise){
     const res=await promise.asResponse();
     check(res.ok,'Remote read failed.');
@@ -102,11 +115,29 @@ function finalMessage(item,turn,requirePhase=false){
         Array.isArray(item.content)&&item.content.length>0&&item.content.every(c=>c?.type==='output_text'&&visibleText(c.text));
 }
 
+const file=id=>valid(id,/^file[-_][\w-]+$/);
+function partialBatch(data){
+    const files=[data.input_file_id,data.output_file_id,data.error_file_id];
+    const validCounts=!batchCountIssue(data,true);
+    const counts=validCounts?data.request_counts:null;
+    const validFiles=file(files[0])&&files.slice(1).every(v=>v==null||file(v))&&
+        new Set(files.filter(v=>v!=null)).size===files.filter(v=>v!=null).length;
+    return {
+        counts:counts&&{total:counts.total,completed:counts.completed,failed:counts.failed},
+        unresolved:counts?counts.total-counts.completed-counts.failed:null,
+        // A missing result alone never establishes that a request did not start.
+        notStarted:null,
+        files:validFiles?{input:files[0],output:files[1]??null,errors:files[2]??null}:null,
+        reviewRequired:!validCounts||!validFiles||Boolean(batchEvidenceIssue(data)),
+        next:'Inspect Batch output and error files before retrying individual requests.'
+    };
+}
+
 function batchIssue(data){
     const reason=batchEvidenceIssue(data)||batchCountIssue(data,true);
     if(reason)return reason;
-    const c=data.request_counts,file=id=>valid(id,/^file[-_][\w-]+$/);
-    if(!c.total || (data.input_file_id!=null&&!file(data.input_file_id)) ||
+    const c=data.request_counts;
+    if(!c.total || !file(data.input_file_id) ||
         (c.completed||data.output_file_id!=null)&&!file(data.output_file_id) ||
         (c.failed||data.error_file_id!=null)&&!file(data.error_file_id))return 'missing-or-invalid-file-references';
 }
@@ -119,7 +150,7 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         const sessions=client.beta.agents.sessions;
         const args={session_id:id};
         const t=await bodyOf(sessions.turns.retrieve(turn,args,opts));
-        check(t.id===turn&&t.session_id===id&&t.object==='agent.session.turn'&&t.subagent_id==null&&agentId(t.agent_id)&&
+        check(t.id===turn&&t.session_id===id&&t.object==='agent.session.turn'&&rootTurn(t)&&agentId(t.agent_id)&&
             ['queued','in_progress','waiting','completed','failed','cancelled'].includes(t.status),'Mismatched turn.');
         if(t.status!=='completed')return {id,turn,status:t.status};
         check(t.error==null,'Turn has error.');
@@ -127,7 +158,7 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         let cursor,inputMatched=false;
         for(let i=0;i<32;i++){
             const page=await bodyOf(sessions.turns.items.list(turn,{...args,limit:100,order:'asc',after:cursor},opts));
-            check(Array.isArray(page.data)&&typeof page.has_more==='boolean','Invalid turn item page.');
+            confirmPage(page);
             for(const item of page.data){
                 const legacyUser=item?.type==='message'&&item.role==='user'&&item.id===null;
                 check((legacyUser||itemId(item?.id)&&!seen.has(item.id))&&
@@ -173,9 +204,10 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         }else{
             const issue=batchIssue(data);
             if(issue)throw Error('Unverified batch result: '+issue);
-            result.result={output:data.output_file_id??null,errors:data.error_file_id??null,counts:data.request_counts};
+            result.result={input:data.input_file_id,output:data.output_file_id??null,errors:data.error_file_id??null,counts:data.request_counts};
         }
     }
+    if(object==='batch'&&!result.result)result.batchProgress=partialBatch(data);
     if(object==='agent.session')result.next='pin-turn-to-retrieve-output';
     return result;
 }
@@ -194,7 +226,7 @@ function invalidPrior(prior,plan,remote){
     if(resourceId.startsWith('batch_')){
         check(result&&typeof result==='object'&&!Array.isArray(result)&&Object.hasOwn(result,'output')&&
             Object.hasOwn(result,'errors')&&Object.hasOwn(result,'counts'),'No matching batch to correct.');
-        return batchIssue({status:prior.status,request_counts:result.counts,output_file_id:result.output,error_file_id:result.errors});
+        return batchIssue({status:prior.status,input_file_id:result.input,request_counts:result.counts,output_file_id:result.output,error_file_id:result.errors});
     }
     check(Array.isArray(result),'No matching output to correct.');
     if(turn){
@@ -209,6 +241,7 @@ function invalidPrior(prior,plan,remote){
 async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={}){
     const {project,resourceId,turnId:turn,acknowledge,supersedeDigest}=plan;
     const summary={project,resourceId,turnId:turn,status:remote.status,remoteStatusVerified:true,next:remote.next};
+    if(remote.batchProgress)summary.batchProgress=remote.batchProgress;
     const records=[...bindings];
     let ackKey;
     if(remote.result){

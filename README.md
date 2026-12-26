@@ -450,6 +450,14 @@ execution, delivery and verification visible as separate steps.
 [Code Interpreter](https://developers.openai.com/api/docs/guides/tools-code-interpreter) ·
 [Agents API](https://developers.openai.com/api/docs/guides/agents-api)
 
+### Reading a partial result
+
+[Recovery and review](references/continuity.md) distinguish a job that
+finished from a result ready for use. For interrupted or expired batches,
+inspect the counts and file references before retrying. Unresolved requests
+may already have started. New review approvals also check branch identity
+and conflicting session evidence.
+
 ## License and contributions
 
 Legatus is released under the [MIT License](LICENSE).

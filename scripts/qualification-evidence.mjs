@@ -25,7 +25,7 @@ export function inventory(load=read){
     }
     const ids=(prefix,count)=>Array.from({length:count},(_,i)=>prefix+String(i+1).padStart(2,'0'));
     const variants='04a 07a 08a 10a 13a 16a 17a 18a 19a 20a 21a 22a 25a 27a 32a 33a 34a 35a 38a 38b 39a'.split(' ').map(s=>'S'+s);
-    const expected=[...ids('S',40),...variants,...ids('O',36)];
+    const expected=[...ids('S',40),...variants,...ids('O',41)];
     if(!isDeepStrictEqual(Object.keys(scenarios).sort(),expected.sort()))throw Error('Scenario inventory changed.');
     return {scenarios,sources:Object.fromEntries(files.map(name=>[name,digest(load(name))]))};
 }

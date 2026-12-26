@@ -85,6 +85,9 @@ export function decimalSum(values) {
     return Number.isFinite(result)?result:null;
 }
 
+export const costCursor = value => typeof value==='string' && value.length>0 &&
+    value.length<=4096 && !/[\s\p{Cc}]/u.test(value);
+
 export function reviewCosts({pages,organization,projectId,startTime,endTime}){
     if(!known(organization)||!known(projectId)||!Number.isSafeInteger(startTime)||startTime<0||!natural(endTime)||
         endTime<=startTime||!Array.isArray(pages)||!pages.length)throw Error('Supply organization, projectId, Unix second range and saved cost pages.');
@@ -101,9 +104,18 @@ export function reviewCosts({pages,organization,projectId,startTime,endTime}){
             !Array.isArray(q.groupedBy)||!isDeepStrictEqual([...q.groupedBy].sort(),['api_source','completion_window','model_family','project_id'])||
             !q.filters||!keys(q.filters,[])||data?.object!=='page'||!Array.isArray(data.data) || typeof data.has_more!=='boolean')
             throw Error('Expected organization-bound, single-project Agents costs with matching query, no extra filters and verified pagination.');
+        if (Object.hasOwn(receipt,'pagination')) {
+            const p=receipt.pagination;
+            if (!p || typeof p!=='object' || Array.isArray(p) ||
+                (Object.hasOwn(p,'state') && p.state !== (data.has_more?'next-page-available':'complete')) ||
+                (Object.hasOwn(p,'hasMore') && p.hasMore!==data.has_more) ||
+                (Object.hasOwn(p,'nextPage') && p.nextPage!==(data.next_page??null)) ||
+                Object.hasOwn(p,'after'))
+                throw Error('Cost receipt pagination disagrees with the returned page.');
+        }
         const {page:token,...base}=q;
         if((token??null)!==cursor || i>0 && (!cursor||!isDeepStrictEqual(query,base)) ||
-            (data.has_more? !known(data.next_page)||cursors.has(data.next_page):data.next_page!=null))
+            (data.has_more? !costCursor(data.next_page)||cursors.has(data.next_page):data.next_page!=null))
             throw Error('Cost pages are repeated, missing, out of order or use different filters.');
         cursor=data.next_page??null; cursors.add(cursor); query=base;
         buckets.push(...data.data);

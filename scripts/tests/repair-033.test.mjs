@@ -343,6 +343,13 @@ test('file indexing checks the parent, count totals and failed item pagination',
     const list=filter=>wire('vectorstores.batches.files',{filter,vector_store_id},page,{id});
     assert.equal((await list('failed')).exit,0);
     assert.equal((await list('completed')).stage,'response-body');
+    const terminal=over=>wire('vectorstores.batches.files',{vector_store_id},{...page,has_more:false,...over},{id});
+    const [row]=page.data;
+    assert.equal((await terminal({first_id:row.id})).exit,0);
+    for(const over of [{first_id:'other'},{last_id:'other'},{data:[row,{...row,status:'completed'}]},
+        {data:[{...row,status:'unknown'}]},{data:[{...row,status:undefined}]}]){
+        assert.equal((await terminal(over)).stage,'response-body');
+    }
 });
 
 test('skill ZIP checks are local and do not publish partial or mismatched content',async()=>{

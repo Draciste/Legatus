@@ -14,6 +14,10 @@ When receiving a new update notice, briefly tell the user the component and the 
 Legatus submits work through the OpenAI API, tracks it, and brings the results
 back to Codex. Invoke it as `$legatus`.
 
+For an incomplete Batch, inspect `batchProgress` and reconcile individual
+IDs before retrying. Check [recovery and upgrade guidance](references/continuity.md)
+when a prior approval or a handoff conflicts with current evidence.
+
 ## Choose the local entry
 
 For updates or a version mismatch, [check the installation and the public release](references/releases.md). The direct Node runtime and the SDK selected by PowerShell can be inspected separately.

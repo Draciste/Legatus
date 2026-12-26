@@ -187,7 +187,11 @@
     "paired cost crosses the full input threshold on each side including cache hits and writes",
     "paired trials flag common tier drift and mismatched cards and reject variant changes across repeats",
     "standalone stale platform or funding cache schedules refresh and local withdrawal hides the old offer immediately",
-    "unknown tool kinds stop before SDK transport for definitions, references, removals and nested tools"
+    "unknown tool kinds stop before SDK transport for definitions, references, removals and nested tools",
+    "Batch rejects nested summaries and ambiguous flags before applying long context rates",
+    "cache comparison binds effective parent, key, TTL and price tier across the entire trial",
+    "the same token evidence in either order supports the same daily decision",
+    "Costs receipts cannot contradict the page tail or the opaque cursor"
   ],
   "scripts/tests/funding-and-provider.test.mjs": [
     "funding review keeps evidence with its own scope, time, unit and availability",
@@ -219,7 +223,8 @@
     "Discovery preserves explicit read constraints and local subtitle intent",
     "Live checks the effective configuration before sending PCM and after each update",
     "Live compares custom voice identity separately from built-in voice names",
-    "Timed captions preserve lexical boundaries and validate across segments in SRT and VTT"
+    "Timed captions preserve lexical boundaries and validate across segments in SRT and VTT",
+    "discovery separates denied writes, positive reads and workload setup in both languages"
   ],
   "scripts/tests/november-capabilities.test.mjs": [
     "cache comparison is opt-in and provider observations retain actual cache counts",
@@ -278,7 +283,10 @@
     "pilot binds a recovered GET to its exact WebSocket continuation, keeping any earlier contradiction",
     "process exit unlinks only its own active staging file, retaining receipts and unrelated or replaced names",
     "root turn recovery checks agent, SDK phase, visible text and exact review input before publication",
-    "the same signed delivery succeeds after a corrected tool read and binds only the usable output"
+    "the same signed delivery succeeds after a corrected tool read and binds only the usable output",
+    "recovery binds program results and times before publication and repairs a legacy bad reminder",
+    "partial Batch counts retain file roles and completed delivery includes the input file",
+    "completed turns bind both terminal cursors and every timestamp before publication"
   ],
   "scripts/tests/release-maintenance.test.mjs": [
     "dependency comparisons distinguish versions on either side without trusting optional tools",
@@ -400,7 +408,9 @@
     "an uncertain send or an SDK credential replay cannot create a second review",
     "patch bytes, path association and missing fragments bind approval, restart and receipts",
     "review recovery binds the user input, final phase and environment before accepting a supplied session ID",
-    "workload dispatch distinguishes local rejection, exchange denial and a possibly delivered write"
+    "workload dispatch distinguishes local rejection, exchange denial and a possibly delivered write",
+    "the first review response cannot be contradicted by a clean GET or a manual resume",
+    "newer CI success, duplicate steps, PR retarget and a contradictory turn stop approval or handoff"
   ],
   "scripts/tests/reviewer.test.mjs": [
     "review suggestions cover agreements, dissent and abstentions without regrading labels",

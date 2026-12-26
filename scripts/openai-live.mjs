@@ -18,7 +18,7 @@ function wellFormedTranscript(text, truncated) {
 }
 
 import { liveEvidence } from './openai-contracts.mjs';
-import { checkMediaOptions, liveChoices } from './openai-live-video.mjs';
+import { checkMediaOptions, liveChoices, liveIdentity } from './openai-live-video.mjs';
 export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
     checkMediaOptions(session??{});
@@ -81,7 +81,12 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
     signal.addEventListener('abort', abort, { once: true });
     failure.catch(() => {});
     const awaitSocket = pending => Promise.race([pending, failure]);
+    let expires=Infinity;
     const send = body => {
+        if(body.type==='session.input_audio.append'&&Date.now()>=expires){
+            formatRejected=true;
+            throw Object.assign(Error('Expired Live session. Audio stopped.'),{code:'LIVE_SESSION_EXPIRED'});
+        }
         signal.throwIfAborted();
         if (transportFailure) throw transportFailure;
         if (socket.readyState !== 1 || socket.bufferedAmount > 256 * 1024) {
@@ -161,8 +166,11 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                         throw Error('Unexpected Live session configuration sequence.');
                     if (modelId(body.session?.model)) receipt.reportedModel = modelId(body.session.model);
                     const id = body.session?.id;
-                    if (!/^live_[A-Za-z0-9_-]{1,235}$/.test(id ?? '') || (receipt.liveSessionId && receipt.liveSessionId !== id)) {
-                        throw Error('Live session identity is invalid.');
+                    if (!liveIdentity(id) || (receipt.liveSessionId && receipt.liveSessionId !== id)) {
+                        formatRejected=true;
+                        Object.assign(receipt,{reviewConfiguration:true,nextStep:'review',liveInputBytesSent:sentBytes,
+                            liveConfiguration:{state:'review',problems:['session-id']}});
+                        throw Object.assign(Error('Live session identity is invalid.'),{code:'LIVE_CONFIGURATION_UNCONFIRMED'});
                     }
                     receipt.liveSessionId = id;
                     liveEvidence(receipt,{session:effective},body);
@@ -179,6 +187,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                         throw Object.assign(Error('Live configuration missing or different. Audio stopped.'),
                             {code:'LIVE_CONFIGURATION_UNCONFIRMED'});
                     }
+                    if(body.session.expires_at!==undefined)expires=Math.min(expires,body.session.expires_at*1000);
                     reportedFormat = { type: reported.type, rate: reported.rate };
                     if(body.type==='session.started')start();
                 }

@@ -34,6 +34,10 @@ test('deadline evidence survives turn transitions, duplicates and clock regressi
     for(const sameOrEarlier of ['1239','123900000','123899999'])
         assert.equal(check([instant('123900','rd_1'),instant(sameOrEarlier)]).state,'review');
     assert.equal(check([instant('123900','rd_1'),instant('123900001')]).state,'observed');
+    const utc={...items[0],deadline:'2026-12-25T18:20:00+00:00'};
+    assert.equal(check([utc]).state,'observed');
+    for(const patch of [{id:undefined},{deadline:'2026-12-25T18:20:00+01:00'}])
+        assert.equal(check([{...utc,...patch}]).state,'review');
     assert.deepEqual(check(items).currentDeadline,{reason:'turn_start',deadline:items[2].deadline});
     assert.equal(check([items[2]]).state,'observed');
     for(const bad of [items[0],items[2],{...items[1],id:'rd_4'},{...items[0],reason:'other'}]){
@@ -48,8 +52,8 @@ test('video result binds interval, modalities and frame points to the same call'
     const frames=[{timestamp_seconds:1.5},{timestamp_seconds:3}],audio={start_seconds:1};
     function check(modalities,output,id=base.call_id){
         const r={};
-        observeResponse(r,{output:[{...base,type:'video_read_call',start_seconds:1,end_seconds:7,modalities},
-            {...base,type:'video_read_call_output',output,call_id:id}]},{});
+        observeResponse(r,{output:[{...base,id:'vc_1',file_id:'file_1',type:'video_read_call',start_seconds:1,end_seconds:7,modalities},
+            {...base,id:'vr_1',type:'video_read_call_output',output,call_id:id}]},{});
         return r.toolEvidence;
     }
     const ok=check(['frames','audio'],{frames,audio});
@@ -278,7 +282,7 @@ test('review follows one exact CI attempt or PR to its cited answer and checks d
                 session={...q,id:'sess_p',object:'agent.session',agent:{id:q.agent_id},status:'idle'};
                 return Response.json(session);
             }
-            const turn={object:'agent.session.turn',id:'turn_1',agent_id:session.agent.id,session_id:'sess_p',status:'completed'};
+            const turn={object:'agent.session.turn',id:'turn_1',subagent_id:null,agent_id:session.agent.id,session_id:'sess_p',status:'completed'};
             if(route.endsWith('/sessions/sess_p'))return Response.json(session);
             if(route.endsWith('/sessions/sess_p/turns'))return Response.json({data:extra?[turn,{...turn,id:'turn_late'}]:[turn],has_more:false});
             if(route.endsWith('/turns/turn_1'))return Response.json(turn);
@@ -540,7 +544,7 @@ test('Agents and Batch recovery distinguish a session state from a turn and outp
     const dir=await folder(t);
     const client=await sdk(async url=>new URL(url).pathname.endsWith('/sess_1')?
         Response.json({id:'sess_1',object:'agent.session',status:'idle'}):
-        Response.json({id:'batch_1',object:'batch',status:'completed',output_file_id:'file-ok',error_file_id:'file-err',
+        Response.json({id:'batch_1',object:'batch',status:'completed',input_file_id:'file-in',output_file_id:'file-ok',error_file_id:'file-err',
             request_counts:{total:2,completed:1,failed:1}}));
     const s=await recover({project,resourceId:'sess_1'},client,dir);
     assert.equal(s.next,'pin-turn-to-retrieve-output');

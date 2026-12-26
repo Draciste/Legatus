@@ -3,7 +3,7 @@ import { parseApiJson, exactZonedTime } from './openai-json.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const id=v=>typeof v==='string' && /^[A-Za-z0-9._-]{1,256}$/.test(v);
-const time=value=>typeof value==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value) &&
+const time=value=>typeof value==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|\+00:00)$/.test(value) &&
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,19)===value.slice(0,19);
 
 export function lifecycle(model,now=Date.now()){
@@ -138,7 +138,7 @@ export function observeResponse(receipt,response,params){
         if(type==='reasoning_deadline'){
             const previous=deadlines.at(-1);
             if(!time(item.deadline)||!['activated','updated','turn_start'].includes(item.reason)||
-               (item.id!=null&&!id(item.id))) issues.push('deadline');
+               !id(item.id)) issues.push('deadline');
             else if((item.id && seenDeadlines.has(item.id)) ||
                     (previous && (item.reason==='activated'||exactZonedTime(item.deadline)<exactZonedTime(previous.deadline)||
                      (previous.reason===item.reason && exactZonedTime(item.deadline)===exactZonedTime(previous.deadline))))) issues.push('deadline-order');
@@ -167,8 +167,9 @@ export function observeResponse(receipt,response,params){
             const {start_seconds:a,end_seconds:b,execution}=ref.item;
             const frames=item.output?.frames, audio=item.output?.audio;
             const requested=ref.item.modalities;
+            if(!id(ref.item.id)||!id(item.id)||ref.item.id===item.id)issues.push('video-identity');
             const source={fileId:ref.item.file_id??null,videoId:ref.item.video_id??null};
-            if((source.fileId!==null&&!id(source.fileId))||(source.videoId!==null&&!id(source.videoId))||
+            if((source.fileId===null)===(source.videoId===null)||(source.fileId!==null&&!id(source.fileId))||(source.videoId!==null&&!id(source.videoId))||
                 (item.file_id!=null&&item.file_id!==source.fileId)||(item.video_id!=null&&item.video_id!==source.videoId))
                 issues.push('video-source');
             const received=[...(Array.isArray(frames)&&frames.length?['frames']:[]),...(audio?['audio']:[])];
