@@ -4,6 +4,8 @@ import {mkdtemp,readFile,writeFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {run} from './invoke-fixture.mjs';
+import {createHash} from 'node:crypto';
+import {reviewSkill} from '../openai-acceptance.mjs';
 
 test('multipart accepts only uncontested acknowledgments and retains the File outcome separately',async()=>{
     const root=await mkdtemp(join(tmpdir(),'legatus-ack-'));
@@ -65,6 +67,32 @@ test('the entire skill directory, both local records and payload CRCs precede pu
     const check=async(zip,filename='check.zip')=>run('skills.versions.content.retrieve',request,
         {id:'123',outputFile:join(dir,filename)},()=>new Response(zip));
     try{
+        const digest=createHash('sha256').update(stored).digest('hex');
+        const outputFile=join(dir,'default.zip');
+        const current=expected_sha256=>run('skills.content.retrieve',{expected_sha256},{id:'skill_x',outputFile},()=>new Response(stored));
+        assert.equal((await current('0'.repeat(64))).exit,1);
+        assert.deepEqual(await readdir(dir),[]);
+        const ok=await current(digest);
+        assert.equal(ok.receipt.skillBundle.selection,'provider-default');
+        assert.equal(ok.receipt.skillBundle.comparison,'matched');
+        assert.deepEqual(await readFile(outputFile),stored);
+        await rm(outputFile);
+        const headers={'openai-project':'proj_fixture'};
+        const currentZip=await run('skills.content.retrieve',{expected_sha256:digest},{id:'skill_id',outputFile},()=>new Response(stored,{headers}));
+        const pinPath=join(dir,'pinned.zip');
+        const pinned=await run('skills.versions.content.retrieve',{...request,expected_sha256:digest},
+            {id:'1',outputFile:pinPath},()=>new Response(stored,{headers}));
+        const skill=await run('skills.retrieve',{},{id:'skill_id'},Response.json({object:'skill',id:'skill_id',default_version:'2',latest_version:'3'},{headers}));
+        const detail=await run('skills.versions.retrieve',request,{id:'1'},
+            Response.json({object:'skill.version',skill_id:'skill_id',id:'sv_1',version:'1'},{headers}));
+        const key={projectId:'proj_fixture',skillId:'skill_id',expectedSha256:digest,version:'1',pinned,skill,detail,current:currentZip};
+        const summary=reviewSkill(key);
+        assert.equal(summary.defaultVersion,'2');assert.equal(summary.pinnedVersion,'1');
+        assert.equal(summary.pinnedBytes,'matched');assert.equal(summary.currentBytes,'same');
+        assert.equal(reviewSkill({...key,expectedSha256:'0'.repeat(64)}).pinnedBytes,'mismatch');
+        assert.throws(()=>reviewSkill({...key,version:'2'}));
+        assert.throws(()=>reviewSkill({...key,pinned:currentZip}));
+        await rm(outputFile);await rm(pinPath);
         for(const archive of [stored,deflated]){
             const local=archive.indexOf('PK\x03\x04',1), central=archive.indexOf('PK\x01\x02');
             const second=archive.indexOf('PK\x01\x02',central+1);

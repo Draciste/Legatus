@@ -163,7 +163,7 @@ function Read-Checkpoint([IO.FileInfo]$File) {
         $identityClaims = @{}
         $inconsistent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($field in 'responseId','batchId','sessionId','fileId','observedFileId','scanId','inputFileId','containerId',
-            'uploadId','workspaceTriggerId','workspaceRunId','liveSessionId','originalResponseId','continuationResponseId','steerId',
+            'uploadId','workspaceTriggerId','workspaceRunId','workspaceAgentId','workspaceCreatedAt','workspaceConversationSha256','liveSessionId','originalResponseId','continuationResponseId','steerId',
             'automationId','outputFileId','errorFileId','projectHint','requestedModel','requestedEffort','reportedModel','reportedEffort','idempotencyKey','storeObserved') {
             $identityClaims[$field] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         }
@@ -257,6 +257,10 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 @('workspaceTriggerId', 'workspaceTriggerId'), @('workspaceRunId', 'workspaceRunId'),
                 @('workspaceStatusIssue', 'workspaceStatusIssue'), @('workspaceErrorCode', 'workspaceErrorCode'),
                 @('conversationLinkVerification', 'conversationLinkVerification'),
+                @('workspaceTimeVerification','workspaceTimeVerification'), @('workspaceAgentVerification','workspaceAgentVerification'),
+                @('workspaceContextIssue','workspaceContextIssue'), @('workspaceAnswer','workspaceAnswer'),
+                @('workspaceAgentId','workspaceAgentId'), @('workspaceCreatedAt','workspaceCreatedAt'),
+                @('workspaceConversationSha256','workspaceConversationSha256'),
                 @('modelVerification','modelVerification'), @('historyVerification','historyVerification'),
                 @('historyIssue','historyIssue'), @('previousResponseRequested','previousResponseRequested'),
                 @('previousResponseObserved','previousResponseObserved'), @('conversationRequested','conversationRequested'),
@@ -719,7 +723,18 @@ if ($WithNext) {
                 $remoteId = $job.workspaceTriggerId
                 $operation = 'workspace.status'
                 $parameters = @{ run_id = $job.workspaceRunId }
-                $hint = 'Check the recorded run with its Workspace Agent identity.'
+                $pin = @{ trigger_id = $job.workspaceTriggerId; run_id = $job.workspaceRunId }
+                if ($job.PSObject.Properties['workspaceAgentId'] -and $job.workspaceAgentId -cmatch '\Aagt_[\w-]{1,236}\z') {
+                    $pin.agent_id = $job.workspaceAgentId
+                }
+                if ($job.PSObject.Properties['workspaceCreatedAt'] -and $job.workspaceCreatedAt -cmatch '\A[1-9]\d{0,11}\z') {
+                    $pin.created_at = [long]$job.workspaceCreatedAt
+                }
+                if ($job.PSObject.Properties['workspaceConversationSha256'] -and $job.workspaceConversationSha256 -cmatch '\A[a-f0-9]{64}\z') {
+                    $pin.conversation_sha256 = $job.workspaceConversationSha256
+                }
+                if ($pin.Count -gt 2) { $parameters.expected = $pin }
+                $hint = 'Check the recorded run with its Workspace Agent identity. Status does not include the answer.'
             } elseif ($file) {
                 $remoteId = $file
                 $operation = 'files.retrieve'

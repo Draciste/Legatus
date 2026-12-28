@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import {operationCatalog,operationCatalogueRevision} from './openai-agents.mjs';
+import {inspectIndex} from './openai-interface-check.mjs';
 import {compactCatalog} from './openai-workbench.mjs';
 
 export function compareInterfaces(){
@@ -28,6 +29,7 @@ export function compareInterfaces(){
         return p.stdout.replace(/^\uFEFF/,'');
     }
     const actions=measure('module',()=>JSON.parse(JSON.stringify(operationCatalog())));
+    const provider=inspectIndex(actions,JSON.parse(readFileSync(new URL('./tests/http-routes.json',import.meta.url))));
     const cli=measure('cli',()=>JSON.parse(run(process.execPath,['scripts/openai-agents.mjs','catalog'])));
     const ps=measure('powershell',()=>JSON.parse(run('pwsh',['-NoProfile','-NonInteractive','-File','scripts/openai-agents.ps1','catalog'])));
     const index=new Map(compactCatalog().map(x=>[x.action,x]));
@@ -38,14 +40,16 @@ export function compareInterfaces(){
         assert.equal(entry.catalogueRevision,revision);
         assert.deepEqual(entry.actions,actions);
     }
-    for(const [id,facts] of Object.entries(actions))
+    for(const [id,facts] of Object.entries(actions)){
         for(const field of flags)assert.equal(index.get(id)?.[field],facts[field],id+' '+field);
+        assert.deepEqual(index.get(id).provider,facts.provider,id);
+    }
     const cases=[
         ['spusť diagnostiku selhání GitHub Actions','agent.review'],['spusť nezávislou revizi PR','agent.review'],
         ["I would rather you didn't delete files",null],['Cancel batch is off limits',null],
         ['OpenAI CI Diagnosis','agent.prepare'],['OpenAI Code Review','agent.prepare'],
         ['ověř doručení webhooku','webhook.review'],['bez mazání vypiš soubory','files.list'],
-        ...['admin.spend.retrieve','admin.projects.spend.retrieve','admin.projects.rates.list',
+        ...['inventory.review','cli.probe','cli.tokens','interfaces.check','interfaces.compare','work.plan','admin.spend.retrieve','admin.projects.spend.retrieve','admin.projects.rates.list',
             'responses.pilot','responses.create','batches.retrieve','live.create','live.video',
             'recipes.watch','funding.scan','costs.collect','cache.compare','remote.recover','agent.review',
             'daybreak.access','webhook.reconcile','audio.estimate','audio.captions','cli.preview'].map(id=>[id,id])
@@ -69,5 +73,5 @@ export function compareInterfaces(){
         if(!actions[id])assert.ok(first.summary?.trim(),id);
     }
     return {os:process.platform,arch:process.arch,node:process.version,version,actions:Object.keys(actions).length,
-        probes:cases.length,elapsedMs:ms,scope:'local-catalogue-only',meteredRequests:0};
+        provider,probes:cases.length,elapsedMs:ms,scope:'local-catalogue-only',meteredRequests:0};
 }

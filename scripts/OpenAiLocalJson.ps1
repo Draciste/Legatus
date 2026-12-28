@@ -217,3 +217,61 @@ function Set-OpenAiResponseScope($Receipt, [System.Text.Json.JsonElement]$Root, 
     elseif ($RequestHistory.Count -and $reported.Count) { $Receipt.historyVerification = 'matching' }
     elseif ($reported.Count) { $Receipt.historyVerification = 'observed' }
 }
+
+# Read a comparison separately from actual input token accounting.
+function Get-OpenAiCacheBaseline([System.Text.Json.JsonElement]$Root) {
+    $options = $field = [System.Text.Json.JsonElement]::new()
+    if (!$Root.TryGetProperty('prompt_cache_options',[ref]$options) -or $options.ValueKind -eq 'Null') { return }
+    if ($options.ValueKind -ne 'Object') { throw 'Invalid cache options.' }
+    Assert-OpenAiJsonMembers $options
+    if (!$options.TryGetProperty('comparison_response_id',[ref]$field) -or $field.ValueKind -eq 'Null') { return }
+    if ($field.ValueKind -ne 'String' -or $field.GetString() -cnotmatch '\Aresp_[A-Za-z0-9_-]{1,251}\z') {
+        throw 'Invalid cache baseline.'
+    }
+    return $field.GetString()
+}
+
+function Set-OpenAiCacheEvidence($Receipt,[System.Text.Json.JsonElement]$Root,$Expected) {
+    $field = $diag = [System.Text.Json.JsonElement]::new()
+    $seen = $Root.TryGetProperty('prompt_cache_diagnostics',[ref]$diag) -and $diag.ValueKind -ne 'Null'
+    try { $reported = Get-OpenAiCacheBaseline $Root } catch { $Receipt.cacheIssue = 'invalid-baseline'; return }
+    if (!$seen -and !$Expected -and !$reported) { return }
+    $Receipt.cacheBinding = if ($Expected -and $reported) {
+        if ($Expected -ceq $reported) { 'matched' } else { 'mismatch' }
+    } elseif ($Expected) { 'expected-only' } elseif ($reported) { 'reported-only' } else { 'unknown' }
+    if ($Expected) { $Receipt.cacheExpected = $Expected }
+    if ($reported) { $Receipt.cacheReported = $reported }
+    if ($Receipt.cacheBinding -notin 'matched','reported-only' -or $Receipt.responseId -ceq $reported) {
+        $Receipt.cacheIssue = 'unverified-baseline'
+    }
+    if (!$seen -or $diag.ValueKind -ne 'Object') { $Receipt.cacheIssue = 'missing-diagnostic'; return }
+    try { Assert-OpenAiJsonMembers $diag } catch { $Receipt.cacheIssue = 'ambiguous-diagnostic'; return }
+    foreach ($key in 'type','reason') {
+        if ($diag.TryGetProperty($key,[ref]$field) -and $field.ValueKind -eq 'String' -and
+            $field.GetString() -cmatch '\A[A-Za-z0-9_.-]{1,100}\z') { $Receipt['cache'+$key] = $field.GetString() }
+    }
+    if ($Receipt['cacheType'] -cnotin 'cache_miss','cache_hit','comparison_response_not_found','unavailable') {
+        $Receipt.cacheIssue = 'unknown-diagnostic'; return
+    }
+    if ($Receipt['cacheType'] -cne 'cache_miss') {
+        foreach ($key in 'reason','cache_missed_tokens','comparison_reusable_tokens') {
+            if ($diag.TryGetProperty($key,[ref]$field)) { $Receipt.cacheIssue = 'unexpected-miss-fields' }
+        }
+        return
+    }
+    if ($Receipt['cacheReason'] -cnotin 'model_changed','prompt_cache_key_changed','tools_changed','text_format_changed',
+        'reasoning_effort_changed','verbosity_changed','context_compacted','input_changed','service_tier_changed') {
+        $Receipt.cacheIssue = 'unverified-reason'
+    }
+    foreach ($key in 'cache_missed_tokens','comparison_reusable_tokens') {
+        $number = 0L
+        if (!$diag.TryGetProperty($key,[ref]$field)) {
+            if ($key -eq 'cache_missed_tokens') { $Receipt.cacheIssue = 'missing-count' }
+        } elseif ($field.ValueKind -ne 'Number' -or !$field.TryGetInt64([ref]$number) -or
+            $number -lt 0 -or $number -gt 9007199254740991L) { $Receipt.cacheIssue = 'invalid-count' }
+        else { $Receipt[$key] = $number }
+    }
+    if ($null -ne $Receipt['comparison_reusable_tokens'] -and $Receipt['cache_missed_tokens'] -gt $Receipt['comparison_reusable_tokens']) {
+        $Receipt.cacheIssue = 'missed-exceeds-comparison'
+    }
+}

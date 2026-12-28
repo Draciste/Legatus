@@ -12,7 +12,7 @@ export function inventory(load=read){
     const files=['.github/scripts/qualify-release.py','.github/scripts/test-release.py',
         'scripts/update/maintenance-tests.mjs','scripts/qualification-cases.json',
         'scripts/test-qualification.mjs','scripts/run-tests.mjs','scripts/qualification-recovery.mjs',
-        'scripts/qualification-interfaces.mjs','scripts/openai-runtime-qualification.mjs','scripts/qualification-evidence.mjs',
+        'scripts/qualification-interfaces.mjs','scripts/render-index.mjs','scripts/qualification-portable.mjs','scripts/openai-runtime-qualification.mjs','scripts/qualification-evidence.mjs',
         ...readdirSync(new URL('scripts/tests/',root),{recursive:true}).map(s=>'scripts/tests/'+s.replaceAll('\\','/'))
             .filter(s=>/\.(?:mjs|ps1|json)$/.test(s))].sort();
     const scenarios={};
@@ -20,13 +20,13 @@ export function inventory(load=read){
         if(!/^\|\s*[SO]\d/.test(line))continue;
         const cells=line.split('|').map(s=>s.trim());
         const id=cells[1];
-        if(!/^[SO]\d\d[a-z]?$/.test(id)||Object.hasOwn(scenarios,id)||cells.length!==5||cells[4]||
+        if(!/^[SO](?:\d\d|[1-9]\d{2,})[a-z]?$/.test(id)||Object.hasOwn(scenarios,id)||cells.length!==5||cells[4]||
             cells[2].length<10||cells[3].length<10)throw Error('Missing or ambiguous scenario '+id);
         scenarios[id]=digest(cells[2]+'\n'+cells[3]);
     }
     const ids=(prefix,count)=>Array.from({length:count},(_,i)=>prefix+String(i+1).padStart(2,'0'));
     const variants='04a 07a 08a 10a 13a 16a 17a 18a 19a 20a 21a 22a 25a 27a 32a 33a 34a 35a 38a 38b 39a'.split(' ').map(s=>'S'+s);
-    const expected=[...ids('S',40),...variants,...ids('O',69)];
+    const expected=[...ids('S',40),...variants,...ids('O',102)];
     if(!isDeepStrictEqual(Object.keys(scenarios).sort(),expected.sort()))throw Error('Scenario inventory changed.');
     return {scenarios,sources:Object.fromEntries(files.map(name=>[name,digest(load(name))]))};
 }

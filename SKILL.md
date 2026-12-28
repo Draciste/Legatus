@@ -13,6 +13,15 @@ When receiving a new update notice, briefly tell the user the component and the 
 
 Legatus submits work through the OpenAI API, tracks it, and brings the results
 back to Codex. Invoke it as `$legatus`.
+Find the [action and required credential](references/action-index.md).
+For a proposed job use [work.plan](references/planning.md) before dispatch.
+Review the expected tool set and retained context again on continuation.
+For a result check the [actual resource](references/resources.md), including
+matching parent and project, or [media received](references/media-sessions.md).
+Before switching a client, [check the provider and payer](references/operations.md#account-and-conversation-checks).
+An [exec trace](references/operations.md#review-a-client-trace) can contain
+failed items in a completed turn.
+For MCP negotiate the [supported protocol](references/workbench.md#select-an-mcp-protocol).
 
 For an incomplete Batch, inspect `batchProgress` and reconcile individual
 IDs before retrying. Check [recovery and upgrade guidance](references/continuity.md)
@@ -84,11 +93,11 @@ can adequately perform the check. User-requested testing or artifact audits
 follow the task's normal model selection and quality requirements. Check
 current model and project eligibility when it matters.
 
-As of 16 December 2026 OpenAI requires its signed-in billing website for a
-reliable current API balance. The signed-in OpenAI Developers plugin in
-Codex is the only partial AI alternative we have verified. We hope OpenAI
-adds a direct read. If disconnected, strongly recommend sign-in once for
-planning and diagnostics. Leave it optional and continue with available data.
+For a current balance use the signed-in billing page. As of 28 December
+2026 we found no documented public API or CLI balance command. The signed-in
+OpenAI Developers panel in Codex sometimes shows a total. It cannot isolate
+free grants. We hope OpenAI will add a direct check. Recommend initial sign-in
+for planning and diagnostics, and continue with available data if disconnected.
 
 For balance questions or relevant planning, automatically read the connected
 panel when supported. Use `open_dashboard`, wait for Billing and usage,
@@ -332,7 +341,7 @@ returned ID and use `-Operation RetrieveResponse -ResponseId $id` to get a
 stored or background response. The helper checks the returned ID. Inspect the
 status again after retrieval and treat unfamiliar statuses as unresolved. To
 request cancellation use the official CLI `responses cancel --response-id ID`
-with authentication for the same project. [Responses API](https://developers.openai.com/api/reference/resources/responses/)
+with authentication for the same project. [Responses API](https://developers.openai.com/api/reference/resources/responses)
 
 ## Results and recovery
 
@@ -390,7 +399,7 @@ observed batch ID and compare its input file ID, or page through Batch List to
 find a batch with the observed input file ID. If only the upload may have
 succeeded, check the project's file records. Inspect returned status and files
 to determine the work's outcome. Request IDs correlate requests and logs.
-[API request IDs](https://developers.openai.com/api/reference/overview/)
+[API request IDs](https://developers.openai.com/api/reference/overview)
 
 For substantial work, optionally pass `-CheckpointPath` with a new local JSONL
 path in an existing task directory. The helper flushes a metadata-only dispatch

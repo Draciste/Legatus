@@ -13,6 +13,7 @@ param(
     [string]$StableInstructionsPath,
     [Parameter(DontShow = $true)][string]$StableInstructionsText,
     [switch]$CountFromResponse,
+    [string]$ExpectedCacheBaseline,
     [string]$OutputFile,
     [string]$OutputDirectory,
     [string]$EventFile,
@@ -46,7 +47,7 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Use PowerShell 7.2 or
 if (!$IsWindows -and $CredentialSource -eq 'WindowsCredentialManager') { throw 'Windows Credential Manager is unavailable on this platform.' }
 if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select a filesystem working directory.' }
 $actionName = $Action.ToLowerInvariant()
-if ($CountFromResponse -and $actionName -ne 'responses.inputtokens') {
+if ($CountFromResponse -and $actionName -notin 'responses.inputtokens','responses.multiagent.inputtokens') {
     throw 'CountFromResponse applies only to responses.inputtokens.'
 }
 if ($actionName -eq 'update') {
@@ -64,9 +65,7 @@ if ($ClientRequestId -and $actionName -notin 'responses.create','responses.multi
 $hasStableText = $PSBoundParameters.ContainsKey('StableInstructionsText')
 if ($StableInstructionsPath -and $hasStableText) { throw 'Supply stable instructions by path or as an existing snapshot.' }
 $workspace = $actionName -in 'workspace.trigger', 'workspace.status'
-$admin = $actionName -in 'admin.spend.retrieve','admin.projects.spend.retrieve','admin.projects.rates.list','admin.usage.audio_speeches','admin.usage.audio_transcriptions','admin.usage.code_interpreter_sessions','admin.usage.decisions','admin.usage.embeddings','admin.usage.file_search_calls','admin.usage.images','admin.usage.moderations','admin.usage.vector_stores','admin.usage.web_search_calls','admin.usage.completions','admin.usage.costs','admin.health.alerts.retrieve','admin.projects.health.alerts.retrieve',
-    'admin.projects.modelpermissions.retrieve','admin.projects.hostedtoolpermissions.retrieve','admin.projects.tier.retrieve','admin.projects.retention.retrieve','admin.projects.keyexpiry.retrieve','admin.projects.health.rules.list','admin.health.rules.list',
-    'admin.projects.watermark.retrieve','admin.watermark.retrieve'
+$admin = $actionName -cmatch '\Aadmin\.'
 if ($admin -and $CredentialSource -eq 'WindowsCredentialManager') {
     throw 'Admin API reads require OPENAI_ADMIN_KEY in the process environment.'
 }
@@ -82,10 +81,10 @@ if ($RuntimeManifestDirectory -and !$offline) { throw 'Alternate runtime manifes
 if ($actionName -eq 'version') {
     return (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'RELEASE.json') -Raw -Encoding utf8)
 }
-if ($actionName -eq 'responses.pilot' -and ($Id -or $InputFile -or $InputMediaType -or $StableInstructionsPath -or $hasStableText -or
+if ($actionName -in 'responses.pilot','responses.lanes' -and ($Id -or $InputFile -or $InputMediaType -or $StableInstructionsPath -or $hasStableText -or
         $OutputFile -or $OutputDirectory -or $EventFile -or $IdempotencyKey -or $StopOnTurn -or $TurnId -or $PollSeconds -or
         $IncludeApiMessage -or $TimeoutSeconds -gt 3600)) {
-    throw 'The synthetic pilot takes model/turns/order, optional checkpoint/project, and a local timeout up to 3600 seconds.'
+    throw 'This WebSocket action takes a request, optional checkpoint/project hint and a local timeout up to 3600 seconds.'
 }
 $maxRequestBytes = 16MB
 $rawRequest = $null
@@ -118,7 +117,7 @@ if ($PSBoundParameters.ContainsKey('Json') -or $PSBoundParameters.ContainsKey('R
 if ($null -eq $Request) { $Request = @{} }
 if (!$TimeoutSeconds) {
     $TimeoutSeconds = if ($actionName -eq 'responses.pilot') { 120 } elseif ($actionName -in 'sessions.events.stream', 'sessions.create', 'responses.create',
-        'responses.retrieve', 'responses.multiagent.create', 'responses.multiagent.retrieve', 'responses.steer', 'batches.wait', 'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
+        'responses.retrieve', 'responses.multiagent.create', 'responses.multiagent.retrieve', 'responses.steer','responses.lanes', 'batches.wait', 'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
         'uploads.transfer', 'live.audio','realtime.speech') { 600 } else { 60 }
 }
 
@@ -157,6 +156,7 @@ $context = [ordered]@{
     pollSeconds = $PollSeconds
     timeoutSeconds = $TimeoutSeconds
 }
+if ($PSBoundParameters.ContainsKey('ExpectedCacheBaseline')) { $context.expectedCacheBaseline = $ExpectedCacheBaseline }
 $payload = ConvertTo-Json -InputObject $context -Depth 64 -Compress -WarningAction Stop
 $payloadBytes = [Text.Encoding]::UTF8.GetByteCount($payload)
 if ($payloadBytes -gt 36MB) { throw 'Encoded SDK invocation exceeds the 36 MiB local transport limit.' }
@@ -190,7 +190,8 @@ $start.ArgumentList.Add($entry)
 $start.ArgumentList.Add($sdk)
 Clear-OpenAiChildEnvironment $start -Sdk
 if (!$offline) {
-    $wifNames = @('LEGATUS_WIF_PROVIDER','LEGATUS_WIF_ACCOUNT','LEGATUS_WIF_PROJECT','LEGATUS_WIF_TOKEN_FILE','LEGATUS_WIF_TYPE')
+    $wifNames = @('LEGATUS_WIF_PROVIDER','LEGATUS_WIF_ACCOUNT','LEGATUS_WIF_PROJECT','LEGATUS_WIF_TOKEN_FILE','LEGATUS_WIF_TYPE',
+        'LEGATUS_WIF_ISSUER','LEGATUS_WIF_AUDIENCE','LEGATUS_WIF_SUBJECT')
     $wif = !$admin -and !$workspace -and @($wifNames | Where-Object { $null -ne [Environment]::GetEnvironmentVariable($_) }).Count -gt 0
     if ($wif -and $CredentialSource -eq 'WindowsCredentialManager') { throw 'Choose one credential route.' }
     $useWindowsStore = !$wif -and !$admin -and $IsWindows -and ($CredentialSource -eq 'WindowsCredentialManager' -or

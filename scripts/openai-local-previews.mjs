@@ -50,7 +50,7 @@ export async function previewCli({action,request},file,run=spawnSync){
     }finally{await rm(dir,{recursive:true,force:true,maxRetries:3});}
 }
 
-export function estimateAudio({model,clips}){
+export function estimateAudio({model,clips,response,expectedId}){
     check(model==='gpt-6.3-astra'&&Array.isArray(clips)&&clips.length&&clips.length<=512,
         'Use the supported Responses model and all clips retained in context.');
     let durationMs=0,decoded=0,known=true;
@@ -76,7 +76,17 @@ export function estimateAudio({model,clips}){
     }
     if(!known)issues.push({reason:'unknown-decoded-size'});
     if(decoded>64*MiB)issues.push({reason:'decoded-limit'});
-    return {model,durationMs,approximateContextTokens:Math.ceil(durationMs/100),
+    let observation;
+    if(response!==undefined) {
+        const reported=response?.usage?.input_tokens_details?.audio_tokens;
+        const id=typeof expectedId==='string'&&/^resp_[A-Za-z0-9_-]+$/.test(expectedId) && response?.id===expectedId;
+        const ok=id&&response.model===model&&response.status==='completed'&&response.object==='response'&&
+            Number.isSafeInteger(reported)&&reported>=0 && Number.isSafeInteger(response.usage.input_tokens) && reported<=response.usage.input_tokens;
+        observation={state:ok?'compared':'unverified',audioTokens:ok?reported:null,
+            deltaFromApproximateContext:ok?reported-Math.ceil(durationMs/100):null,
+            basis:'response-input-audio-tokens',clipIdentityVerified:false};
+    }
+    return {model,durationMs,...(observation?{observation}:{}),approximateContextTokens:Math.ceil(durationMs/100),
         approximateInputPriceUnits:Math.ceil(durationMs/50),includesAudioMultiplier:true,scope:'audio-only-before-cache',
         serviceAcceptance:'unverified',actualCharge:null,issues,
         state:issues.some(i=>!i.reason.startsWith('unknown'))?'over-limit':issues.length?'unknown':'within-supplied-bounds'};

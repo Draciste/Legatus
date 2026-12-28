@@ -6,7 +6,9 @@ import {isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {compareVideoMarkers} from '../openai-live-video.mjs';
 
-const [entry,channel]=process.argv.slice(2);
+const [entry,channel,ending='conflict',mode='standard']=process.argv.slice(2);
+assert.ok(['standard','negotiated'].includes(mode));
+assert.ok(['conflict','finish'].includes(ending));
 if(!entry||!isAbsolute(entry)||channel&&!['chrome','msedge','chromium'].includes(channel))
     throw Error('Provide the absolute path to the Playwright index.mjs and optionally chrome, msedge or chromium.');
 const {chromium}=await import(pathToFileURL(entry).href);
@@ -15,7 +17,7 @@ const browser=await chromium.launch({headless:true,channel});
 try{
     const page=await browser.newPage();
     await page.route(/^https?:/,route=>route.abort());
-    const evidence=await page.evaluate(async url=>{
+    const evidence=await page.evaluate(async ([url,ending,mode])=>{
         const {connectLiveVideo}=await import(url);
         const delay=n=>new Promise(r=>setTimeout(r,n));
         const canvas=document.createElement('canvas'),receiver=document.createElement('video');
@@ -26,29 +28,67 @@ try{
         const sample=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
         const peer=new RTCPeerConnection({iceServers:[]});
         const audio=new AudioContext(),silence=audio.createMediaStreamDestination();
+        const reply=audio.createMediaStreamDestination(),signal=audio.createBufferSource();
+        const buffer=audio.createBuffer(1,audio.sampleRate,audio.sampleRate);
+        const values=buffer.getChannelData(0);
+        let seed=183;
+        for(let i=0;i<values.length;i++){
+            seed=(seed*16807)%2147483647;
+            values[i]=(seed/2147483647-0.5)*0.4;
+        }
+        signal.buffer=buffer;signal.loop=true;
+        signal.connect(reply);signal.start();
         const audioTrack=silence.stream.getAudioTracks()[0],videoTrack=canvas.captureStream(20).getVideoTracks()[0];
         let call,channel;
         const now=()=>Math.floor(performance.now());
         const session={id:'live_loop',model:'gpt-live-1.2',store:false,status:'active'};
-        peer.ondatachannel=event=>{
+        const dcid=mode==='negotiated'?4:undefined;
+        const open=event=>{
             channel=event.channel;
             const start=()=>channel.send(JSON.stringify({type:'session.started',session}));
             if(channel.readyState==='open')start();
             else channel.addEventListener('open',start,{once:true});
         };
+        if(dcid===undefined)peer.ondatachannel=open;
+        else open({channel:peer.createDataChannel('oai-events',{negotiated:true,id:dcid})});
         peer.ontrack=({track})=>{
             if(track.kind!=='video')return;
             receiver.srcObject=new MediaStream([track]);
             receiver.play().catch(()=>{});
         };
         async function exchange({transport}){
+            if(transport.dcid!==dcid)throw Error('Incorrect Live dcid');
             await peer.setRemoteDescription({type:'offer',sdp:transport.sdp});
+            peer.addTrack(reply.stream.getAudioTracks()[0]);
             await peer.setLocalDescription(await peer.createAnswer());
             for(let i=0;i<100&&peer.iceGatheringState!=='complete';i++)await delay(35);
             return {session:{id:session.id},transport:{type:'webrtc',sdp:peer.localDescription.sdp}};
         }
         try{
-            call=await connectLiveVideo({audioTrack,videoTrack,exchange});
+            call=await connectLiveVideo({audioTrack,videoTrack,exchange,dcid});
+            if(dcid!==undefined&&(call.events.id!==dcid||!call.events.negotiated||call.confirmed.dcid!==dcid))throw Error('Lost channel');
+            await audio.resume();
+            const incoming=call.receivedAudioTrack;
+            if(!incoming||incoming===audioTrack)throw Error('Missing incoming audio');
+            const analyser=audio.createAnalyser(),silencer=audio.createGain();
+            silencer.gain.value=0;
+            const player=document.createElement('audio');
+            player.muted=true;
+            player.srcObject=new MediaStream([incoming]);
+            document.body.append(player);
+            await Promise.race([player.play(),delay(5000).then(()=>{throw Error('Receiver did not start');})]);
+            const source=audio.createMediaStreamSource(player.srcObject);
+            source.connect(analyser).connect(silencer).connect(audio.destination);
+            const samples=new Float32Array(analyser.fftSize);
+            let peak=0;
+            for(let i=0;i<100&&peak<0.03;i++){
+                await delay(25);
+                analyser.getFloatTimeDomainData(samples);
+                peak=Math.max(peak,...samples);
+            }
+            const returned=Array.from((await peer.getStats()).values()).find(x=>x.type==='outbound-rtp'&&x.kind==='audio');
+            player.pause();player.srcObject=null;player.remove();
+            source.disconnect();analyser.disconnect();silencer.disconnect();
             const expected=[],received=[],outbound=[];
             for(const [marker,rgb,on] of [['blue',[0,0,255],true],['paused',[0,0,0],false],['red',[255,0,0],true]]){
                 call.setVideoEnabled(on);
@@ -73,20 +113,38 @@ try{
             const inbound=stats.find(x=>x.type==='inbound-rtp'&&x.kind==='video');
             const codec=stats.find(x=>x.id===inbound?.codecId)?.mimeType;
             const update=JSON.stringify({type:'session.updated',session}).replace('"store":false','"store":true,"st\\u006fre":false');
-            channel.send(update);
+            let observed,finish;
+            if(ending==='finish'){
+                channel.addEventListener('message',({data})=>{
+                    const event=JSON.parse(data);
+                    if(event.type==='session.close')channel.send(JSON.stringify({type:'session.closed',session,
+                        client_event_id:event.event_id,event_id:'close',reason:'close_requested',usage:{seconds:4,video_seconds:3}}));
+                });
+                call.events.addEventListener('message',({data})=>{observed=JSON.parse(data);});
+                finish=await call.finish();
+            }else channel.send(update);
             for(let i=0;i<100&&(await call.sample()).state!=='closed';i++)await delay(35);
-            return {expected,received,outbound,codec,update,after:await call.sample(),originals:[audioTrack.readyState,videoTrack.readyState]};
+            return {expected,received,outbound,codec,update,peak,mode,dcid,replyBytes:returned?.bytesSent,ended:call.receivedAudioTrack===null,
+                observed,finish,after:await call.sample(),originals:[audioTrack.readyState,videoTrack.readyState]};
         }finally{
             call?.close();
             peer.close();
             receiver.srcObject=null;
+            signal.stop();reply.stream.getAudioTracks()[0].stop();
             videoTrack.stop();audioTrack.stop();
             await audio.close();
         }
-    },'data:text/javascript;base64,'+source.toString('base64'));
+    },['data:text/javascript;base64,'+source.toString('base64'),ending,mode]);
     console.log(JSON.stringify({browser:browser.version(),...evidence}));
     assert.equal(evidence.codec?.toLowerCase(),'video/h264');
     assert.equal(evidence.after.state,'closed');
+    assert.ok(evidence.peak>0.03&&evidence.ended&&evidence.replyBytes>0);
+    if(ending==='finish'){
+        assert.ok(evidence.finish.closedByService&&evidence.finish.requestedCloseConfirmed);
+        assert.equal(evidence.observed?.type,'session.closed');
+        assert.deepEqual(evidence.observed.usage,{seconds:4,video_seconds:3});
+        assert.deepEqual(evidence.finish.usage.counters,evidence.observed.usage);
+    }
     assert.deepEqual(evidence.originals,['live','live']);
     assert.ok(evidence.outbound.some(x=>x.frames>0&&x.bytes>0&&x.state==='sending'));
     assert.equal(evidence.received.length,3);

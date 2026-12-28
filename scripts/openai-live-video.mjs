@@ -71,7 +71,98 @@ function voiceKey(voice){
     if(typeof voice?.id==='string'&&voice.id.trim())return 'id:'+voice.id;
     return null;
 }
+const validGain=v=>Number.isFinite(v)&&v>=-12&&v<=12;
+export function gainEvidence(session,reported) {
+    const requested=session.audio?.output?.gain_db, got=reported?.audio?.output?.gain_db;
+    const state=got===undefined?(requested===undefined?'default':'unconfirmed'):
+        !validGain(got)?'invalid':got===(requested??0)?'matched':'mismatch';
+    return {state,requested:requested??null,reported:validGain(got)?got:null,measured:false};
+}
+
+// Cumulative counters on one ordered connection. Video is a separate,
+// overlapping meter. Do not assign zero to an omitted component.
+export function liveMeter() {
+    const keys=['seconds','video_seconds','active_seconds','paused_seconds'];
+    const previous={},issues=new Set();
+    let snapshots=0,terminal=false,last={},sessionId,orderKnown=true;
+    function observe(id,usage,{final=false,ordered=true}={}){
+        if(!liveIdentity(id)||sessionId && sessionId!==id){issues.add('usage-session');return;}
+        sessionId=id;
+        if(terminal){issues.add('usage-after-terminal');return;}
+        terminal=final;
+        orderKnown&&=ordered;
+        const row={};
+        snapshots++;
+        for(const k of keys){
+            if(k!=='seconds' && usage?.[k]===undefined)continue;
+            const n=usage?.[k];
+            if(!Number.isSafeInteger(n)||n<0){issues.add('invalid-'+k);continue;}
+            if(orderKnown && n<previous[k])issues.add('decreasing-'+k);
+            previous[k]=row[k]=n;
+        }
+        const {seconds,active_seconds:a,paused_seconds:p}=row;
+        if(a>seconds||p>seconds||a!==undefined&&p!==undefined&&a!==seconds-p)issues.add('duration-breakdown');
+        last=row;
+    }
+    function result(){
+        const complete=terminal && orderKnown && !issues.size;
+        return {state:issues.size?'invalid':complete?'verified':'unverified',sessionId:sessionId??null,
+            observations:snapshots,ordered:orderKnown,terminal,issues:[...issues],
+            ...(complete?{counters:{...last}}:{}),video:complete&&last.video_seconds!==undefined?'reported':'unknown',
+            breakdown:complete&&last.active_seconds!==undefined&&last.paused_seconds!==undefined?'reported':'unknown',
+            billing:'unverified',basis:'latest-cumulative',videoOverlapsDuration:true};
+    }
+    return {observe,result};
+}
+// Correlate nested response events on this connection only. A matching
+// configuration does not prove which media the receiver actually got.
+export function liveDelegations(session) {
+    const rows=new Map(),issues=new Set();
+    const id=s=>typeof s==='string' && /^[A-Za-z0-9._-]{1,256}$/.test(s);
+    function observe(e) {
+        if(e.type==='session.delegation.created') {
+            const d=e.delegation;
+            if(d?.target!=='responses')return;
+            if(session.delegation?.type!=='responses'||!id(d.id)||!id(d.response_id)||d.type!=='delegation'||
+                rows.has(d.id)||rows.size>=128||[...rows.values()].some(r=>r.responseId===d.response_id)){
+                issues.add('delegation-binding');return;
+            }
+            rows.set(d.id,{responseId:d.response_id,status:'pending',audioTokens:null,delivery:'unverified'});
+        } else if(e.type==='response.event'){
+            const row=rows.get(e.delegation_id), nested=e.event, r=nested?.response;
+            if(!row||!nested||typeof nested.type!=='string'||row.status!=='pending'||
+                (r && r.id!==row.responseId) || (nested.response_id!=null && nested.response_id!==row.responseId)){
+                issues.add('response-binding');return;
+            }
+            if(!['response.completed','response.failed','response.incomplete','response.cancelled'].includes(nested.type))return;
+            if(r?.id!==row.responseId || r.status!==nested.type.slice('response.'.length) ||
+                r.model!=null && r.model!==session.delegation?.responses?.model){issues.add('response-terminal');return;}
+            row.status=r.status;
+            const n=r.usage?.input_tokens_details?.audio_tokens;
+            if(n!==undefined){
+                if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(r.usage.input_tokens)||n>r.usage.input_tokens)
+                    issues.add('response-audio-usage');
+                else {
+                    row.audioTokens=n;
+                    row.delivery=n>0?'audio-tokens-reported':'no-audio-tokens';
+                    if(n>0&&session.delegation?.responses?.include_input_audio!==true)issues.add('unexpected-audio');
+                }
+            }
+        }
+    }
+    function result(){
+        const calls=[...rows].map(([delegationId,row])=>({delegationId,...row}));
+        return {state:issues.size||calls.some(c=>c.status!=='completed')?'review':calls.length?'observed':'none-observed',
+            calls,issues:[...issues],sourceContentVerified:false};
+    }
+    return {observe,result};
+}
 export function checkMediaOptions(session){
+    const gain=session.audio?.output?.gain_db;
+    check(gain===undefined||validGain(gain),'Use numeric audio.output.gain_db from -12 through +12 at startup.');
+    check(session.speech_eagerness===undefined||['low','medium','high'].includes(session.speech_eagerness),'Invalid speech_eagerness.');
+    const d=session.delegation?.responses;
+    check(d?.include_input_audio!==true||typeof d.model==='string'&&d.model.trim(),'Name a Responses model for delegated audio.');
     const owner=session.delegation;
     if(owner!=null)check(['client','responses','decisions'].includes(owner.type)&&
         (owner.responses===undefined||owner.type==='responses')&&(owner.decisions===undefined||owner.type==='decisions'),
@@ -94,6 +185,8 @@ export function liveChoices(session,reported,partial=false){
     if(reported.status!==undefined&&reported.status!=='active')problems.push('session-state');
     if(reported.expires_at!==undefined&&(!Number.isSafeInteger(reported.expires_at)||
         reported.expires_at<=Date.now()/1000))problems.push('session-expired');
+    const gain=gainEvidence(session,reported);
+    if(['mismatch','invalid'].includes(gain.state))problems.push('gain_db-'+gain.state);
     const owner=reported.delegation;
     if((!partial||owner!==undefined)&&((session.delegation?.type??'client')!==(owner==null?'client':owner.type)||
         (owner?.responses!==undefined&&owner.type!=='responses')||(owner?.decisions!==undefined&&owner.type!=='decisions')))
@@ -114,10 +207,15 @@ export function liveChoices(session,reported,partial=false){
     return problems;
 }
 
-export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={model:'gpt-live-1.2'},timeoutMs=15000,signal}){
+// The peer and server must choose the same channel before creating the
+// offer. Negotiating a channel does not attest to any transport extension.
+export const validDcid=id=>Number.isSafeInteger(id)&&id>=0&&id<=65534;
+
+export async function connectLiveVideo({audioTrack,videoTrack,exchange,dcid,session={model:'gpt-live-1.2'},timeoutMs=15000,signal}){
     check(live(audioTrack,'audio')&&live(videoTrack,'video')&&typeof exchange==='function'&&session?.model==='gpt-live-1.2',
         'Live 1.2 requires authorized, enabled audio and video tracks and a server exchange.');
     check(Number.isSafeInteger(timeoutMs)&&timeoutMs>0&&timeoutMs<=120000,'Invalid connection timeout.');
+    check(dcid===undefined||validDcid(dcid),'Expected a dcid from 0 to 65534 or omit it.');
     const timeout=AbortSignal.timeout(timeoutMs);
     const stop=signal?AbortSignal.any([signal,timeout]):timeout;
     stop.throwIfAborted();
@@ -126,8 +224,10 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
     const requested=structuredClone(session);
     checkMediaOptions(requested);
     requested.store??=false;
-    const pc=new RTCPeerConnection(),owned=[];
-    let closed=false,detach=()=>{},timer,expires=Infinity;
+    const pc=new RTCPeerConnection(),owned=[],meter=liveMeter(),delegations=liveDelegations(requested);
+    let closed=false,detach=()=>{},timer,expires=Infinity,closing,timedOut=false,terminal;
+    let resolveClose,closeTimer;
+    const stopped=new Promise(resolve=>{resolveClose=resolve;});
     function bindExpiry(snapshot){
         if(snapshot.expires_at===undefined||closed)return;
         // An omitted or later echo must not silently extend an earlier bound.
@@ -144,10 +244,16 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
         if(closed)return;
         closed=true;
         clearTimeout(timer);
+        clearTimeout(closeTimer);
         detach();
         signal?.removeEventListener('abort',close);
         for(const track of owned){track.enabled=false;track.stop();}
-        pc.close();
+        const release=()=>{try{pc.close();}finally{resolveClose();}};
+        // Chrome drops subsequent data-channel listeners if the peer is
+        // destroyed inside the listener that received session.closed.
+        // Tracks are stopped above. Leave this dispatch intact for the host.
+        if(terminal)setTimeout(release,0);
+        else release();
     }
     try{
         signal?.addEventListener('abort',close,{once:true});
@@ -159,7 +265,9 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
         const audio=pc.addTransceiver(owned[0],{direction:'sendrecv'});
         const video=pc.addTransceiver(owned[1],{direction:'sendonly'});
         video.setCodecPreferences(codecs);
-        const events=pc.createDataChannel('oai-events');
+        const events=dcid===undefined?pc.createDataChannel('oai-events'):
+            pc.createDataChannel('oai-events',{negotiated:true,id:dcid});
+        check(dcid===undefined||events.negotiated&&events.id===dcid,'Could not bind requested dcid.');
         let notify;
         const started=new Promise(resolve=>{notify=resolve;});
         let confirmation;
@@ -173,6 +281,16 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
                 if(confirmation)return failed();
                 confirmation=e.session;
                 notify(confirmation);
+            }
+            if(e.type==='response.event'||e.type==='session.delegation.created'){
+                if(!confirmation)return failed();
+                delegations.observe(e);
+            }
+            if(e?.type==='session.usage.updated' || e?.type==='session.closed'){
+                if(!confirmation||e.session?.id!==undefined && e.session.id!==confirmation.id)return failed();
+                if(e.type==='session.closed' && (!e.session?.id || liveChoices(requested,e.session,true).length))return failed();
+                meter.observe(confirmation.id,e.usage,{final:e.type==='session.closed',ordered:events.ordered!==false});
+                if(e.type==='session.closed')terminal={reason:e.reason??null,clientId:e.client_event_id??null};
             }
             if(e?.type==='session.updated'&&(!confirmation||!e.session||e.session.id!==confirmation.id||
                 liveChoices(requested,e.session).length))return failed();
@@ -188,10 +306,15 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
             events.removeEventListener('error',failed);
         };
         await waitFor(pc.setLocalDescription(await waitFor(pc.createOffer(),stop)),stop);
-        const answer=await waitFor(exchange({session:structuredClone(requested),transport:{type:'webrtc',sdp:pc.localDescription.sdp}},stop),stop);
+        const offer=pc.localDescription.sdp;
+        const transport={type:'webrtc',sdp:offer,...(dcid===undefined?{}:{dcid})};
+        const answer=await waitFor(exchange({session:structuredClone(requested),transport},stop),stop);
+        check(answer?.transport?.dcid===undefined||answer.transport.dcid===dcid,'Unexpected remote dcid.');
         check(answer?.session&&!liveChoices(requested,answer.session,true).length&&
             answer.transport?.type==='webrtc'&&typeof answer.transport.sdp==='string'&&answer.transport.sdp.trim(),
             'Unconfirmed session or WebRTC answer.');
+        check(answer.transport.sdp.replaceAll('\r\n','\n').trim()!==offer.replaceAll('\r\n','\n').trim(),
+            'Received the SDP offer as an answer.');
         await waitFor(pc.setRemoteDescription({type:'answer',sdp:answer.transport.sdp}),stop);
         check([audio,video].every(t=>['sendonly','sendrecv'].includes(t.currentDirection)),'Audio or video refused.');
         const sessionId=answer.session.id;
@@ -206,7 +329,7 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
         bindExpiry(active);
         check(!closed&&Date.now()<expires,'Expired Live session.');
         for(const track of owned)track.enabled=true;
-        const confirmed={type:'session.started',id:sessionId,model:active.model,
+        const confirmed={type:'session.started',id:sessionId,model:active.model,...(dcid===undefined?{}:{dcid}),gainDb:gainEvidence(requested,active),
             speechEagerness:active.speech_eagerness??null,store:active.store??null,
             includeInputAudio:active.delegation?.responses?.include_input_audio??null};
         let last=0;
@@ -231,10 +354,36 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
             last=frames;
             return {sessionId,state,frames,bytes,atMs:performance.now(),receiverContent:'unverified'};
         }
-        return {sessionId,confirmed,events,sample,close,setVideoEnabled(enabled){
+        // Stop sending real content immediately, but allow final usage to
+        // arrive. A local close or a timeout is never a remote receipt.
+        function finish(waitMs=5000){
+            check(Number.isSafeInteger(waitMs)&&waitMs>=1&&waitMs<=30000,'Use a close timeout of 1 to 30000 ms.');
+            if(closing)return closing.result;
+            const eventId='close_'+Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toString(16).padStart(8,'0')).join('');
+            closing={result:stopped.then(()=>({
+                sessionId,closedByService:!!terminal,reason:terminal?.reason??null,
+                requestedCloseConfirmed:!!terminal&&terminal.clientId===eventId&&terminal.reason==='close_requested',
+                timedOut,usage:meter.result(),automaticReplay:false
+            }))};
             if(Date.now()>=expires)close();
-            check(!closed&&typeof enabled==='boolean'&&owned[1].readyState==='live','Video stopped or invalid flag.');
-            owned[1].enabled=enabled;
-        }};
+            if(!closed){
+                for(const track of owned)track.enabled=false;
+                closeTimer=setTimeout(()=>{timedOut=true;close();},waitMs);
+                try{events.send(JSON.stringify({type:'session.close',event_id:eventId}));}
+                catch{close();}
+            }
+            return closing.result;
+        }
+        return {sessionId,confirmed,events,sample,finish,close,usage:meter.result,delegations:delegations.result,
+            get receivedAudioTrack(){
+                if(Date.now()>=expires)close();
+                const track=audio.receiver?.track;
+                return !closed&&audio.currentDirection==='sendrecv'&&track?.kind==='audio'&&track.readyState==='live'?track:null;
+            },
+            setVideoEnabled(enabled){
+                if(Date.now()>=expires)close();
+                check(!closed&&!closing&&typeof enabled==='boolean'&&owned[1].readyState==='live','Video stopped or invalid flag.');
+                owned[1].enabled=enabled;
+            }};
     }catch(error){close();throw error;}
 }

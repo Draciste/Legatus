@@ -54,6 +54,10 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $requestedWindow = 'soonest'
     $tier = 'auto'
     Assert-Equal (Write-LocalApiResult $reported @{} 'application/json' $null).receipt.tierVerification 'project-selected' 'Soonest can use the project tier'
+    $tier = 'priority'
+    Assert-Equal (Write-LocalApiResult $reported @{} 'application/json' $null).receipt.tierVerification 'matched' 'Recognize supported Fast alias for Astra'
+    $modelName = 'gpt-6.3-astra-test'
+    Assert-Equal (Write-LocalApiResult $reported @{} 'application/json' $null).receipt.tierVerification 'mismatch' 'Do not assume Fast alias on a different model'
     $requestedWindow = $tier = $modelName = $null
     $known = '{"object":"response","id":"resp_fixture","status":"completed","output":[]}'
     $storeRequested = $false
@@ -88,6 +92,22 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal $failure.responseCompletion 'review-required' 'Conflicting evidence cannot confirm a completed output.'
     }
     $storeRequested = $modelName = $null
+    $requestHistory = @{}
+    $comparison = $known.Replace('[]','[],"prompt_cache_options":{"comparison_response_id":"resp_A"},"prompt_cache_diagnostics":{"type":"cache_miss","reason":"tools_changed","cache_missed_tokens":1,"comparison_reusable_tokens":1}')
+    $requestHistory.cacheBaseline = 'resp_A'
+    $match = Write-LocalApiResult $comparison @{} 'application/json' $null
+    Assert-Equal $match.receipt.cacheBinding 'matched' 'PS comparison ID is pinned independently of history'
+    foreach ($case in @(
+        @($comparison.Replace('resp_A','resp_B'),'unverified-baseline'),
+        @($comparison.Replace(':1,',':2,'),'missed-exceeds-comparison'),
+        @($comparison.Replace('tools_changed','new_reason'),'unverified-reason'),
+        @($comparison.Replace(':1,',':"1",'),'invalid-count')
+    )) {
+        $issue = $null
+        try { $null = Write-LocalApiResult $case[0] @{} 'application/json' $null }
+        catch { $issue = $_.Exception.Data['OpenAiLocalApi'] }
+        Assert-Equal $issue.cacheIssue $case[1] "Review cache evidence $($case[1])"
+    }
     $requestHistory = @{}
     Assert-Equal (Write-LocalApiResult $known @{} 'application/json' $null).receipt.responseStatus 'completed' 'An empty output array is valid.'
     foreach ($fixture in @(
@@ -173,6 +193,25 @@ $helper = Join-Path $scripts 'openai-api.ps1'
         Assert-Equal $failure.Data['OpenAiLocalApiResult'] $case.Body 'Response JSON was lost.'
     }
     $BatchAction = 'List'
+    $ModelOrder='desc';$ModelLimit=2;$ModelAfter=''
+    $Operation='Models'
+    $validPage='{"object":"list","first_id":"m.2","last_id":"m.1","has_more":true,"data":[{"object":"model","id":"m.2","created":2,"owned_by":"issuer"},{"object":"model","id":"m.1","created":2,"owned_by":"issuer"}]}'
+    $pageEvidence=@{}
+    $null=Write-LocalApiResult $validPage $pageEvidence 'application/json' $null
+    Assert-Equal $pageEvidence.pagination.state 'partial' 'One page is not the whole model inventory.'
+    Assert-Equal $pageEvidence.pagination.nextPage 'm.1' 'Use last model ID as cursor.'
+    foreach ($bad in @($validPage.Replace('"last_id":"m.1"','"last_id":"m.2"'),$validPage.Replace('"created":2,',''))) {
+        $doc=[Text.Json.JsonDocument]::Parse($bad)
+        try { Assert-Equal (Test-LocalApiList $doc.RootElement 'model') $false 'Invalid model page accepted.' } finally { $doc.Dispose() }
+    }
+    foreach ($condition in 'order','limit','cursor') {
+        $ModelOrder=if ($condition -eq 'order') {'asc'} else {'desc'}
+        $ModelLimit=if ($condition -eq 'limit') {1} else {2}
+        $ModelAfter=if ($condition -eq 'cursor') {'m.1'} else {''}
+        $doc=[Text.Json.JsonDocument]::Parse($validPage)
+        try { Assert-Equal (Test-LocalApiList $doc.RootElement 'model') $false "Ignored model $condition." } finally { $doc.Dispose() }
+    }
+    $ModelOrder='';$ModelLimit=0;$ModelAfter=''
     foreach ($case in @(
         @{ Operation = 'Models'; Body = '{"object":"list","data":[{"id":"fixture","object":"model"}]}' },
         @{ Operation = 'Models'; Body = '{"object":"list","data":[]}' },
@@ -294,7 +333,9 @@ foreach ($operation in 'Responses','InputTokens') {
     } 'validation'
 }
 $doctorFields = 'powershell,transportSource,agentsEntry,cli,codexSecurity,wslExecutable,tokenizer'
+Assert-LocalApiFailure { & $helper -Operation InputTokens -Json '{"model":"fixture","stream_id":"x"}' } 'validation'
 foreach ($invalidJson in @(
+    '{"model":"fixture","stream_id":"main"}',
     '{"prompt":{"id":"pmpt_old"}}',
     '{"model":"gpt-6.3-astra","reasoning":{"mode":"pro"}}',
     '{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}',
@@ -505,6 +546,9 @@ printf '%s\n' 'v22.1.0'
 
     $batchInput = Join-Path $temp 'batch rows.jsonl'
     [IO.File]::WriteAllText($batchInput, "{`"custom_id`":`"fixture`"}`n")
+    $laneInput = Join-Path $temp 'invalid-lane.jsonl'
+    [IO.File]::WriteAllText($laneInput, '{"custom_id":"x","url":"/v1/responses","body":{"stream_id":"main"}}')
+    Assert-LocalApiFailure { & $helper -Operation Batch -BatchAction Submit -BatchTarget $laneInput } 'validation'
     $batch = & $helper -Operation Batch -BatchAction Submit -BatchTarget $batchInput -IncludeReceipt
     Assert-Equal $batch.receipt.batchId 'batch_fixture' 'The buffered helper lost the Batch ID.'
     Assert-Equal $batch.receipt.sourceSha256 (Get-FileHash -LiteralPath $batchInput).Hash.ToLowerInvariant() 'Incorrect Batch snapshot digest.'

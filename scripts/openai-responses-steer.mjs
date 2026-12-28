@@ -1,3 +1,4 @@
+import {storageIntent} from './openai-retention.mjs';
 import {observeSettings} from './openai-response-context.mjs';
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
@@ -67,6 +68,7 @@ const contentParts = {
     input_image: part => supplied(part, ['file_id', 'image_url']),
     input_file: part => supplied(part, ['file_id', 'file_url', 'file_data']),
 };
+export const validLane=v=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,256}$/.test(v);
 export const steeringUnsupportedFields = ['type', 'stream', 'background', 'multi_agent', 'betas', 'access_programs'];
 export const steeringModelFamily = 'GPT-6';
 
@@ -151,7 +153,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
             !(typeof response.input === 'string' || (Array.isArray(response.input) && response.input.every(object))) ||
             hasInvalidCompactionInput(response.input) ||
             (response.store != null && typeof response.store !== 'boolean') ||
-            (Object.hasOwn(response, 'stream_id') && !nonempty(response.stream_id)) ||
+            (Object.hasOwn(response, 'stream_id') && !validLane(response.stream_id)) ||
             steeringUnsupportedFields.some(key => Object.hasOwn(response, key)) ||
             Object.keys(request).some(key => !['response', 'steer_input'].includes(key)) ||
             (receiveSteer ? scheduled !== undefined : scheduled === undefined) || timeoutSeconds > 3600) {
@@ -185,6 +187,8 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
         }
         if (scheduled !== undefined) checkInput(scheduled);
         receipt.storeRequested = response.store === true;
+        receipt.storageIntent=storageIntent('responses.steer',response);
+        receipt.streamVerification=stream===undefined?'default':'named';
         const payload = JSON.stringify({ ...response, store: response.store ?? false, type: 'response.create' });
         if (Buffer.byteLength(payload) > 16 * 1024 * 1024) throw fail('steer_request_too_large');
         if (checkpointPath) {
@@ -234,7 +238,13 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
             if (!object(event) || typeof event.type !== 'string') throw fail('invalid_websocket_event');
             bytes += Buffer.byteLength(JSON.stringify(event));
             if (bytes > 64 * 1024 * 1024) throw fail('steer_stream_limit');
+            if(stream!==undefined&&event.stream_id===undefined&&laneMatches(event)){
+                receipt.streamVerification='unverified';
+                receipt.missingStreamOn??=token(event.type)??'unknown-event';
+                receipt.nextStep='review';
+            }
             if (!laneMatches(event)) {
+                receipt.streamVerification='mismatch';
                 result = { outcome: 'unconfirmed', outcomeUnconfirmed: true, localCode: 'steer_stream_mismatch' };
                 if (original || !socket.hasPendingEvents()) break;
                 continue;
@@ -358,7 +368,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
         try { await checkpoint?.close(); }
         catch { warnings.push({ phase: 'close', code: 'checkpoint_close_failed' }); }
     }
-    if (result?.outcome !== 'continuation-completed' || receipt.originalOutputIssue ||
+    if (['mismatch','unverified'].includes(receipt.streamVerification) || result?.outcome !== 'continuation-completed' || receipt.originalOutputIssue ||
         receipt.originalUsageIssue || receipt.continuationUsageIssue) process.exitCode = 1;
     await emit({ kind: 'result', ...result, receipt, original, continuation,
         ...(warnings.length ? { localWarnings: warnings } : {}) });

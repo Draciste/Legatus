@@ -250,8 +250,13 @@ const sunset={
     "gpt-realtime-2"
   ]
 };
+import {routeAssessment,euFastDeadline,routingSnapshot} from './openai-routing.mjs';
+// Retain the issue date of this unchanged 42-entry calendar separately from the review date.
 export const retirementSnapshot='2026-12-25';
-export const bundledShutdown=model=>Object.keys(sunset).find(day=>sunset[day].includes(model))??null;
+export const retirementBase=model=>typeof model==='string' && model.length<=300 ?
+    (/^ft:([A-Za-z0-9][\w.-]{0,126}):[\w.-]+:[\w.-]*:[\w.-]+$/.exec(model)?.[1]??model):null;
+export const familyRisk=model=>/^tts-1(-hd)?-1106$/.test(retirementBase(model));
+export const bundledShutdown=model=>Object.keys(sunset).find(day=>sunset[day].includes(retirementBase(model)))??null;
 const alternatives=[
     [/tts/,'realtime.speech via gpt-realtime-2.1-mini (WebSocket)'],
     [/transcribe|whisper/,'gpt-transcribe or gpt-live-transcribe'],
@@ -271,26 +276,32 @@ export function reviewRecipes({recipes,asOf=new Date().toISOString()}) {
     const at=exactZonedTime(asOf);
     if(at==null || !Array.isArray(recipes)||!recipes.length) throw Error('Supply recipes and optional zoned asOf.');
     const ids=new Set();
-    return {snapshot:retirementSnapshot,asOf,advisoryOnly:true,recipes:recipes.map(item=>{
-        if(!keys(item,['model','region','scope','service_tier','endpoint','projectTier','id'])||!known(item.id)||
-            ids.has(item.id)||!known(item.model)||item.scope!=null&&!['active','example','historical','user','migration-test'].includes(item.scope)||
+    return {snapshot:retirementSnapshot,reviewed:routingSnapshot,asOf,advisoryOnly:true,recipes:recipes.map(item=>{
+        if(!keys(item,['model','region','scope','service_tier','endpoint','projectTier','id','tools'])||!known(item.id)||
+            ids.has(item.id)||!known(retirementBase(item.model))||
+            item.tools!==undefined && (!Array.isArray(item.tools)||item.tools.length>256||item.tools.some(tool=>!known(tool?.type)))||item.scope!=null&&!['active','example','historical','user','migration-test'].includes(item.scope)||
             ['region','endpoint','service_tier','projectTier'].some(key=>item[key]!=null && (typeof item[key]!=='string'||!item[key].trim())))throw Error('Use an ID, model and optional recipe scope, endpoint, region and tiers.');
         ids.add(item.id);
         const {id,model,region,service_tier:t,projectTier}=item;
         const issues=[];
         const add=(code,date,alternative,zone='Z')=>issues.push({code,date,alternative,
             timing:date==null?'unknown':at>=exactZonedTime(date+'T00:00:00'+zone)?'date-reached':'scheduled',zone});
-        const date=bundledShutdown(model);
-        if(date)add('model',date,alternatives.find(([re])=>re.test(model))?.[1]);
-        if(/^tts-1(-hd)?-1106$/.test(model))add('family-risk',null,alternatives[0][1]);
-        if(item.endpoint==='/v1/audio/translations') add('endpoint','2027-02-26','Realtime Translations (different interface)');
+        const date=bundledShutdown(model), base=retirementBase(model);
         const inherited=t==null||t==='auto', tier=inherited?projectTier:t;
-        if(/^gpt-5\.(?:2|4(?:-mini)?)(?:-\d{4}-\d\d-\d\d)?$/.test(model)&&
-            (!region||/^eu(?:rope)?$/i.test(region))&&(!tier||['fast','priority','auto'].includes(tier)))
-            add(!region||!tier||tier==='auto'?'check-eu-fast':'eu-fast','2027-01-11','Verify project region and tier or request default');
+        const route=routeAssessment({...item,service_tier:tier});
+        const normalized=route.region;
+        const validEndpoint=item.endpoint==null || route.normalizedEndpoint!=null;
+        if(date)add('model',date,alternatives.find(([re])=>re.test(base))?.[1]);
+        if(familyRisk(model))add('family-risk',null,alternatives[0][1]);
+        if(route.normalizedEndpoint==='/v1/audio/translations') add('endpoint','2027-02-26','Realtime Translations (different interface)');
+        for(const issue of route.issues)add(issue,null,'Review residency, endpoint, model, tools and tier for this project');
+        if(euFastDeadline(model)&&(!normalized||normalized==='eu')&&(!tier||['fast','priority','auto'].includes(tier)))
+            add(!normalized||!tier||tier==='auto'?'check-eu-fast':'eu-fast',euFastDeadline(model),'Verify project region and tier or request default');
         if(/^gpt-6\.2-(?:astra|sol)(?:-|$)/.test(model)&&tier==='ultrafast')
             add('price-change','2027-03-01','Refresh the price card for the time of execution','-08:00');
-        return {id,model,scope:item.scope??'active',region,endpoint:item.endpoint,effectiveTier:tier??null,
+        return {id,model,scope:item.scope??'active',region,endpoint:validEndpoint?item.endpoint:'[unverified]',
+            normalizedEndpoint:route.normalizedEndpoint,normalizedRegion:normalized,effectiveTier:tier??null,
+            ...(model!==base?{baseModel:base}:{}),accessVerified:false,
             tierSource:inherited?'project':'explicit',issues,
             state:issues.length?'review':'no-known-match'};
     })};

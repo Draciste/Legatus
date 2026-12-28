@@ -116,6 +116,17 @@ test('a conversation verifies the returned annotation offsets and structural cal
     const msg = annotations => ({type:'message',role:'assistant',id:'msg_a',status:'completed',phase:'final_answer',
         content:[{type:'output_text',text:'Hi světe 🦊',annotations}]});
     assert.equal(await check(msg([ref]),msg([ref])),'verified');
+    const segment=(text,annotations=[])=>({type:'output_text',text,annotations});
+    for (const prefix of ['x','🚀','🚀x','ú','u\u0301','👩‍💻','日本🇨🇿']) {
+        const points=[...prefix].length;
+        const input={...msg([]),content:[segment(prefix),segment('AB',[{...ref,end_index:1}])]};
+        for (const shift of [0,1]) {
+            const start_index=points+shift;
+            const combined={...msg([]),content:[segment(prefix+'AB',[{...ref,start_index,end_index:start_index+1}])]};
+            assert.equal([...combined.content[0].text][start_index],shift?'B':'A');
+            assert.equal(await check(input,combined),shift?'mismatch':'verified',prefix);
+        }
+    }
     for (const changed of [[],[{...ref,title:'Other'}],[{...ref,end_index:1}]])
         assert.equal(await check(msg([ref]),msg(changed)),'mismatch');
 });

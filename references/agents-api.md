@@ -55,6 +55,9 @@ such as `@{ purpose = 'user_data' }` in `-Request`. Attach inline inputs
 or Files API IDs through `environment.files`. Ask the agent to publish
 wanted outputs under `/workspace/outputs`. Match artifacts to the completed
 turn and expected path before downloading.
+For joined selection and verification use
+[session files](resources.md#session-files). For cross-turn usage, notes
+and history see [trace review](resources.md#traces-turns-and-stores).
 
 ~~~powershell
 & $agents sessions.artifacts.list -Id $sid -Request @{ limit = 50 }
@@ -75,7 +78,7 @@ are visible even if the API returned a session ID. A
 `agent.session.budget_reached` event means the session paused. Retrieve the
 original session and decide whether to raise the budget or stop. Estimates
 remain advisory. Limits do not replace the charges recorded by the provider.
-[Agents API sessions](https://developers.openai.com/api/reference/resources/beta/subresources/agents/subresources/sessions/)
+[Agents API sessions](https://developers.openai.com/api/reference/resources/beta/subresources/agents/subresources/sessions)
 
 ## Optional Daybreak
 
@@ -83,10 +86,14 @@ For an approved defensive review, first verify the API access:
 
 1. Open the API organization approved by OpenAI for the required Daybreak
    program. The existing organization can be used if it has that approval.
-2. An API organization owner selects a named non-default project and explicitly
-   enables the approved level under **Project settings → General →
-   Daybreak model access**. The owner adds the approved users to that project.
-3. Use an API key from that project and check the model's approval requirements.
+2. Select a named non-default project. Inspect `admin.projects.retrieve`
+   where authorized. Check `access_programs.cyber`, including the possibility
+   of `organization_managed`. Verify inherited access with the organization
+   owner. Where a project-level selection is needed, the owner enables the
+   approved level in **Project settings → General → Daybreak model access**
+   and grants the intended users access.
+3. Use a project key. Check any model-specific approval, including
+   GPT‑6.2 Cyber in addition to the applicable Daybreak Red program.
    ChatGPT or Codex access and visibility in a model list are separate signals.
 
 See [API project setup](https://help.openai.com/en/articles/20001531-openai-daybreak-set-up-access-for-your-team).
@@ -295,7 +302,12 @@ prevent another client from reusing a key. After the provider's 24-hour
 window the same key can create another environment. Session creation
 has separate delivery semantics.
 
-Check `environments.retrieve` and the installed files before attachment.
+An unattached prewarmed environment can expire after **five minutes**.
+Once attached, check its idle settings. The default inactivity window is
+**twenty minutes**. A key retained for **24 hours** cannot recover lost
+files. Use [prewarm.plan](resources.md#time-and-isolation) on the first
+receipt and subsequent reads. Inspect `environments.retrieve` and installed
+files before attachment.
 Review `receipt.environmentState` and `receipt.environmentReuse` if present.
 Use a fresh environment for unrelated tasks or trust boundaries. Sessions
 attached to a common environment may share files, processes and configuration.

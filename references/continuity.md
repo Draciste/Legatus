@@ -70,6 +70,25 @@ Inspect the actual artifact, surrounding code and conclusion yourself.
 Use `agent.prepare` with precollected facts if offline. Neither a GitHub read
 nor a generated template attests to the quality of an agent's answer.
 
+### Recheck the evidence without launching a review
+
+Use `node scripts/openai-workbench.mjs review.check target.json` with
+`LEGATUS_GITHUB_READ_TOKEN` when needed. For CI select one actual attempt
+with `{"kind":"ci","repository":"owner/repo","runId":71,"attempt":2}`.
+For an open pull use `{"kind":"review","repository":"owner/repo","pull":5}`.
+Replace all sample values with your target. Repeat with the returned
+`snapshot` under `baseline`. A later attempt, replaced patch or changed
+workflow requires a fresh decision. A log redirect establishes availability
+at observation time only. It can expire within a minute. Inspect log contents
+privately. Compare artifact digests with downloaded bytes before using them.
+
+For a pull request, pass a `report` bound to the exact `target`, with
+`assessment` and line `citations`. Score against a separately labelled
+`reference` as in [the examples](../scripts/tests/review-evidence.test.mjs).
+Count missed positives and unsupported allegations separately. Results apply
+only to the labelled lines. Confirm the posting account and permission
+before any separate publication. This command never posts or dispatches.
+
 ### Upgrading reviews from 0.1.35
 
 Reconcile unfinished reviews with the original session ID. Keep the same
@@ -168,6 +187,15 @@ Verified event and delivery IDs survive restarts. Repeated or reordered
 events still trigger a fresh API read. `eventShape` flags unfamiliar types,
 incomplete fields and inconsistent timestamps separately from the verified
 signature. It never substitutes for the current API result.
+To verify the receiver too, pin `LEGATUS_WEBHOOK_ENDPOINT_ID` in the
+receiving process. Supply `target` with `scope` (`project` or `organization`),
+`organization`, endpoint `id`, expected `url` and actual `observedUrl`,
+`eventId`, `type`, a matching `configuration` envelope from `webhooks.retrieve`
+or `admin.organization.webhooks.retrieve` and the previous read in `before`.
+Compare the original payload, endpoint, prior state and fresh API response.
+[The signed example](../scripts/tests/expanded.test.mjs) exercises both
+scopes and a replay. A transition does not establish that the receiver
+finished processing the result.
 
 For example, the first signed delivery can find a response still in progress.
 On replay, `duplicate: true` (a known event or delivery ID) can coincide with
@@ -217,6 +245,10 @@ to the identity provider ID, `LEGATUS_WIF_ACCOUNT` to the service account
 ID, `LEGATUS_WIF_PROJECT` to the bound project and `LEGATUS_WIF_TOKEN_FILE`
 to an absolute private regular file containing the short-lived token.
 Set `LEGATUS_WIF_TYPE` to `id` (default) or `jwt` as configured.
+To pin more claims, set `LEGATUS_WIF_ISSUER` and `LEGATUS_WIF_AUDIENCE`
+together, and optionally `LEGATUS_WIF_SUBJECT`. These checks constrain
+routing and do not verify signatures. Compare the observed provider,
+rule and destination with [workload.review](resources.md).
 Rotate that file atomically through the issuer before expiration.
 The SDK requests the current token on exchange. OpenAI validates trust and
 mapping. Incomplete configuration or expiry stops that route without
@@ -238,6 +270,8 @@ import {connectLiveVideo} from './scripts/openai-live-video.mjs'
 const call = await connectLiveVideo({audioTrack, videoTrack, exchange})
 try {
   await runAuthorizedSession(call.events, call.sample, call.setVideoEnabled)
+  const end = await call.finish(5000)
+  await saveEndEvidence(end)
 } finally {
   call.close()
 }
@@ -250,12 +284,31 @@ only the session ID and SDP. The helper registers listeners before the offer,
 mutes the cloned tracks until the matching data-channel `session.started`
 confirms the ID, model, storage (default false), requested voice, speech eagerness,
 delegation model and input-audio forwarding choices. This includes `false`.
+The helper also checks requested output gain and supported video transport.
+See [media evidence](media-sessions.md) for gain, input-audio consent,
+delegation events, terminal usage and tests at the receiver. The handshake
+alone cannot confirm volume, content or billing.
 A missing confirmation or conflict blocks startup. Reject duplicate JSON
 keys before decoding. The helper does this on the data channel, including
 escaped spellings. The host must also validate the raw exchange answer
 before passing an object to the helper. A terminal event, expiry, lost
 channel or conflicting session update stops the clones. Check `call.confirmed`
 and `call.sample()` before relying on transmission.
+
+For return audio, read `call.receivedAudioTrack` after startup. It is
+`null` for a send-only or closed session. With playback consent, attach
+a new `MediaStream([track])` to an audio element. To measure a signal
+without playing it to a user, start the element muted and feed the same
+stream through a Web Audio analyser and a zero-gain sink. Verify samples.
+There is no automatic access to a microphone or speaker.
+
+The host provides `saveEndEvidence`. The optional `finish(waitMs)` stops
+outgoing content, sends `session.close` once and waits up to 1–30,000 ms
+for final usage. Calls share the same promise. Check `closedByService`
+and `requestedCloseConfirmed` separately. The latter requires a matching
+event ID and `close_requested`. Check `usage.state` independently. Calling
+`close()` directly releases local resources immediately. A disconnect,
+timeout or local cleanup does not establish a remote acknowledgement.
 The host's `runAuthorizedSession` handles subsequent events, samples video
 repeatedly and closes the remote session as described in
 [GPT-Live](extended-workflows.md#gpt-live-and-recording). Local cleanup
@@ -279,9 +332,11 @@ For a separate local H.264 check, run
 `node scripts/tests/live-peer.mjs /absolute/path/to/playwright/index.mjs chrome`
 with a trusted local Playwright installation. Use `msedge` for Edge or omit
 the channel for the Playwright default. This optional diagnostic connects two
-browser peers to each other. It uses a canvas and silent audio, checks decoded
-pixels during a pause and resume, and checks shutdown on conflicting storage
-settings. It needs no API key or microphone. The ordinary suite exercises the
+browser peers to each other. It uses a canvas, a silent input and a synthetic
+reply measured with playback muted. It checks decoded pixels during a pause
+and resume and shuts down on conflicting storage settings. To also compare
+the host's final event with `finish()`, run the command again with `finish`
+after the channel name. It needs no API key or microphone. The ordinary suite exercises the
 protocol and the sample comparator without claiming a real browser run.
 
 Check any supplied expiry and state before sending audio or enabling source

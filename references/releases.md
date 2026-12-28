@@ -33,15 +33,28 @@ switching. A `version-only` match leaves the origin unresolved.
 
 ## Install a verified public release
 
-Starting with **0.1.8**, choose the named ZIP attached to the release. Check the [published releases](https://github.com/Draciste/Legatus/releases) first. Use the example below once that version is published, or substitute another published tag throughout. Use a new directory for the download and another for extraction.
+Starting with **0.1.8**, choose the named ZIP attached to a
+[published release](https://github.com/Draciste/Legatus/releases).
+The shell example resolves the latest published tag once. Review that tag
+before using it. Use a new directory for the download and another for extraction.
 
-```text
-gh release download v0.1.39 --repo Draciste/Legatus --dir downloads --pattern "Legatus-v0.1.39.zip"
-gh release verify v0.1.39 --repo Draciste/Legatus
-gh release verify-asset v0.1.39 downloads/Legatus-v0.1.39.zip --repo Draciste/Legatus
+```sh
+set -eu
+tag="$(gh release view --repo Draciste/Legatus --json tagName --jq .tagName)"
+printf 'Selected release %s\n' "$tag"
+gh release download "$tag" --repo Draciste/Legatus --dir downloads --pattern "Legatus-$tag.zip" --pattern "Legatus-$tag.manifest.json" --pattern "SHA256SUMS"
+gh release verify "$tag" --repo Draciste/Legatus
+for asset in "Legatus-$tag.zip" "Legatus-$tag.manifest.json" SHA256SUMS
+do
+  gh release verify-asset "$tag" "downloads/$asset" --repo Draciste/Legatus
+done
 ```
 
-The same verification command accepts the attached `Legatus-v0.1.39.manifest.json` and `SHA256SUMS` after downloading them. GitHub's automatically generated source archives have a different verification path. For a Git installation, fetch from the trusted remote and compare the tag's resolved **commit**, including for annotated tags, before selecting it. Older releases have only the evidence actually published with them. [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+GitHub's automatically generated source archives have a different verification
+path. For a Git installation, fetch from the trusted remote and compare the
+tag's resolved **commit**, including for annotated tags, before selecting it.
+Older releases have only the evidence actually published with them.
+[GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
 
 Extract the verified ZIP into an empty installation directory using the native archive tool. Run `npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional`, then `node scripts/openai-agents.mjs qualify` in the extracted directory. The test uses a local transport. If you also use the PowerShell launcher, qualify and select its SDK through the [runtime installer](runtime-maintenance.md). Retain user state, credentials and ongoing jobs when updating the installed skill and reconnecting MCP. Leave a working previous installation available until the new invocation succeeds. For shared dependencies, keep the installation channel and package manager that own them.
 
@@ -77,6 +90,21 @@ The interface test compares the SDK action catalogue, two command
 launchers and fresh MCP results on each platform. Timings cover local
 lookup and startup. They convey no information about API latency or billing.
 
+Run `node scripts/qualification-portable.mjs` with the qualified verifier
+installation and `node scripts/render-index.mjs` to check the published
+action table. Review any change before regenerating with `--write`. The
+verifier lock covers x64 and arm64 for Linux, macOS and Windows. Each
+native run qualifies only its own host and selected package.
+
+For a separate public-source check, save `{"online":true}` to `sources.json`
+and run `node scripts/openai-workbench.mjs interfaces.check sources.json`.
+This opt-in check compares the provider document, release and OpenAPI
+snapshots with the reviewed versions. Compare two downloaded files offline
+using `node scripts/openai-workbench.mjs interfaces.compare baseline.json candidate.json`.
+The baseline must match the pinned bytes. Inspect each changed schema and
+its consumers, including shared fields several references away. Missing or
+unreadable sources leave the affected check open. Recheck examples, links,
+permissions and the negotiated MCP protocol before refreshing the index.
 1. Keep unpublished work identifiable by its commit and local changes. If a distinct local build already used a version, record it as a local build and allocate a fresh patch version for a different public payload. Keep the product manifest, package versions, lockfile root, changelog, CLI and MCP consistent. Third-party dependencies retain their upstream versions.
 2. Commit the intended source, create an annotated `vX.Y.Z` tag on that commit and push the branch and new tag together with `git push --atomic origin main refs/tags/vX.Y.Z`. A tag selects a candidate. The portability workflow builds one ZIP from the committed tree and tests those bytes on each operating system. A simultaneous branch push defers to the tag run.
 3. Identify the **Portability** run for this tag. The branch summary identifies runs that defer to a matching tag. Each platform must complete extraction, installed inventory verification, Python release tests, version checks, SDK installation and qualification, Node and MCP tests, PowerShell compatibility and recovery, and PowerShell discovery and delegation. Check the tag's completed platform matrix and its `Release archive verified` job. From a trusted checkout, use `python .github/scripts/publish-release.py vX.Y.Z RUN_ID` with an authenticated maintainer GitHub CLI. It can wait for the run, retrieves the tested archive by its workflow receipt, checks the tag and repository immutability, fills a draft, compares GitHub's asset digests, publishes it and verifies each asset. The workflow token only needs read access to repository contents. An interrupted attempt can be resumed with the same tag and run. Existing conflicting assets stop publication.

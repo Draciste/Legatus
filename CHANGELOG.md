@@ -13,6 +13,7 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.40](#changes-in-0140) | 2026-12-28 | Check MCP tasks, citations and media sessions. Expand API coverage, review workflows, funding checks, portable setup and regression tests. |
 | [0.1.39](#changes-in-0139) | 2026-12-28 | Check job identity, review scope and Live session changes before accepting results. Strengthen Batch and file recovery, cost and credit checks, verifier repair, rollback and offline tests. |
 | [0.1.38](https://github.com/Draciste/Legatus/releases/tag/v0.1.38) | 2026-12-26 | Stop expired Live media and mismatched review sessions. Bind CI attempts, branch names, program results, time evidence and Batch inputs. Preserve partial counts and file references. Check pagination, cache context, individual request pricing and credit evidence. Improve Czech and English discovery. |
 | [0.1.37](https://github.com/Draciste/Legatus/releases/tag/v0.1.37) | 2026-12-25 | Require matching Live settings before sending media, preserve caption boundaries, verify tool output, Batch and review recovery, prevent repeated review submissions, and check cost intervals, per-request pricing, funding conflicts, model notices and client versions. Add six Battleground scenarios and 30 regression tests. Qualify offline refresh with both accessor and value forms of fetch. |
@@ -53,6 +54,31 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.40
+
+This release includes the [0.1.39 development checkpoint](#changes-in-0139).
+There was no separate public release of 0.1.39.
+
+- Negotiate the 2026-07-28 MCP protocol while retaining four earlier versions.
+  Track supported local tasks across restarts and check cancellation, expiry
+  and ownership before returning results.
+- Keep citations aligned with Unicode text through streaming, Batch and
+  PowerShell. Preserve response context across compaction, dialogue turns
+  and multiple participants. Compare structured answers and function
+  arguments with the requested schema.
+- Review Live and Realtime sessions using separate evidence for audio,
+  video, receipt and shutdown. Add speech translation, transcription
+  controls and explicit checks for pauses and final usage.
+- Extend [resource support](references/resources.md) and check scope,
+  pagination, source identity and returned files. Offer 222 indexed actions
+  plus 65 local helpers. Keep review and planning separate from execution.
+- Check cost estimates, cache reuse, credit eligibility and rate limits
+  against the selected project, tools and model. Keep unverified funding
+  visible. Verify review, CI, identity and webhook evidence at its source.
+- Improve CLI discovery, interface comparison, migration, rollback and
+  portable setup. Expand [Battleground scenarios](references/battlegrounds.md)
+  and the pinned qualification suite across Node, PowerShell and Python.
 
 ## Changes in 0.1.39
 

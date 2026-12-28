@@ -1,4 +1,5 @@
 // Evidence here is local. No second request, code generation or external schema lookup.
+import {userAnswer} from './openai-response-dialogue.mjs';
 import {videoShape,mediaUrl} from './openai-media-values.mjs';
 import { parseApiJson, exactZonedTime } from './openai-json.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -138,14 +139,72 @@ function checkSchema(value,schema,budget={left:4096},depth=0){
     return true;
 }
 
+// A pending call can be correctly linked yet carry invalid arguments. Check
+// the request's contract first. Never authorize execution from an echoed schema.
+function observeFunctionArguments(receipt,response,params,output){
+    if(!output.some(item=>item?.type==='function_call'))return;
+    const echo=params.tools===undefined&&['responses.retrieve','responses.multiagent.retrieve'].includes(receipt.action);
+    const tools=echo?response.tools:params.tools;
+    const history=Array.isArray(params.input)?params.input:[];
+    const changes=history.filter(item=>item?.type==='configuration_update'&&item.tools!=null);
+    const additions=history.filter(item=>item?.type==='additional_tools'&&Array.isArray(item.tools));
+    if(!Array.isArray(tools)&&!changes.length&&!additions.length)return;
+    const declared=new Map();
+    const add=(tool,namespace)=>{
+        if(tool?.type!=='function'||typeof tool.name!=='string')return;
+        const key=JSON.stringify([namespace,tool.name]);
+        declared.set(key,declared.has(key)?null:tool);
+    };
+    for(const t of [...(Array.isArray(tools)?tools:[]),...additions.flatMap(x=>x.tools)]){
+        if(t?.type==='namespace'&&typeof t.name==='string'&&Array.isArray(t.tools))
+            for(const nested of t.tools)add(nested,t.name);
+        else add(t,null);
+    }
+    const items=[],budget={left:4096};
+    let total=0,review=false;
+    for(const [index,c] of output.entries()){
+        if(c?.type!=='function_call')continue;
+        if(++total>64){review=true;continue;}
+        const tool=declared.get(JSON.stringify([c.namespace??null,c.name]));
+        let state=tool===null?'ambiguous':!tool?'undeclared':tool.strict===true?'unsupported':'not-strict';
+        // A later tool replacement may refer to a definition absent from
+        // this request. A same-name older declaration is not authoritative.
+        if(changes.length)state='requires-effective-tools';
+        else if(tool?.strict===true&&tool.parameters!=null){
+            try{
+                const match=checkSchema(parseApiJson(c.arguments),tool.parameters,budget);
+                state=match===null?'unsupported':match?'matches-checked-subset':'mismatch';
+            }catch{state='invalid-or-unverified-json';}
+        }
+        const caller=c.caller?.type==='program'?'programmatic':
+            c.caller==null||c.caller.type==='direct'?'direct':null;
+        const allowed=changes.length||!tool||!caller||!Array.isArray(tool.allowed_callers)?null:tool.allowed_callers.includes(caller);
+        if(state!=='matches-checked-subset'||!id(c.call_id)||allowed===false||!caller)review=true;
+        items.push({index,callId:id(c.call_id)?c.call_id:null,state,callerAllowed:allowed});
+    }
+    receipt.functionArguments={state:review?'review':'matches-checked-subset',source:echo?'provider-echo':'request',
+        scope:'local-structural-subset',total,omitted:total-items.length,items,approved:false};
+}
+
 export function observeResponse(receipt,response,params){
     const output=Array.isArray(response?.output)?response.output:[];
+    observeFunctionArguments(receipt,response,params,output);
+    const input=Array.isArray(params.input)?params.input:[];
+    const clips=input.flatMap(item=>Array.isArray(item?.content)?item.content:[]).filter(p=>p?.type==='input_audio');
+    const audioCount=response?.usage?.input_tokens_details?.audio_tokens;
+    if(clips.length || audioCount!==undefined){
+        const valid=Number.isSafeInteger(audioCount)&&audioCount>=0 && Number.isSafeInteger(response.usage.input_tokens)&&
+            response.usage.input_tokens>=audioCount;
+        receipt.inputAudio={directParts:clips.length,files:clips.filter(p=>p.file_id!=null).length,
+            tokens:valid?audioCount:null,state:audioCount===undefined?'not-reported':!valid?'invalid':
+                audioCount>0?'audio-tokens-reported':'no-audio-tokens',contentVerified:false,billing:'unverified'};
+    }
     // A GET may echo a contract. Check against it, but mark its origin so
     // consumers with the original request can independently bind the digest.
     const fromEcho=!params.text?.format && ['responses.retrieve','responses.multiagent.retrieve'].includes(receipt.action);
     const format=params.text?.format ?? (fromEcho ? response.text?.format : undefined);
     if(format?.type==='json_schema' && format.strict===true){
-        const content=output.filter(x=>x?.type==='message' && x.phase!=='commentary').flatMap(x=>x.content??[]);
+        const content=output.filter(userAnswer).flatMap(x=>x.content??[]);
         let state=response.status!=='completed'?'incomplete':content.some(p=>p?.type==='refusal')?'refused':'unverified';
         if(state==='unverified' && content.length===1 && content[0]?.type==='output_text' && typeof content[0].text==='string'){
             try{

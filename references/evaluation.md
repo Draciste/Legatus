@@ -80,7 +80,7 @@ and `target.batchId`. Prepare expectations before inspecting answers.
   `{"customId":"fr","text":"coût"}` per original request. Each ID must
   occur once. Keys travel separately from the model's answer.
 
-The [OpenAI Batch guide](https://developers.openai.com/api/docs/guides/batch/)
+The [OpenAI Batch guide](https://developers.openai.com/api/docs/guides/batch)
 allows results in a different order. Legatus binds by `custom_id` and
 checks the content while reading the same files used for delivery checks.
 Only fully completed `/v1/responses` batches without errors qualify. Each
@@ -192,5 +192,5 @@ success, add `"errorCosts":{"falsePass":4,"falseFail":2,"abstain":1}` at
 the top level. `lossBounds` uses these nonnegative integer weights, charging
 each abstention once. These are decision weights, independent of API billing.
 
-See [OpenAI evaluation guidance](https://developers.openai.com/api/docs/guides/evaluation-best-practices/)
+See [OpenAI evaluation guidance](https://developers.openai.com/api/docs/guides/evaluation-best-practices)
 and the [review exercises](battlegrounds.md).

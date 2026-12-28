@@ -52,14 +52,13 @@ Platform view or API route for fields the app does not expose.
 
 ## Balance and usage
 
-As of 16 December 2026, OpenAI requires the signed-in billing website for a
-dependable current API balance. We hope OpenAI will expose a supported direct
-read. The only partial alternative we have verified for AI agents is the
-signed-in OpenAI Developers plugin in Codex. Its OpenAI Platform app can
-display an amount even when the tool response contains only a panel reference.
-Neither the project API key, the OpenAI CLI nor an Admin costs report provides
-the missing balance in the interfaces we checked. Spending, credit eligibility
-and a successful API call cannot establish how much credit is left.
+Use the signed-in billing website for a current balance. As of 28 December
+2026 we found no documented public API or CLI command for remaining credit.
+We hope OpenAI will add a supported direct check. The signed-in OpenAI
+Developers panel in Codex can show an organization total even when the tool
+only returns a panel reference. Check the promotional portion separately.
+Neither an Admin costs report nor a successful request establishes the
+remaining credit.
 
 When a balance matters, the host agent should read the panel automatically if
 available. Use [the offline funding check](funding.md#review-a-developers-panel)

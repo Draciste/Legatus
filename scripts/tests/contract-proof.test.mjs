@@ -8,16 +8,21 @@ import {compareInterfaces} from '../qualification-interfaces.mjs';
 
 test('same consumer questions agree across module API, CLI, PowerShell and fresh MCP',{skip:integrationSkip()},t=>{
     const report=compareInterfaces();
-    assert.ok(report.actions>=100&&report.probes===27);
+    assert.equal(report.actions,222);
+    assert.equal(report.probes,33);
     t.diagnostic(JSON.stringify(report));
 });
 
 test('reviewed suites and substantive Battleground variants survive independent deletion controls',()=>{
-    assert.equal(verifyEvidence().scenarioCount,130);
+    assert.equal(verifyEvidence().scenarioCount,163);
     const load=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
-    for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m,/^\| O41 .*$/m,/^\| O50 .*$/m,/^\| O63 .*$/m,/^\| O68 .*$/m,/^\| O69 .*$/m])
+    for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m,/^\| O41 .*$/m,/^\| O50 .*$/m,/^\| O63 .*$/m,/^\| O68 .*$/m,/^\| O69 .*$/m,/^\| O70 .*$/m,/^\| O99 .*$/m,/^\| O100 .*$/m,/^\| O101 .*$/m,/^\| O102 .*$/m])
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(pattern,'| S39a | | |'):load(f)),/scenario/i);
     assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(/^\| O\d\d .*$/gm,''):load(f)),/scenario/i);
+    assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?
+        load(f).replace('| O102 |','| O0102 |'):load(f)),/scenario/i);
+    assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?
+        load(f).replace(/^\| O100 .*$/m,''):load(f)),/scenario/i);
     // Simulate losing one decisive check while retaining its siblings, name, and case count.
     assert.throws(()=>verifyEvidence(f=>f.endsWith('repair-033.test.mjs')?
         load(f).replace(/^.*review\.invocation\.request\.agent_id.*$/m,''):load(f)),/review changed/i);
@@ -31,8 +36,14 @@ test('public task vocabulary puts the intended operation first and keeps read an
     for(const [text,expected] of cases){
         assert.equal(discover(text).matches[0]?.action,expected,text);
         const q=text.normalize('NFD')+'?';
-        if(['responses.pilot','batch.plan'].includes(text))assert.equal(discover(q).matches.length,0,q);
-        else assert.equal(discover(q).matches[0]?.action,expected,q);
+        const result=discover(q);
+        assert.equal(result.matches[0]?.action,expected,q);
+        if(['responses.pilot','batch.plan'].includes(text)){
+            assert.equal(result.dispatch,false);
+            assert.equal(result.matches[0].documentationOnly,true);
+            assert.equal(result.matches[0].example,undefined);
+            assert.deepEqual(discover(q,5,{readOnly:true}).matches,[]);
+        }
     }
     for(const q of ["I would rather you didn't delete files",'Cancel batch is off limits','Zrušit dávku nedovolím','File delete disabled','cancel batch disabled','Zrušit dávku nemusíš',
         'Can I undo delete file?','Pouze ukaž, jak smazat soubor']){

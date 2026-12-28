@@ -130,8 +130,11 @@ test('session spend control is explicit, validated, verified and visible when pa
 
 test('Multi-agent uses explicit beta routing, preserves child output and verifies returned IDs', async () => {
     const calls = [];
-    const outputs = [{ type: 'multi_agent_call', id: 'mac_example', status: 'completed' },
-        { id: 'msg_synthesis', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Synthesis' }] }];
+    const agent={agent_name:'/root'};
+    const outputs = [{type:'multi_agent_call', id:'mac_example', agent, call_id:'call_a', action:'spawn_agent', arguments:'{"task_name":"agent_a"}'},
+        {type:'multi_agent_call_output', id:'maco_result', agent, call_id:'call_a', action:'spawn_agent', output:[{type:'output_text',text:'ok',annotations:[],logprobs:[]}]},
+        {type:'agent_message', id:'amsg_return', agent, author:'/root/agent_a', recipient:'/root', content:[{type:'encrypted_content',encrypted_content:'opaque'}]},
+        { id: 'msg_synthesis', type: 'message', agent, phase:'final_answer', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Synthesis' }] }];
     let responseId = 'resp_run';
     const client = await buildClient(projectKey, runtime, async (url, init) => {
         calls.push({ url: new URL(url), body: init.body ? JSON.parse(init.body) : undefined,
@@ -146,6 +149,7 @@ test('Multi-agent uses explicit beta routing, preserves child output and verifie
     assert.deepEqual(calls[0].body.multi_agent, { enabled: true, max_concurrent_subagents: 2 });
     assert.equal(calls[0].body.store, false);
     assert.deepEqual(multi.final.data.output, outputs);
+    assert.equal(multi.final.receipt.agentOutcome.state,'root-final');
     await invoke(client, 'responses.multiagent.retrieve', {}, { id: responseId });
     assert.equal(calls[1].beta, 'responses_multi_agent=v1');
     responseId = 'resp_other';

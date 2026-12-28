@@ -18,7 +18,7 @@ function wellFormedTranscript(text, truncated) {
 }
 
 import { liveEvidence } from './openai-contracts.mjs';
-import { checkMediaOptions, liveChoices, liveIdentity } from './openai-live-video.mjs';
+import { checkMediaOptions, liveChoices, liveIdentity, liveMeter, liveDelegations } from './openai-live-video.mjs';
 export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target, mediaTiming) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
     checkMediaOptions(session??{});
@@ -64,6 +64,7 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
     let outputTruncated = false;
     let finalEvent;
     let usageIssue;
+    const meter=liveMeter(),delegations=liveDelegations(effective);
     let start, close, fail;
     const started = new Promise(resolve => { start = resolve; });
     const ended = new Promise(resolve => { close = resolve; });
@@ -224,6 +225,15 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                         outputTranscript += body.delta.slice(0, maxTranscriptUnits - outputTranscript.length);
                     }
                 }
+                if (body.type==='response.event'||body.type==='session.delegation.created'){
+                    if(!receipt.liveSessionId)throw Error('Live delegation arrived before session.started.');
+                    delegations.observe(body);
+                    receipt.liveDelegations=delegations.result();
+                }
+                if (body.type === 'session.usage.updated') {
+                    meter.observe(receipt.liveSessionId,body.usage);
+                    receipt.liveMeter=meter.result();
+                }
                 if (body.type === 'session.closed') {
                     if (!receipt.liveSessionId || body.session?.id !== receipt.liveSessionId ||
                         typeof body.reason !== 'string' || !body.reason.trim()) {
@@ -241,9 +251,9 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
                         Object.assign(receipt,{reviewConfiguration:true,nextStep:'review',liveInputBytesSent:sentBytes});
                         throw Object.assign(Error('Live terminal configuration changed.'),{code:'LIVE_CONFIGURATION_UNCONFIRMED'});
                     }
-                    const seconds = body.usage?.seconds;
-                    if (JSON.isRawJSON(seconds)) usageIssue = 'Live usage seconds cannot be represented exactly.';
-                    else if (!Number.isFinite(seconds) || seconds < 0) usageIssue = 'Live usage seconds must be nonnegative and finite.';
+                    meter.observe(receipt.liveSessionId,body.usage,{final:true});
+                    receipt.liveMeter=meter.result();
+                    if (receipt.liveMeter.state!=='verified') usageIssue='Unverified Live counters: '+receipt.liveMeter.issues.join(', ');
                     finalEvent = body;
                     closing = true;
                     close();

@@ -10,6 +10,11 @@ import { parseApiJson, exactZonedTime } from './openai-json.mjs';
 import { legatusVersion } from './openai-agents.mjs';
 import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, localText } from './openai-workbench.mjs';
 
+import { provisionTasks, taskExtension } from './openai-mcp-tasks.mjs';
+
+const modernVersion='2026-07-28';
+const metaName = key => 'io.modelcontextprotocol/'+key;
+const validInfo = v => recordObject(v) && ['name','version'].every(k=>typeof v[k]==='string' && v[k].trim());
 const exec = promisify(execFile);
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const batchVersions = new Set(['2025-03-26', '2024-11-05']);
@@ -352,6 +357,8 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         inputSchema:{type:'object',properties:{
             workload:{type:'string'},scope:{type:'object'},unit:{type:'string'},estimatedAmount:{type:'number'},
             comparison:{type:'object'},observations:{type:'array',items:{type:'object'}},capabilities:{type:'array',items:{type:'object'}},
+            request:{type:'object'},action:{type:'string'},model:{type:'string'},tools:{type:'array',items:{type:'object'}},
+            inputTokens:{type:'number'},expectedFinish:{type:'string'},sharing:{type:'object'},freeOnly:{type:'boolean'},preview:{type:'object'},
             modelGroup:{type:'string'},sharingEligible:{type:'boolean'},panel:{type:'object',properties:{
                 label:{type:'string'}, value:{type:'string'},currency:{type:'string'},loaded:{type:'boolean'},
                 organization:{type:'string'},organizationAfter:{type:'string'},checkedAt:{type:'string'},
@@ -360,7 +367,13 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 },required:['label','value','currency'],additionalProperties:false}}
             },additionalProperties:false}
         },required:['workload','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
-    // Validate exactly the small schema vocabulary advertised by review_funding.
+    tools.push({name:'plan_work',description:'Plan one API operation locally. Supply a sanitized request, no credentials. No network or execution.',
+        inputSchema:{type:'object',properties:{action:{type:'string'},request:{type:'object'},scope:{type:'object'},
+            options:{type:'object'},forecast:{type:'object'},context:{type:'object'},pricing:{type:'object'},batchPricing:{type:'object'},
+            routing:{type:'object'},capacity:{type:'object'},modelDetail:{type:'object'},settings:{type:'object'},reservation:{type:'object'},
+            expectedFinish:{type:'string'},otherCosts:{type:'array',items:{type:'object'}},funding:{type:'object'},freeOnly:{type:'boolean'}},
+            required:['action','request','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
+    // Validate the small schema vocabulary used by the local planning tools.
     function validateFunding(value, rule, where='arguments') {
         const fail = () => { throw new ToolInputError('Invalid funding input at ' + where); };
         if (rule.type === 'array') {
@@ -375,13 +388,14 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             }
         } else if (typeof value !== rule.type || rule.type === 'number' && !Number.isFinite(value)) fail();
     }
-    async function callTool({ name, arguments: args = {} }) {
+    async function callTool({ name, arguments: args = {} },signal) {
         switch (name) {
             case 'recover_remote': {
                 if(!remoteEnabled||!remoteIds.has(args.resourceId)||Object.keys(args).some(k=>!['resourceId','turnId'].includes(k)))
                     throw new ToolInputError('Select an allowlisted API ID and optional session turn.');
                 const {recover}=await import('./openai-recovery.mjs');
-                try{return await recover({project:remoteProject,...args},remoteClient);}
+                try{return await recover({project:remoteProject,...args},remoteClient,undefined,
+                    {signal:signal && AbortSignal.any([signal,AbortSignal.timeout(30000)])});}
                 catch(error){
                     if(error.code==='HANDOFF_PENDING')throw new LocalTextError('handoff_pending',error.message);
                     if(error.code==='UNVERIFIED_RESPONSE'||error.code==='HANDOFF_CONFLICT')
@@ -389,6 +403,11 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                     throw error;
                 }
             }
+            case 'plan_work':
+                try {
+                    validateFunding(args,tools.find(t=>t.name===name).inputSchema);
+                    return await (await import('./openai-work-plan.mjs')).planWork(args);
+                }catch{throw new ToolInputError('Invalid work plan. Check the action, scope, request and observations.');}
             case 'review_funding':
                 validateFunding(args,tools.find(t => t.name === name).inputSchema);
                 try { return await reviewAtHostTime(args); }
@@ -441,7 +460,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 for (const executable of powerShellCandidates(powerShell)) {
                     try {
                         const { stdout } = await exec(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
-                            { env, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 256 * 1024 });
+                            { env, signal, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 256 * 1024 });
                         if (await source() !== sourceId)
                             throw changed();
                         let page;
@@ -457,6 +476,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                         }
                         return page;
                     } catch (error) {
+                        signal?.throwIfAborted();
                         if (error.code===74 && cursor) throw changed();
                         if (error.code===75) throw new LocalTextError('powershell_version',
                             'Checkpoint listing requires PowerShell 7.2+ on Windows or 7.4+ on Unix.');
@@ -509,11 +529,17 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         }
     }
 
-    // Task IDs live only on this connection. The accepted API ID is the restart key.
+    const durable=await provisionTasks(process.env.LEGATUS_MCP_TASK_DIR,checkpoints,results);
+    const inFlight=new Map();
+    const serverInfo={name:'legatus-mcp',version:legatusVersion};
+    const supported=[modernVersion,...versions];
+    const extensions={[taskExtension]:{}};
+    // Legacy task IDs live only on this connection. The accepted API ID is the restart key.
     const tasks=new Map();
     let protocolVersion,canTask=false;
     const prune=()=>{ for(const [id,t] of tasks) if(performance.now()>=t.expires) tasks.delete(id); };
-    async function request(message) {
+    async function request(message,signal,inline=false) {
+        signal?.throwIfAborted();
         const validId = typeof message?.id === 'string' || Number.isSafeInteger(message?.id);
         if (!recordObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
             !message.method || (Object.hasOwn(message, 'id') && !validId) ||
@@ -521,6 +547,11 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
         }
         if (!Object.hasOwn(message, 'id')) {
+            if (message.method==='notifications/cancelled' && recordObject(message.params)) {
+                const entry=inFlight.get(message.params.requestId);
+                const version=message.params._meta?.[metaName('protocolVersion')];
+                if(entry && entry.version===version) entry.controller.abort();
+            }
             if (message.method==='notifications/initialized' && protocolVersion && !monitorStarted) {
                 monitorStarted=true;
                 if (maintenance) stopMonitor=await maintenance.monitor(note=>levels.indexOf(logLevel)<=levels.indexOf('notice')
@@ -530,15 +561,45 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             return;
         }
         const id = message.id;
-        const reply = result => ({ jsonrpc: '2.0', id, result });
+        const meta=message.params?._meta, requestVersion=meta?.[metaName('protocolVersion')];
+        const modern=requestVersion===modernVersion;
+        const reply = result => ({ jsonrpc: '2.0', id, result:modern?
+            {resultType:'complete',...result,_meta:{...result._meta,[metaName('serverInfo')]:serverInfo}}:result });
         const rpcError = (code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, data } });
-        if (Object.hasOwn(message, 'params') && !recordObject(message.params)) return rpcError(-32602, 'Expected a named params object.');
-        const requestVersion = message.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
-        if (typeof requestVersion === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(requestVersion) &&
-            !versions.includes(requestVersion)) {
-            return rpcError(-32022, 'Unsupported protocol version', { supported: versions, requested: requestVersion });
+        if (Object.hasOwn(message, 'params') && !recordObject(message.params) ||
+            meta!==undefined && !recordObject(meta)) return rpcError(-32602, 'Expected named parameters and metadata.');
+        if (requestVersion!==undefined && !supported.includes(requestVersion)) {
+            if(typeof requestVersion!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(requestVersion))
+                return rpcError(-32602,'Malformed protocol version.');
+            return rpcError(-32022, 'Unsupported protocol version', { supported, requested: requestVersion });
         }
-        if (message.method === 'initialize' && !protocolVersion) {
+        if (!modern && (message.method==='server/discover' || requestVersion!==undefined && requestVersion!==protocolVersion ||
+            meta && Object.hasOwn(meta,metaName('clientCapabilities')))) {
+            return rpcError(-32602,'Use per-request metadata for modern requests or negotiate a legacy connection.');
+        }
+        const caps=meta?.[metaName('clientCapabilities')],info=meta?.[metaName('clientInfo')];
+        const wantsTasks=modern && recordObject(caps?.extensions?.[taskExtension]);
+        if (modern) {
+            if(!recordObject(caps) || info!==undefined && !validInfo(info) ||
+                caps.extensions!==undefined && (!recordObject(caps.extensions) || !Object.values(caps.extensions).every(recordObject)) ||
+                meta[metaName('logLevel')]!==undefined && !levels.includes(meta[metaName('logLevel')]))
+                return rpcError(-32602,'Supply valid client capabilities and optional identification on each request.');
+            if(message.method==='server/discover') return reply({supportedVersions:[modernVersion],
+                capabilities:{tools:{},...(durable?{extensions}:{})},
+                instructions:'Read-only workbench. Checkpoints do not attest to remote status. Use the original API ID for recovery.'});
+            if(['tasks/get','tasks/update','tasks/cancel'].includes(message.method)){
+                if(!wantsTasks) return rpcError(-32021,'Missing required client capability',{requiredCapabilities:{extensions}});
+                if(!durable) return rpcError(-32601,'Task extension unavailable.');
+                if(message.method==='tasks/update' && !recordObject(message.params.inputResponses))
+                    return rpcError(-32602,'Expected an inputResponses map.');
+                try {
+                    const item=await durable.access(message.params.taskId,message.method==='tasks/cancel');
+                    if(!item) return rpcError(-32602,'Unknown or expired task.');
+                    return reply(message.method==='tasks/get'?item:{});
+                } catch { return rpcError(-32603,'Cannot verify the local task store.'); }
+            }
+        }
+        if (!modern && message.method === 'initialize' && !protocolVersion) {
             const { protocolVersion: requested, clientInfo, capabilities } = message.params ?? {};
             if (typeof requested !== 'string' || !requested) return rpcError(-32602, 'Supply a protocolVersion for initialization.');
             if (!recordObject(clientInfo) || typeof clientInfo.name !== 'string' || !clientInfo.name.trim() ||
@@ -546,20 +607,20 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 return rpcError(-32602, 'Supply a capabilities object and clientInfo with a name and version.');
             }
             protocolVersion = versions.includes(requested) ? requested : versions[0];
-            canTask=Boolean((checkpoints||remoteEnabled) && requested==='2025-11-25');
-            if(canTask) for(const tool of tools.filter(t=>['list_jobs','recover_remote'].includes(t.name))) tool.execution={taskSupport:'optional'};
+            canTask=Boolean((checkpoints||remoteEnabled) && protocolVersion==='2025-11-25' &&
+                (capabilities.tasks===undefined || recordObject(capabilities.tasks)));
             return reply({ protocolVersion,
                 serverInfo: { name: 'legatus-mcp', version: legatusVersion },
                 capabilities: { tools: {}, logging: {}, ...(canTask?{tasks:{requests:{tools:{call:{}}}}}:{}) } });
         }
         if (message.method === 'ping') return reply({});
-        if (protocolVersion && message.method==='logging/setLevel') {
+        if (!modern && protocolVersion && message.method==='logging/setLevel') {
             if(!levels.includes(message.params?.level))return rpcError(-32602,'Unknown log level.');
             logLevel=message.params.level;
             if (levels.indexOf(logLevel)<=levels.indexOf('notice')) await stopMonitor?.refresh?.();
             return reply({});
         }
-        if (canTask && ['tasks/get','tasks/result'].includes(message.method)) {
+        if (!modern && canTask && ['tasks/get','tasks/result'].includes(message.method)) {
             prune();
             const id=message.params?.taskId;
             const item=tasks.get(id);
@@ -568,11 +629,12 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             const result=await item.done;
             return reply({...result,_meta:{'io.modelcontextprotocol/related-task':{taskId:id}}});
         }
-        if (protocolVersion && message.method === 'tools/list') {
+        if ((modern || protocolVersion) && message.method === 'tools/list') {
             if (message.params && Object.hasOwn(message.params, 'cursor')) return rpcError(-32602, 'Unknown or invalid tools/list cursor.');
-            return reply({ tools });
+            return reply({ tools:!modern && canTask ? tools.map(t=>['list_jobs','recover_remote'].includes(t.name)
+                ? {...t,execution:{taskSupport:'optional'}} : t) : tools });
         }
-        if (protocolVersion && message.method === 'tools/call') {
+        if ((modern || protocolVersion) && message.method === 'tools/call') {
             const params = message.params;
             if (typeof params?.name !== 'string' || !params.name ||
                 (Object.hasOwn(params, 'arguments') && !recordObject(params.arguments))) {
@@ -580,6 +642,12 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             }
             if (!tools.some(tool => tool.name === params.name)) return rpcError(-32602, 'Unknown MCP tool.');
             try {
+                if(modern && Object.hasOwn(params,'task')) return rpcError(-32602,'Legacy task options do not apply.');
+                if(!inline && durable && wantsTasks && params.name==='list_jobs'){
+                    const task=await durable.start(async signal=>(await request(message,signal,true))?.result);
+                    if(!task) return rpcError(-32000,'Checkpoint task capacity reached. Retry without the task extension.');
+                    return reply({resultType:'task',...task});
+                }
                 if(Object.hasOwn(params,'task')) {
                     if(!canTask || !['list_jobs','recover_remote'].includes(params.name))return rpcError(-32601,'Task mode unavailable for this call.');
                     const {task,...normal}=params;
@@ -603,7 +671,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                     item.done=request({...message,params:normal}).then(r=>finish(r?.result??failed),()=>finish(failed));
                     return reply({task:{...item.task},_meta:{'io.modelcontextprotocol/related-task':{taskId}}});
                 }
-                const result = await callTool(params);
+                const result = await callTool(params,signal);
                 return reply({ content: [{ type: 'text', text: JSON.stringify(result) }] });
             } catch (error) {
                 if (error instanceof LocalTextError) {
@@ -620,9 +688,11 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         return rpcError(-32601, 'Method not available');
     }
 
-    async function dispatch(message) {
+    async function dispatch(message,signal) {
         if (!Array.isArray(message)) {
-            const response = await request(message);
+            if(signal?.aborted) return;
+            const response = await request(message,signal);
+            if(signal?.aborted) return;
             if (response?.result?.serverInfo && message.method === 'initialize') {
                 if (!maintenance) response.result.instructions = 'Update diagnostics unavailable. Reinstall the updater to restore maintenance capabilities.';
                 else {
@@ -639,7 +709,8 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             if (response) await emit(response);
             return;
         }
-        if (!batchVersions.has(protocolVersion) || !message.length || message.length > maxBatchRequests) {
+        if (!batchVersions.has(protocolVersion) || !message.length || message.length > maxBatchRequests ||
+            message.some(m=>m?.params?._meta?.[metaName('protocolVersion')]===modernVersion)) {
             await emit({ jsonrpc: '2.0', id: null, error: { code: -32600,
                 message: 'Batch requires a compatible initialized protocol and 1–32 entries.' } });
             return;
@@ -659,23 +730,33 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
     async function route(message) {
         if(failedWrite) throw failedWrite;
         const method=message?.method;
-        if(!Array.isArray(message) && method==='tasks/result' && canTask && Object.hasOwn(message,'id')){
+        const version=message?.params?._meta?.[metaName('protocolVersion')];
+        const tracked=async (prior=Promise.resolve())=>{
+            if(!Object.hasOwn(message,'id')) return dispatch(message);
+            if(inFlight.has(message.id)) return emit({jsonrpc:'2.0',id:message.id,
+                error:{code:-32600,message:'Request ID already in progress.'}});
+            const controller=new AbortController();
+            inFlight.set(message.id,{version,controller});
+            try { await prior; await dispatch(message,controller.signal); }
+            finally { inFlight.delete(message.id); }
+        };
+        if(version===undefined && !Array.isArray(message) && method==='tasks/result' && canTask && Object.hasOwn(message,'id')){
             if(waiters.size>=32) return emit({jsonrpc:'2.0',id:message.id,
                 error:{code:-32000,message:'Too many result waiters. Use tasks/get and retain your task ID.'}});
-            const work=dispatch(message).catch(error=>{failedWrite=error;}).finally(()=>waiters.delete(work));
+            const work=tracked().catch(error=>{failedWrite=error;}).finally(()=>waiters.delete(work));
             waiters.add(work);
             return;
         }
         const read=method==='tools/call' && ['list_jobs','recover_remote'].includes(message.params?.name) &&
             !Object.hasOwn(message.params,'task');
-        if(protocolVersion && !Array.isArray(message) && (read || pendingReads && method==='tools/call' && !message.params?.task)){
+        if((protocolVersion || version===modernVersion) && !Array.isArray(message) && (read || pendingReads && method==='tools/call' && !message.params?.task)){
             if(pendingReads>=16) {
                 if(Object.hasOwn(message,'id')) await emit({jsonrpc:'2.0',id:message.id,
                     error:{code:-32000,message:'Too many pending calls. Wait for the current reads.'}});
                 return;
             }
             pendingReads++;
-            lane=lane.then(()=>dispatch(message)).catch(error=>{failedWrite=error;}).finally(()=>{pendingReads--;});
+            lane=tracked(lane).catch(error=>{failedWrite=error;}).finally(()=>{pendingReads--;});
             return;
         }
         return dispatch(message);
@@ -717,6 +798,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         if (chunk.length > start) collect(chunk.subarray(start));
     }
     await Promise.all([lane,...waiters]);
+    await durable?.drain();
     if(failedWrite) throw failedWrite;
 }
 

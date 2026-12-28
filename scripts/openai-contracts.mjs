@@ -68,12 +68,13 @@ export function toolsIssue(body) {
     }
 }
 
+import {supportsFast} from './openai-routing.mjs';
 export function tierEvidence(receipt,request,result) {
     const requested=safe(request.service_tier), actual=safe(result?.service_tier);
     if(requested===null && actual===null && !request.background_options) return;
     const deferred=['2h','8h'].includes(request.background_options?.completion_window);
     const inherited=requested==null || requested==='auto';
-    const equivalent=requested===actual || (/^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)/.test(request.model) &&
+    const equivalent=requested===actual || (supportsFast(request.model??result?.model) &&
         ['priority','fast'].includes(requested) && ['priority','fast'].includes(actual));
     const state=!actual?'not-reported':(deferred && actual!=='default' || !inherited && !equivalent)?'mismatch':inherited?'project-selected':'matched';
     receipt.serviceTier={requested,reported:actual,source:inherited?'project':'explicit',
@@ -112,6 +113,8 @@ export function agentEvidence(receipt,q,res) {
 }
 
 export function checkLive(q) {
+    if(q.dcid!==undefined||q.transport?.dcid!==undefined&&!validDcid(q.transport.dcid))
+        throw Error('Use Live transport.dcid from 0 to 65534 or omit it.');
     const session=q.session??{};
     checkMediaOptions(session);
     if(session.speech_eagerness!==undefined && !['low','medium','high'].includes(session.speech_eagerness))
@@ -134,19 +137,30 @@ function media(sdp,answer=false) {
     return {audio,video:video.length>0,h264};
 }
 
-import {checkMediaOptions,liveChoices} from './openai-live-video.mjs';
+import {checkMediaOptions,liveChoices,gainEvidence,validDcid} from './openai-live-video.mjs';
 export function liveEvidence(receipt,q,answer){
     const session=q.session??{},d=session.delegation?.responses, reported=answer.session??{};
-    const problems=liveChoices(session,reported);
+    // LiveCreateResponse explicitly permits a session containing only its
+    // id. Wait for the data channel. Missing echoes in a richer response
+    // still require review, as do an invalid id or unusable media.
+    const idOnly=typeof reported.id==='string'&&Object.keys(reported).length===1;
+    const problems=liveChoices(session,reported,idOnly);
     const offer=media(q.transport?.sdp),accepted=media(answer.transport?.sdp,true);
+    if(answer.transport?.dcid!==undefined&&answer.transport.dcid!==q.transport?.dcid)problems.push('dcid-mismatch');
+    const normalize=s=>String(s??'').replaceAll('\r\n','\n').trim();
+    if(q.transport&&normalize(q.transport.sdp)===normalize(answer.transport?.sdp))problems.push('echoed-offer');
     if (offer.video && !(offer.audio && offer.h264 && accepted.audio && accepted.video && accepted.h264))
         problems.push('video-unconfirmed');
-    receipt.liveConfiguration={state:problems.length?'review':'observed',problems,
+    const gainDb=gainEvidence(session,reported);
+    receipt.liveConfiguration={state:problems.length?'review':idOnly||gainDb.state==='unconfirmed'?'unconfirmed':'observed',problems,gainDb,
+        handshake:idOnly?'session-id-only':'session-fields',activeConfiguration:'await-session-started',
         speechEagerness:{requested:safe(session.speech_eagerness),reported:safe(reported.speech_eagerness)},
         ...(q.transport?{offer,accepted,mediaFlow:'unverified'}:{}),
+        ...(q.transport?.dcid===undefined?{}:{requestedDcid:q.transport.dcid}),
         ...(session.store!=null?{storage:{requested:session.store,reported:reported.store??null}}:{}),
         ...(d?.include_input_audio!=null?{delegatedAudio:{requested:d.include_input_audio,reported:reported.delegation?.responses?.include_input_audio??null,model:safe(d.model),delivery:'unverified'}}:{})};
-    if(problems.length){receipt.reviewConfiguration=true;receipt.nextStep='review';}
+    if(problems.length||gainDb.state==='unconfirmed'){receipt.reviewConfiguration=true;receipt.nextStep='review';}
+    if(idOnly&&!problems.length){receipt.reviewConfiguration=true;receipt.nextStep='verify-session-started';}
 }
 
 export function validImageReference(reference) {

@@ -41,6 +41,42 @@ export function daybreakAccess(plan,now=Date.now()){
     }
     const checks={organization:observe('organization'),project:observe('project'),visibility:observe('visibility'),
         ...(model==='gpt-6.2-cyber'?{modelApproval:observe('modelApproval')}:{})};
+    // Raw API observations may corroborate (or contradict) the dated
+    // permissions, never mint a grant or demonstrate a Defense Factory run.
+    const fresh=(envelope,action,id)=>{
+        const r=envelope?.receipt,d=envelope?.data;
+        const checked=exactZonedTime(r?.headerObservedAt),clock=BigInt(now)*1000000n;
+        return r?.action===action&&(r?.httpStatus===200||action==='responses.create'&&r.httpStatus===201)&&!envelope.kind&&!r.outcomeUnconfirmed&&
+            checked!=null&&checked<=clock&&clock-checked<300000000000n&&
+            (r.headers?.['openai-organization']??r.organizationId)===organization&&
+            (r.organizationId===undefined||r.organizationId===organization)&&
+            (r.requestedId??r.resourceId)===id&&(r.resourceId===undefined||r.resourceId===id)&&d?.id===id&&!d.error;
+    };
+    const config=plan.projectSettings,detail=plan.modelDetail,response=plan.generation;
+    const settings=fresh(config,'admin.projects.retrieve',project)&&config.data.object==='organization.project'&&
+        config.receipt.projectAccess?.projectId===project&&
+        config.receipt.projectAccess.configuration===config.data.access_programs?.cyber&&
+        config.receipt.projectAccess.organizationManaged===(config.data.access_programs?.cyber==='organization_managed');
+    const policy=settings&&['daybreak_blue','daybreak_red','standard','organization_managed'].includes(config.data.access_programs?.cyber)?
+        config.data.access_programs.cyber:'unverified';
+    const managed=policy==='organization_managed';
+    const active=settings&&config.data.status==='active'&&config.receipt.projectAccess.active===true;
+    const matched=active&&(policy==='daybreak_red'||policy==='daybreak_blue'&&!redOnly);
+    const restricted=settings&&(config.data.archived_at!=null||config.data.status==='archived'||
+        supported&&(policy==='standard'||policy==='daybreak_blue'&&redOnly));
+    if(config!==undefined)checks.configuration={state:restricted?'denied':matched||active&&managed&&checks.organization.state==='reported'&&
+        checks.project.state==='reported'?'reported':'unknown'};
+    if(detail!==undefined){
+        const visible=!checks.visibility.grants.some(g=>!g.allowed)&&fresh(detail,'models.retrieve',model)&&detail.receipt.projectId===project&&detail.data.object==='model';
+        if(checks.visibility.state!=='denied')checks.visibility=visible?{state:'reported',source:'models.retrieve',
+            checkedAt:detail.receipt.headerObservedAt,grants:checks.visibility.grants}:{state:'unknown',grants:checks.visibility.grants};
+    }
+    const immutableMatch=token(plan.responseId)&&['responses.create','responses.retrieve'].includes(response?.receipt?.action)&&
+        fresh(response,response.receipt.action,plan.responseId)&&response.receipt.projectId===project&&
+        response.data.object==='response'&&response.data.model===model&&response.data.access_programs?.cyber===required&&
+        response.data.status==='completed'&&response.receipt.responseCompletion==='completed'&&
+        response.receipt.daybreak?.observedProgram===required&&response.receipt.daybreak.configurationState!=='mismatch'&&
+        !responseHandoffIssue(response.data)&&!response.receipt.safetyOutcome;
     const values=Object.values(checks).map(x=>x.state);
     const state=defaultProject===true||values.includes('denied')||invalid||supported&&selected&&program!==required?'blocked':
         !supported||defaultProject!==false||values.includes('unknown')?'unknown':'reported-eligible';
@@ -48,7 +84,9 @@ export function daybreakAccess(plan,now=Date.now()){
         checks,state,dispatch:false,programSource:invalid?'invalid':selected?'selected':'inferred-from-model',
         evidencePolicy:'all-current-observations-must-agree',
         billing:{channel:'OpenAI API',defenseFactoryCreditsAssumed:false,coverage:'unknown'},
-        accessVerifiedByRequest:false};
+        projectConfiguration:policy,organizationManaged:managed,
+        generation:immutableMatch?'matching-completion':'unverified',defenseFactoryRun:'unverified',
+        accessVerifiedByRequest:!!immutableMatch};
 }
 
 export async function collectCosts({organization,projectId,startTime,endTime},client){
@@ -88,8 +126,78 @@ export async function collectCosts({organization,projectId,startTime,endTime},cl
     throw Error('Partial cost interval. Narrow the period.');
 }
 
-export function cacheComparison({runs,prices,expected,mode='configuration-update'}){
-    check(['configuration-update','static-tools'].includes(mode),'Choose a known comparison mode.');
+import {cacheEvidence} from './openai-response-cache.mjs';
+import {normalizedTier} from './openai-routing.mjs';
+
+// Two ordered, project-labelled receipts. A matching baseline allows comparing
+// the observations but cannot prove which prefix produced a cache read.
+function cacheImpact({project,runs,alert}){
+    check(token(project)&&Array.isArray(runs)&&runs.length===2,'Supply a project and two response observations.');
+    const [a,b]=runs;
+    const issues=[];
+    const parts=runs.map(({project:observed,request:q,response:r,prices:p,expectedId},index)=>{
+        check(project===observed&&/^resp_[\w-]+$/.test(expectedId)&&expectedId===r?.id&&r.object==='response'&&
+            token(q?.model)&&q.model===r.model&&r.status==='completed'&&!responseHandoffIssue(r)&&
+            natural(r.created_at)&&natural(r.completed_at)&&r.created_at<=r.completed_at&&
+            !responseUsageIssue(r.usage,{required:true}),'Pin matching completed responses with times and actual usage.');
+        const tier=normalizedTier(r.service_tier,r.model);
+        const u=r.usage,d=u.input_tokens_details;
+        const cached=d?.cached_tokens,writes=d?.cache_write_tokens,split=d?.cache_write_tokens_details;
+        const bands=rateBands(r.model,p);
+        const long=bands.splitRate&&u.input_tokens>bands.threshold;
+        const rates=long?p?.longPerMillion:p?.perMillion;
+        let net=null;
+        if(!natural(cached)||!natural(writes)||writes>0&&!split)issues.push('missing-cache-usage-'+index);
+        else if(bands.invalid||!['standard','fast','ultrafast','flex'].includes(tier)||
+            q.service_tier!=null&&q.service_tier!=='auto'&&normalizedTier(q.service_tier,q.model)!==tier||
+            p?.currency!=='USD'||r.model!==p.model||normalizedTier(p.mode,r.model)!==tier||
+            q.background_options?.completion_window && q.background_options.completion_window!=='soonest')
+            issues.push('unmatched-card-'+index);
+        else {
+            const read=[cached,'cachedInput'], write=[[split?.ttl_30m_tokens??0,'cacheWrite30m'],[split?.ttl_12h_tokens??0,'cacheWrite12h']];
+            const plain=tokenCharge([[cached+writes,'input']],rates);
+            const observed=tokenCharge([read,...write],rates);
+            if([plain,observed].every(Number.isFinite)){
+                const delta=decimalSum([plain,-observed]);
+                if(Number.isFinite(delta))net=delta;
+            }
+            if(net==null)issues.push('missing-cache-rates-'+index);
+        }
+        return {id:r.id,tier,model:r.model,cached:cached??null,writes:writes??null,netAtGivenRatesUSD:net};
+    });
+    check(parts[0].id!==parts[1].id&&a.response.completed_at<=b.response.created_at,'Pin distinct ordered responses.');
+    const cache=cacheEvidence(b.response,b.request.prompt_cache_options?.comparison_response_id);
+    if(!cache?.comparison.verifiedForComparison||cache.comparisonResponseId!==parts[0].id)issues.push('comparison-not-bound');
+    let correlation=null;
+    if(alert!==undefined){
+        const start=alert?.window?.started_at,end=alert?.window?.ended_at;
+        const d=alert?.dimensions,m=alert?.measurement;
+        const valid=['health.alert','service_health.alert'].includes(alert?.object)&&token(alert.id)&&token(alert.alert_rule_id)&&
+            ['triggered','resolved'].includes(alert.type)&&natural(start)&&natural(end)&&start<end&&
+            natural(alert.created_at)&&natural(alert.occurred_at)&&alert.created_at>=alert.occurred_at&&
+            d?.project_id===project&&d.model===b.response.model&&d.service_tier!=null&&
+            normalizedTier(d.service_tier,d.model)===parts[1].tier&&d.observability_tag==null&&d.http_status==null&&
+            m?.type==='prompt_cache_hit_rate'&&natural(m.input_token_count)&&m.input_token_count>0&&
+            natural(m.cached_input_token_count)&&m.cached_input_token_count<=m.input_token_count&&
+            [m.threshold,m.value].every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&
+            Math.abs(m.value-m.cached_input_token_count/m.input_token_count)<1e-6;
+        const selected=valid?runs.filter(({response:r})=>r.created_at>=start&&r.completed_at<end&&
+            r.model===d.model&&normalizedTier(r.service_tier,r.model)===parts[1].tier).map(s=>s.expectedId):[];
+        correlation={state:!valid?'unverified':selected.includes(parts[1].id)?'within-window':'outside-window',
+            ...(valid?{id:alert.id,start,end,value:m.value}:{}),ids:selected,causationEstablished:false};
+    }
+    const changes=q=>[q.tools,...(Array.isArray(q.input)?q.input.filter(t=>['additional_tools','configuration_update'].includes(t?.type)):[])];
+    const net=issues.length?null:decimalSum(parts.map(x=>x.netAtGivenRatesUSD));
+    return {mode:'observed-traffic',parts,cache,issues,correlation,
+        toolsChanged:!equal(changes(a.request),changes(b.request)),tierChanged:parts[0].tier!==parts[1].tier,
+        comparedWithOrdinaryInputUSD:Number.isFinite(net)?net:null,
+        actualBill:null,causationEstablished:false,scope:'recorded-reads-and-writes-only'};
+}
+
+export function cacheComparison(input){
+    const {runs,prices,expected,mode='configuration-update'}=input;
+    if(mode==='observed-traffic')return cacheImpact(input);
+    check(['configuration-update','additional-tools','static-tools'].includes(mode),'Choose a known comparison mode.');
     const baseline=runs?.[0]?.request;
     check(Array.isArray(runs)&&runs.length>=2&&runs.length<=256&&runs.length%2===0&&typeof expected==='string'&&expected.trim(),
         'Supply pairs of responses and the independent expected answer.');
@@ -124,6 +232,11 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
             const {tools,...rest}=requestB;
             check(!updates.length&&requestA.tools===undefined&&Array.isArray(tools)&&tools.length>0&&
                 tools.every(t=>token(t?.type))&&equal(requestA,rest),'Change only the initial tools.');
+        }else if(mode==='additional-tools'){
+            const last=requestB.input.at(-1);
+            check(!updates.length && last?.type==='additional_tools' && last.role==='developer' && last.tools?.length>0 &&
+                Object.keys(last).every(k=>['role','type','tools'].includes(k)) &&
+                equal(requestA,{...requestB,input:requestB.input.slice(0,-1)}),'Append only developer additional_tools.');
         }else{
             const update=updates[0],tools=update?.tools;
             const prior=requestA.tools?.length||requestA.previous_response_id||requestA.conversation||

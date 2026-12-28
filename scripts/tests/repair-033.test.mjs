@@ -134,7 +134,30 @@ test('Live 1.2 separates the SDP answer and the absence of media evidence',async
     const sdp='v=0\r\nm=audio 9 RTP/AVP 0 111\r\nm=video 9 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n';
     const session={model:'gpt-live-1.2',speech_eagerness:'low',delegation:{type:'responses',responses:{model,include_input_audio:true}}};
     const request={session,transport:{type:'webrtc',sdp}};
-    const answer={session:{...session,id:'live_demo'},transport:request.transport};
+    const answer={session:{...session,id:'live_demo'},transport:{type:'webrtc',sdp:sdp+'a=recvonly\r\n'}};
+    const echo=await wire('live.create',request,{...answer,transport:request.transport});
+    assert.ok(echo.receipt.liveConfiguration.problems.includes('echoed-offer'));
+    for(const dcid of [0,4,65534]){
+        const v=await wire('live.create',{...request,transport:{...request.transport,dcid}},answer);
+        assert.equal(v.exit,0);
+        assert.equal(v.receipt.liveConfiguration.requestedDcid,dcid);
+        assert.equal(v.sent[0].body.transport.dcid,dcid);
+        const other=await wire('live.create',{...request,transport:{...request.transport,dcid}},
+            {...answer,transport:{...answer.transport,dcid:8}});
+        assert.ok(other.receipt.liveConfiguration.problems.includes('dcid-mismatch'));
+    }
+    for(const dcid of [null,'4',-1,65535,1.3]){
+        const v=await wire('live.create',{...request,transport:{...request.transport,dcid}},answer);
+        assert.equal(v.sent.length,0);
+    }
+    const minimal=await wire('live.create',request,{...answer,session:{id:'live_demo'}});
+    assert.equal(minimal.receipt.liveConfiguration.state,'unconfirmed');
+    assert.equal(minimal.receipt.liveConfiguration.handshake,'session-id-only');
+    assert.equal(minimal.receipt.nextStep,'verify-session-started');
+    assert.equal(minimal.receipt.reviewConfiguration,true);
+    const denied=await wire('live.create',request,{session:{id:'live_demo'},transport:{...answer.transport,sdp:sdp.replace('H264','VP8')}});
+    assert.ok(denied.receipt.liveConfiguration.problems.includes('video-unconfirmed'));
+    assert.equal(denied.receipt.nextStep,'review');
     const partial=await wire('live.create',request,{...answer,session:{id:'live_demo',model:session.model,speech_eagerness:'low'}});
     assert.equal(partial.receipt.liveConfiguration.state,'review');
     assert.ok(partial.receipt.liveConfiguration.problems.includes('include_input_audio-unverified'));
@@ -251,7 +274,11 @@ test('discovery identifies tools by model, field and multilingual intent',()=>{
         ['previous_request_id','images.edit'],['předchozí úprava previous_request_id','images.edit'],
         ['usage costs by model','admin.usage.costs'],['Diagnose failed GitHub Actions run','agent.prepare']])
         assert.equal(discover(query).matches[0]?.action,target,query);
-    assert.deepEqual(discover('webhook list').matches,[]);
+    const listing=discover('webhook list',5,{readOnly:true}).matches;
+    assert.deepEqual(listing.map(x=>x.action),['webhooks.list','admin.organization.webhooks.list']);
+    assert.notEqual(listing[0].credential,listing[1].credential);
+    assert.ok(listing.every(x=>!x.mutatesRemoteState&&!x.startsRemoteWork));
+    assert.deepEqual(discover('do not list webhooks').matches,[]);
     assert.deepEqual(discover('run remote session',5,{readOnly:true}).matches,[]);
 });
 
@@ -316,11 +343,12 @@ test('administrator settings and alert rules do not certify effective access or 
         ['modelpermissions',{object:'project.model_permissions',mode:'allow_list',model_ids:[model]}],
         ['watermark',{object:'project.text_watermarking',source:'organization_default',enabled_model_ids:[model]}],
         ['tier',{object:'project.service_tier_settings',default:'standard'}],
-        ['retention',{object:'project.data_retention',type:'default'}],
+        ['retention',{object:'project.data_retention',type:'organization_default'}],
         ['keyexpiry',{object:'project.api_key_expiry_policy',max_expiry_seconds:3600}],
         ['hostedtoolpermissions',Object.fromEntries(['code_interpreter','file_search','image_generation','web_search','mcp'].map(k=>[k,{enabled:false}]))]
     ]){
         const read=v=>wire('admin.projects.'+kind+'.retrieve',{},v,{id});
+        if(kind==='retention')assert.equal((await read({...value,type:'default'})).stage,'response-body');
         const row=await read({...value,project_id:id});
         assert.equal(row.exit,0,kind);
         assert.equal(row.receipt.projectSettings.effectiveAccess,'unverified');

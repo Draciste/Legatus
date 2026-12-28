@@ -27,6 +27,7 @@ function pilotError(code) {
     return Object.assign(Error(code), { pilotCode: code });
 }
 
+import {storageIntent} from './openai-retention.mjs';
 export function connectWebSocket(Transport, apiKey, clientRequestId, signal, project) {
     const socket = new Transport(websocketUrl, { headers: {
         Authorization: 'Bearer ' + apiKey, 'X-Client-Request-Id': clientRequestId, ...(project?{'OpenAI-Project':project}:{}),
@@ -153,7 +154,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
         throw Error('Responses pilot requires the official API client, an API key and the native WebSocket transport.');
     }
 
-    const receipt = { action: 'responses.pilot', pilotId: randomUUID(), projectHint: safeToken(invocation.projectHint) };
+    const receipt = { action: 'responses.pilot', storageIntent:storageIntent('responses.pilot',request),pilotId: randomUUID(), projectHint: safeToken(invocation.projectHint) };
     const data = { scope: 'synthetic_prompts', model, order, plannedTurnsPerArm: turns,
         store: Boolean(recoveryProject), serviceTier: 'default', maxOutputTokensPerTurn: maxOutputTokens,
         measurements: {
@@ -394,6 +395,9 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
         : arms.every(arm => arm.totals.usage.total !== null) ? 'verified' : 'incomplete';
     if (!data.transportCompleted || data.checkpointWriteFailed) data.status = 'partial';
     else data.status = data.comparisonAvailable ? 'completed' : 'comparison_failed';
+    receipt.storageVerification=data.storageState;
+    const recoveries=rows.map(row=>row.recovery?.state).filter(Boolean);
+    receipt.retrieval=!recoveries.length?'not-tested':recoveries.every(s=>s==='recovered')?'recovered':'unverified';
     receipt.outcomeUnconfirmed = arms.some(arm => arm.turns.some(row => row.outcomeUnconfirmed));
     await emit({ kind: 'result', receipt, data });
     if (data.status !== 'completed') process.exitCode = 1;

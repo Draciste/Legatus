@@ -5,12 +5,14 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {readFile, writeFile, mkdir, mkdtemp, rm} from 'node:fs/promises';
 import {buildClient, operationCatalog, runInvocation} from '../openai-agents.mjs';
+import {withRealtimeReceiver} from '../openai-call-control.mjs';
+import {testKey,callFixture} from './call-fixture.mjs';
 
 // Fixed wire targets, distinct parent and child values. A simulated rejection stops
 // polling and downloads after their first request. No real API key or connection.
 test('each HTTP operation reaches its pinned SDK endpoint with the expected authority', async t => {
   const routes = JSON.parse(await readFile(new URL('http-routes.json', import.meta.url), 'utf8'));
-  const other = ['live.audio','realtime.speech', 'responses.pilot', 'responses.steer', 'workspace.trigger', 'workspace.status'];
+  const other = ['live.audio','realtime.speech','realtime.translate', 'responses.pilot', 'responses.steer','responses.lanes', 'workspace.trigger', 'workspace.status'];
   const catalog = operationCatalog();
   assert.deepEqual(Object.keys(catalog).sort(), [...Object.keys(routes), ...other].sort());
   const dir = await mkdtemp(resolve(tmpdir(), 'legatus-wire-'));
@@ -21,6 +23,9 @@ test('each HTTP operation reaches its pinned SDK endpoint with the expected auth
   globalThis.fetch = t.mock.fn(async () => { throw Error('unexpected network'); });
   t.after(() => { globalThis.fetch = previousFetch; });
   const calls = [];
+  const previousKey=process.env.OPENAI_WEBHOOK_SECRET;
+  process.env.OPENAI_WEBHOOK_SECRET=testKey;
+  t.after(()=>previousKey===undefined?delete process.env.OPENAI_WEBHOOK_SECRET:process.env.OPENAI_WEBHOOK_SECRET=previousKey);
   const sdk = await buildClient('project-fixture', fileURLToPath(new URL('../agents-sdk/', import.meta.url)), async (url, params) => {
     calls.push([params.method, new URL(url.url ?? url).pathname, new Headers(params.headers)]);
     return Response.json({error:{message:'simulated',type:'invalid_request_error',code:'invalid_request'}}, {status:400});
@@ -31,9 +36,11 @@ test('each HTTP operation reaches its pinned SDK endpoint with the expected auth
       const meta = catalog[action];
       const fields={input:'hello',filename:'file.txt',model:'gpt-4.1-mini',voice:'alloy',mime_type:'text/plain',bytes:8,transport:{type:'webrtc',sdp:'fixture'},purpose:'user_data',start_time:1,items:[],path:'/workspace/file.txt',completion_window:'24h',endpoint:'/v1/responses',input_file_id:'file_i'};
       const request=Object.fromEntries(meta.required.map(key=>[key,fields[key]??(meta.requestTypes?.[key]==='array'?[]:key+'_x')]));
-      if(action==='environments.files.create')request.file_id='file_test';
+      if(meta.bodyRequired||['admin.audit.list','vectorstores.batches.create','vectorstores.files.update'].includes(action))
+          Object.assign(request,structuredClone(meta.exampleRequest));
+      if(action==='environments.files.create')Object.assign(request,{file_id:'file_test',type:'file_id'});
       if(action==='containers.files.create')request.file_id='file_test';
-      if(action==='responses.create'||action==='responses.multiagent.create'||action==='responses.inputtokens'||action==='responses.compact')Object.assign(request,{model:fields.model,input:'hello'});
+      if(action==='responses.create'||action==='responses.multiagent.create'||action==='responses.inputtokens'||action==='responses.multiagent.inputtokens'||action==='responses.compact')Object.assign(request,{model:fields.model,input:'hello'});
       if(action==='sessions.events.create')request.events=[];
       if(action==='vectorstores.files.create')request.file_id='file_test';
       if(action==='vectorstores.search')request.query='fixture';
@@ -47,13 +54,15 @@ test('each HTTP operation reaches its pinned SDK endpoint with the expected auth
       if(meta.outputFile===true)args.outputFile=resolve(dir,action+'.dat');
       if(action==='batches.wait')args.outputDirectory=resolve(dir,'test');
       if(action==='batches.wait')await mkdir(args.outputDirectory);
-      if(action==='admin.projects.health.alerts.retrieve')request.project_id='proj_fixture';
+      if(action==='admin.projects.spendalerts.list')args.id='proj_fixture';
+      if(['admin.projects.health.alerts.retrieve','admin.projects.spendalerts.retrieve'].includes(action))request.project_id='proj_fixture';
       if(action==='images.edit'){delete args.inputFile;Object.assign(request,{model:'gpt-image-2.6-flare',prompt:'offline',images:[{file_id:'file-fixture'}]});}
       if(action==='provenance.create')args.inputMediaType='image/png';
       if(action==='decisions.create')Object.assign(request,{model:'fixture',input:'fixture',questions:[{type:'predicate',instructions:'Evaluate fixture.'}]});
       calls.length = 0;
       process.exitCode = 0;
-      await runInvocation(sdk, args, () => {});
+      if(meta.control)args.request=callFixture(action);
+      await withRealtimeReceiver(()=>false,()=>runInvocation(sdk, args, () => {}));
       assert.equal(calls.length, 1, action);
       const [[method, pathname, headers]] = calls;
       const beta = headers.get('openai-beta');

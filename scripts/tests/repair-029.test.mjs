@@ -154,8 +154,8 @@ test('Realtime speech publishes only complete audio from the matching response',
     const dir=await mkdtemp(join(tmpdir(),'legatus-řeč-'));
     t.after(()=>rm(dir,{recursive:true,force:true}));
     for(const mode of ['failed','other','replayed','dropped','early-voice','late-voice','both-voice','late-model',
-        'bound','bad-item','bad-mode','array-like','error','late-expiry','matching','ok']){
-        const outputFile=join(dir,mode+'.pcm'), sent=[];
+        'bound','bad-item','bad-mode','array-like','error','late-expiry','wav','matching','ok','meters','meter-change','snapshot-swap']){
+        const outputFile=join(dir,mode+(mode==='wav'?'.wav':'.pcm')), sent=[];
         const request={model:'gpt-realtime-2.1-mini',voice:'marin',input:'Řeč 日本語'};
         class Socket extends EventTarget{
             constructor(){
@@ -169,6 +169,10 @@ test('Realtime speech publishes only complete audio from the matching response',
                 const response={id:'r',audio:{output:{format:{type:'audio/pcm',rate:24000}}}};
                 const link={response_id:mode==='other'?'other':'r',item_id:'i',output_index:0,content_index:0};
                 const first=structuredClone(response);
+                if(mode==='snapshot-swap'){
+                    first.model=request.model+'-2026-10-01';
+                    response.model=request.model+'-2026-11-02';
+                }
                 if(mode==='early-voice'||mode==='both-voice')first.audio.output.voice='ash';
                 if(mode==='matching')first.audio.output.voice=request.voice;
                 this.frame('response.created',{response:first});
@@ -184,6 +188,10 @@ test('Realtime speech publishes only complete audio from the matching response',
                 if(mode==='bound')response.conversation_id='conv_actual';
                 if(mode==='error')response.error={code:'bad'};
                 if(mode==='bad-mode')response.output_modalities=['text'];
+                if(mode==='meters'||mode==='meter-change')response.usage={
+                    input_tokens:6,output_tokens:8,total_tokens:14,
+                    input_token_details:{cached_tokens:2,text_tokens:6,cached_tokens_details:{text_tokens:2}},
+                    output_token_details:{text_tokens:2,audio_tokens:mode==='meters'?6:7,extra:'private-content'}};
                 const item={id:'i',status:'completed',type:'message',role:'assistant',content:[{type:'output_audio'}]};
                 this.frame('response.done',{response:{...response,status:mode==='failed'?'failed':'completed',
                     output:mode==='array-like'?{0:item,length:1}:[item]}});
@@ -196,24 +204,52 @@ test('Realtime speech publishes only complete audio from the matching response',
             assert.equal(sent[0].response.audio.output.voice,request.voice);
             assert.equal(sent[0].response.conversation,'none');
         }
-        const accepted=['ok','matching'].includes(mode);
+        const accepted=['ok','matching','wav','meters'].includes(mode);
         assert.equal(result.code,accepted?0:1,mode+' '+JSON.stringify(result.last));
         if(mode.endsWith('-voice'))assert.equal(result.last.receipt.speechSettings.issue,'voice-mismatch');
         if(mode==='bound')assert.equal(result.last.receipt.speechSettings.issue,'conversation-conflict');
-        if(accepted){
-            assert.equal(result.last.receipt.speechSettings.reported.voice,mode==='ok'?'not-reported':'matching');
+        if(mode==='snapshot-swap')assert.equal(result.last.receipt.speechSettings.issue,'model-mismatch');
+        if(accepted||mode==='meter-change'){
+            const {speechSettings:{reported},speechUsageVerification:meter}=result.last.receipt;
+            assert.deepEqual([reported.sessionId,reported.sessionModel,reported.itemId],['s',request.model,'i']);
+            if(mode==='meter-change'||mode==='meters'){
+                assert.equal(meter.usage.total_tokens,14);
+                assert.equal(meter.usage.input_token_details.cached_tokens_details.text_tokens,2);
+                assert.equal(meter.chargeVerified,false);
+                assert.doesNotMatch(JSON.stringify(result.last.receipt),/private-content/);
+                assert.equal(meter.state,mode==='meters'?'verified':'unverified');
+                if(mode==='meter-change'){
+                    assert.equal(meter.reason,'output-token-overflow');
+                    assert.equal(result.last.receipt.nextStep,'review');
+                }
+            }else assert.equal(meter.state,'not-reported');
+            assert.equal(result.last.receipt.speechSettings.reported.voice,mode==='matching'?'matching':'not-reported');
             assert.equal(result.last.data.verbatimVerified,false);
-            assert.deepEqual([...await readFile(outputFile)],[1,2]);
+            const file=await readFile(outputFile);
+            if(mode==='wav'){
+                assert.equal(result.last.data.format,'wav');
+                assert.equal(file.toString('ascii',0,4),'RIFF');
+                assert.equal(file.readUInt32LE(4),file.length-8);
+                assert.equal(file.readUInt32LE(24),24000);
+                assert.equal(file.readUInt32LE(40),2);
+                assert.deepEqual([...file.subarray(44)],[1,2]);
+            }else assert.deepEqual([...file],[1,2]);
             await rm(outputFile);
         } else assert.deepEqual(await readdir(dir),[]);
     }
 });
 
 test('discovery distinguishes a veto on another read from a veto on the only action',()=>{
-    for(const text of ['vynechej files.list','stop before models.list','files.list nikoliv','files.delete?',
+    for(const text of ['vynechej files.list','stop before models.list','files.list nikoliv','do not use files.delete?',
         'nikdy files.list, pouze files.list','do not files.list, do not files.delete','bez files.list','files.list nikoli']){
         assert.deepEqual(discover(text).matches,[],text);
     }
+    const question=discover('files.delete?');
+    assert.equal(question.matches[0]?.action,'files.delete');
+    assert.equal(question.matches[0].documentationOnly,true);
+    assert.equal(question.matches[0].example,undefined);
+    assert.equal(question.authorized,false);
+    assert.deepEqual(discover('files.delete?',5,{readOnly:true}).matches,[]);
     for(const text of ['models.list, ne models.retrieve','do not models.retrieve, just models.list']){
         assert.deepEqual(discover(text).matches.map(m=>m.action),['models.list'],text);
     }

@@ -1,5 +1,6 @@
 // Read-only GitHub evidence and explicit, resumable agent handoff. No comments, edits or re-runs.
 import path from 'node:path';
+import {ciSources,sourceComparison,githubPermission,gradeLines} from './openai-review-evidence.mjs';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {prepareAgent} from './openai-review.mjs';
 import {hash,archiveRoot,projectClient,publishOnce,readRemote,rootTurn,confirmPage,bodyOf} from './openai-recovery.mjs';
@@ -29,11 +30,17 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
         (kind==='ci'?select||positive(runId)&&positive(attempt):['review','security'].includes(kind)&&positive(pull)),
         'Pin repository and run/attempt or pull number.');
     const signal=AbortSignal.timeout(60000);
-    async function get(suffix){
+    async function raw(suffix,redirect='error'){
         const headers={Accept:'application/vnd.github+json','User-Agent':'Legatus-review'};
         if(token)headers.Authorization='Bearer '+token;
-        const response=await transport('https://api.github.com/repos/'+repository+suffix,{redirect:'error',headers,signal});
-        check(response.status===200&&!response.headers.has('content-range'),'GitHub evidence unavailable ('+response.status+').');
+        return await transport('https://api.github.com/repos/'+repository+suffix,{redirect,headers,signal});
+    }
+    async function get(suffix){
+        const response=await raw(suffix);
+        if(response.status!==200||response.headers.has('content-range')){
+            await response.body?.cancel().catch(()=>{});
+            throw Object.assign(Error('GitHub evidence unavailable ('+response.status+').'),{httpStatus:response.status});
+        }
         let n=0; const chunks=[];
         for await(const b of response.body){n+=b.length;check(n<=8*1024*1024,'GitHub evidence too large.');chunks.push(b);}
         return parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
@@ -122,22 +129,33 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
         const old=candidates.filter(x=>Date.parse(x.created_at)<Date.parse(run.created_at))
             .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0];
         legacyComparisons.set(evidence,comparison(old));
-        return {target:{repository,head,workflow,runId,attempt,completed:true},latest:latest.run_attempt,evidence};
+        const sources=target.checkSources||run.path||run.logs_url||run.artifacts_url?
+            await ciSources(run,latest,{get,raw,repository}):undefined;
+        return {target:{repository,head,workflow,runId,attempt,completed:true},latest:latest.run_attempt,evidence,
+            ...(sources?{sources,sourceDigest:hash(sources)}:{})};
     }
     const pr=await get('/pulls/'+pull),head=pr.head?.sha,baseTip=pr.base?.sha;
     check(pr.number===pull&&matches(pr.base?.repo?.full_name)&&sha(head)&&sha(baseTip)&&positive(pr.changed_files),'Missing PR scope.');
     const comparison=await get('/compare/'+baseTip+'...'+head+'?per_page=1');
     const mergeBase=comparison.merge_base_commit?.sha;
     check(sha(mergeBase)&&comparison.base_commit?.sha===baseTip,'Unverified diff base.');
-    const files=new Set(),patches=[],fragments=new Map();
+    const files=new Set(),patches=[],fragments=new Map(),descriptors=[];
     for(let i=1;i<=30;i++){
         const page=await get('/pulls/'+pull+'/files?per_page=100&page='+i);
         check(Array.isArray(page)&&page.length,'Incomplete diff.');
         for(const f of page){
             check(bounded(f.filename)&&!files.has(f.filename),'Invalid or duplicate changed path.');
             files.add(f.filename);
+            descriptors.push([f.filename,f.previous_filename??null,f.status??null,f.sha??null,f.additions??null,f.deletions??null]);
             if(typeof f.patch==='string'){
                 patches.push([f.filename,hash(f.patch)]);
+                if(target.checkSources){
+                    const lines=indexPatch(f.patch);
+                    if(!lines?.size)continue;
+                    const rows=[...lines.values()];
+                    if(f.additions!==undefined&&f.additions!==rows.filter(row=>row[0]==='+').length||
+                        f.deletions!==undefined&&f.deletions!==rows.filter(row=>row[0]==='-').length)continue;
+                }
                 fragments.set(f.filename,f.patch);
             }
         }
@@ -147,29 +165,92 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
     check(end.number===pull&&matches(end.base?.repo?.full_name)&&end.head?.sha===head&&end.base?.sha===baseTip&&
         end.changed_files===pr.changed_files&&files.size===pr.changed_files,'PR changed during collection or file list incomplete.');
     check(end.base?.ref===pr.base?.ref&&(pr.base.ref===undefined||bounded(pr.base.ref)),'PR target branch changed.');
+    const publication=target.checkSources?{state:end.state,locked:end.locked,draft:end.draft,merged:end.merged,
+        changedSet:hash(descriptors.sort(([a],[b])=>a<b?-1:1)),viewer:await githubPermission(get,repository)}:undefined;
     const evidence={paths:[...files].sort(),...(pr.base.ref===undefined?{}:{baseRef:pr.base.ref})};
     // Keep patch bytes out of the request, the public snapshot and the receipt.
     patchesByEvidence.set(evidence,fragments);
     return {target:{repository,head,pull,baseTip,mergeBase,changedFiles:files.size},evidence,
+        ...(publication?{publication}:{}),
         ...(patches.length?{patchDigests:patches.sort(([a],[b])=>a<b?-1:1)}:{})};
 }
 
-export function checkCitation(patch,c){
-    if(c.line===undefined&&c.startLine===undefined&&c.endLine===undefined)return 'path-only';
-    if(typeof patch!=='string'||!positive(c.line)||c.startLine!==undefined||c.endLine!==undefined||
-        !['left','right'].includes(c.side)||!bounded(c.evidence))return 'unverified';
-    const left=c.side==='left';
-    let line,remaining;
-    for(const row of patch.split('\n')){
-        const h=/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+// Parse complete unified hunks, including the opposite side. A quote in a
+// truncated, overlapping or impossible hunk does not establish a location.
+function indexPatch(patch){
+    if(typeof patch!=='string')return;
+    const rows=patch.split('\n'),lines=new Map();
+    if(rows.at(-1)==='')rows.pop();
+    let left,right,l,r,previous;
+    for(const row of rows){
+        const h=/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s.*)?$/.exec(row);
         if(h){
-            line=Number(h[left?1:3]);remaining=Number(h[left?2:4]??1);
-        }else if(remaining>0&&[' ',left?'-':'+'].includes(row[0])){
-            if(line===c.line)return row.slice(1)===c.evidence?'line-matched':'unverified';
-            line++;remaining--;
+            const a=Number(h[1]),b=Number(h[3]);
+            if(l||r||a<left||b<right)return;
+            left=a;right=b;l=Number(h[2]??1);r=Number(h[4]??1);
+            if(!Number.isSafeInteger(a+l)||!Number.isSafeInteger(b+r)||!l&&!r||!a&&l||!b&&r)return;
+            previous=false;
+            continue;
         }
+        if(row==='\\ No newline at end of file'&&previous){previous=false;continue;}
+        if(![' ','-','+'].includes(row[0])||left===undefined)return;
+        if(row[0]!=='+'){
+            if(!l--)return;
+            lines.set('left:'+left++,row);
+        }
+        if(row[0]!=='-'){
+            if(!r--)return;
+            lines.set('right:'+right++,row);
+        }
+        previous=true;
     }
-    return 'unverified';
+    return !l&&!r?lines:undefined;
+}
+
+function indexedCitation(lines,c,changedOnly=false){
+    if(c.line===undefined&&c.startLine===undefined&&c.endLine===undefined)return 'path-only';
+    if(!positive(c.line)||c.startLine!==undefined||c.endLine!==undefined||
+        !['left','right'].includes(c.side)||!bounded(c.evidence))return 'unverified';
+    const row=lines?.get(c.side+':'+c.line);
+    return row?.slice(1)===c.evidence&&(!changedOnly||row[0]!==' ')?'line-matched':'unverified';
+}
+export function checkCitation(patch,c){return indexedCitation(indexPatch(patch),c);}
+
+export async function reviewCheck(plan,transport=fetch,token=process.env.LEGATUS_GITHUB_READ_TOKEN){
+    const {kind,repository,runId,attempt,pull,baseline,report,reference}=plan;
+    check((kind==='ci'?positive(runId)&&positive(attempt):['review','security'].includes(kind)&&positive(pull))&&
+        !plan.approve&&!plan.resume,'Choose one attempt or pull. This check is read-only.');
+    const current=await githubSnapshot({kind,repository,runId,attempt,pull,checkSources:true},transport,token);
+    const {target,evidence,patchDigests=[],publication}=current;
+    const checkedAt=new Date().toISOString();
+    const snapshot={kind,target,evidence,...(kind==='ci'?{latest:current.latest,sources:current.sources}:
+        {patchDigests,changedSet:publication.changedSet,repositoryId:publication.viewer.repositoryId??null})};
+    const same=baseline!==undefined&&hash(snapshot)===hash(baseline);
+    const base={snapshot,checkedAt,dispatch:false,published:false,correctnessVerified:false,
+        state:baseline===undefined?'baseline':same?'same-scope':'changed'};
+    if(kind==='ci'){
+        const sources=sourceComparison(baseline?.sources,current.sources);
+        return {...base,sources,rootCause:'unverified',currentAttempt:attempt===current.latest,
+            evidenceReady:same&&evidence.jobs>0&&attempt===current.latest&&sources.state==='observations-match'};
+    }
+    const patched=patchesByEvidence.get(evidence);
+    const index=new Map();
+    const cite=(patch,c)=>{
+        if(!index.has(c.path))index.set(c.path,indexPatch(patch));
+        return indexedCitation(index.get(c.path),c,true);
+    };
+    const available=publication.state==='open'&&publication.merged===false&&publication.locked===false&&
+        publication.viewer.state!=='inactive';
+    const gates={reportMatches:false,changeSetMatches:same,openAndUnlocked:available,viewer:publication.viewer,
+        draft:publication.draft??null,publishAuthorized:false,permissionCheck:'confirm-pull-requests-write-on-posting-identity'};
+    if(report!==undefined){
+        check(Array.isArray(report?.citations)&&report.citations.length<=10000&&visibleText(report.assessment),'Need a bounded review with citations.');
+        gates.reportMatches=equal(report.target,target)&&report.citations.length>0&&report.citations.every(c=>
+            bounded(c?.path)&&cite(patched.get(c.path),c)==='line-matched');
+    }
+    const ready=same&&available&&gates.reportMatches&&patched.size===evidence.paths.length;
+    return {...base,gates,missingPatchPaths:evidence.paths.filter(x=>!patched.has(x)),evidenceReady:ready,
+        ...(reference!==undefined?{score:gradeLines(reference,target,report,patched,cite)}:{})};
 }
 
 function reviewKey(project,kind,target,invocation){return hash([project,kind,target,invocation]);}
@@ -206,6 +287,8 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
         if(kind==='ci')request.input=inputFor(data.evidence);
         check(request.input.length<=64000,'Narrow the review.');
         // The sorted paths and the available (path, hash) pairs also bind missing fragments.
+        // Availability can change without permission to repeat a dispatch.
+        // Keep the accepted job key stable and bind CI sources separately.
         const approval=[preview.invocation,data.evidence];
         if(kind!=='ci')approval.push(data.patchDigests??[]);
         const digest=reviewKey(project,kind,data.target,approval);
@@ -214,6 +297,8 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     const observation=await inspect();
     const {target,preview,digest}=observation;
     if(!approve&&!resume)return {...observation,dispatch:false};
+    if(approve&&plan.sourceDigest!==undefined)
+        check(kind==='ci'&&observation.sourceDigest===plan.sourceDigest,'CI sources changed. Refresh preview.');
     if(kind==='ci'&&!['failure','timed_out','startup_failure','action_required'].includes(observation.evidence.conclusion))
         return {state:'no-failed-attempt',target,dispatch:false};
     if(kind==='ci'&&observation.latest!==target.attempt)return {state:'superseded',target,latest:observation.latest,dispatch:false};
@@ -233,6 +318,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     const file=path.join(root,ticket+'.json');
     const intent=hash(['review-intent',digest]);
     const receipt={digest,target};
+    const sourceKey=hash(['review-sources',digest]);
     if(kind!=='ci'){
         if(observation.evidence.baseRef!==undefined)receipt.baseRef=observation.evidence.baseRef;
         receipt.patchDigests=observation.patchDigests??[];
@@ -270,6 +356,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
             await checkUpgrade();
             const attempt=await publishOnce(root,intent,receipt);
             check(attempt.first,duplicate);
+            if(observation.sources)await publishOnce(root,sourceKey,{target,sources:observation.sources});
         };
         const create=()=>bodyOf(sessions.create({...request,metadata:{job_ref:digest}},cap),true);
         // Claim atomically after credential exchange and before any possible POST.
@@ -369,12 +456,16 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     const current=await inspect();
     if(current.digest!==digest||!equal(current.patchDigests,observation.patchDigests)||!equal(current.evidence,observation.evidence)||current.latest!==observation.latest)
         return {...base,...warnings(),state:'stale-review',current:current.target};
+    const pinned=kind==='ci'?await existing(path.join(root,sourceKey+'.json')):undefined;
+    if(pinned!==undefined)check(equal(pinned.target,target),'Unrelated CI evidence.');
+    const sources=kind==='ci'?sourceComparison(pinned?.sources,current.sources):undefined;
+    if(sources?.state==='changed')return {...base,...warnings(),state:'stale-review',sources};
     const githubCheckedAt=new Date().toISOString();
     const again=await onlyTurn();
     check(again.id===turn.id&&again.status==='completed'&&!again.error,'Review turn changed.');
     checkTimes(again);
     const final=await confirmSession('after');
-    const checks={githubCheckedAt,sessionCheckedAt:new Date().toISOString(),artifactRevision:target.head,
+    const checks={githubCheckedAt,...(sources?{sources,rootCause:'unverified'}:{}),sessionCheckedAt:new Date().toISOString(),artifactRevision:target.head,
         turnId:turn.id,artifactVerified:false,correctnessVerified:false};
     if(final.status!=='idle'||final.error||final.required_actions?.length)
         return {...base,...checks,...warnings(),remoteStatus:final.status,state:'check-session'};

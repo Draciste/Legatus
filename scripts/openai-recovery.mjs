@@ -8,9 +8,11 @@ import {performance} from 'node:perf_hooks';
 
 import {responseHandoffIssue,visibleText,matchesResponseText} from './openai-stream-integrity.mjs';
 import {batchEvidenceIssue,batchCountIssue} from './openai-batch-recovery.mjs';
+import {cacheEvidence,baselineId} from './openai-response-cache.mjs';
 import {responseUsageIssue} from './openai-response-usage.mjs';
 import {commitRecords,conflict,existing,trackStage} from './openai-handoff.mjs';
 import {reviewWebhook} from './openai-review.mjs';
+import {claimPins,checkClaims} from './openai-wif.mjs';
 import {parseApiJson} from './openai-json.mjs';
 
 export const hash=x=>createHash('sha256').update(JSON.stringify(x,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)
@@ -55,7 +57,8 @@ export async function publishOnce(dir,key,value,observe=()=>{},limit=4*1024*1024
 export function identityConfig(env=process.env) {
     const {LEGATUS_WIF_PROVIDER:identityProviderId,LEGATUS_WIF_ACCOUNT:serviceAccountId,
         LEGATUS_WIF_TOKEN_FILE:file,LEGATUS_WIF_TYPE:tokenType='id'}=env;
-    if(![identityProviderId,serviceAccountId,file,env.LEGATUS_WIF_TYPE,env.LEGATUS_WIF_PROJECT].some(x=>x!=null))return undefined;
+    const pins=claimPins(env);
+    if(![identityProviderId,serviceAccountId,file,env.LEGATUS_WIF_TYPE,env.LEGATUS_WIF_PROJECT,pins].some(x=>x!=null))return undefined;
     check([identityProviderId,serviceAccountId].every(v=>valid(v,/^[a-zA-Z0-9_-]{3,190}$/))&&
         file&&path.isAbsolute(file)&&['id','jwt'].includes(tokenType),'Incomplete workload identity. No key fallback.');
     return {identityProviderId,serviceAccountId,provider:{tokenType,async getToken(){
@@ -63,11 +66,9 @@ export function identityConfig(env=process.env) {
         check(st.isFile()&&st.size>0&&st.size<=65536,'Invalid identity token file.');
         const jwt=(await readFile(file,'utf8')).trim();
         check(/^[\w-]+\.[\w-]+\.[\w-]+$/.test(jwt)&&jwt.length<=65536,'Invalid identity token shape.');
-        // Local expiry is only a preflight. OpenAI verifies issuer, mapping and signature.
-        const {exp,nbf}=parseApiJson(Buffer.from(jwt.split('.')[1],'base64url').toString('utf8'));
-        const now=Date.now()/1000;
-        check(Number.isSafeInteger(exp)&&exp>now+5&&(nbf==null||Number.isSafeInteger(nbf)&&nbf<=now),
-            'Workload identity expired or not active. No key fallback.');
+        const bytes=Buffer.from(jwt.split('.')[1],'base64url');
+        check(bytes.toString('base64url')===jwt.split('.')[1],'Invalid identity payload.');
+        checkClaims(parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(bytes)),pins);
         return jwt;
     }}};
 }
@@ -100,12 +101,19 @@ export function rootTurn(turn){
 
 // CursorPage replaces a missing has_more with false. Read the actual bytes
 // before deriving any completeness, identity or uniqueness claim.
-export async function bodyOf(promise,creation=false){
+export async function bodyOf(promise,creation=false,scope){
     const res=await promise.asResponse();
     if(!(creation?[200,201,202].includes(res.status):res.status===200)||res.headers.has('content-range')){
         await res.body?.cancel().catch(()=>{});
         if(creation)throw Object.assign(Error('Partial session creation response. Reconcile before resuming.'),{code:'legatus_partial_creation'});
         throw Error('Remote read failed or partial.');
+    }
+    if(scope){
+        const p=res.headers.get('openai-project'),o=res.headers.get('openai-organization');
+        if((p!=null&&scope.project&&p!==scope.project)||scope.organization&&(o!==scope.organization||p!==scope.project)){
+            await res.body?.cancel().catch(()=>{});
+            throw Error('Missing or conflicting read scope.');
+        }
     }
     const parts=[];
     let size=0;
@@ -114,7 +122,11 @@ export async function bodyOf(promise,creation=false){
         check(size<=4*1024*1024,'Remote read too large. Use explicit export.');
         parts.push(bytes);
     }
-    return parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));
+    const result=parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));
+    if(scope)check((!scope.project||result?.project_id===undefined||result.project_id===scope.project)&&
+        (!scope.organization||result?.organization_id===undefined||result.organization_id===scope.organization),
+        'Conflicting resource scope.');
+    return result;
 }
 
 const agentId=id=>valid(id,/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,189}$/);
@@ -157,17 +169,19 @@ function batchIssue(data){
         (c.failed||data.error_file_id!=null)&&!file(data.error_file_id))return 'missing-or-invalid-file-references';
 }
 
-export async function readRemote(client,{resourceId:id,turnId:turn,project,expectedModel,expectedParent,expectedConversation,expectedInput},signal=AbortSignal.timeout(30000),observeTurn){
+export async function readRemote(client,{resourceId:id,turnId:turn,project,organization,expectedModel,expectedParent,expectedConversation,expectedInput,expectedCacheBaseline},signal=AbortSignal.timeout(30000),observeTurn){
     check(allowed(id)&&(turn===undefined||turnId(turn)&&id.startsWith('sess_')),'Invalid API resource or turn.');
     const request={previous_response_id:expectedParent,conversation:expectedConversation};
     check((expectedParent===undefined && expectedConversation===undefined || id.startsWith('resp_')) &&
         !observeHistory({},request),'Invalid expected response parent or conversation.');
+    check(expectedCacheBaseline===undefined||id.startsWith('resp_')&&baselineId(expectedCacheBaseline)&&expectedCacheBaseline!==id,
+        'Pin a distinct baseline Response ID for cache comparison.');
     check(expectedInput===undefined||turn&&visibleText(expectedInput),'Pin the review input and turn.');
     const opts={signal,maxRetries:0,...(project?{headers:{'OpenAI-Project':project}}:{})};
     if(turn){
         const sessions=client.beta.agents.sessions;
         const args={session_id:id};
-        const t=await bodyOf(sessions.turns.retrieve(turn,args,opts));
+        const t=await bodyOf(sessions.turns.retrieve(turn,args,opts),false,{project,organization});
         check(t.id===turn&&t.session_id===id&&t.object==='agent.session.turn'&&rootTurn(t)&&agentId(t.agent_id)&&
             ['queued','in_progress','waiting','completed','failed','cancelled'].includes(t.status),'Mismatched turn.');
         observeTurn?.(t);
@@ -176,7 +190,7 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         const items=[],seen=new Set();
         let cursor,inputMatched=false;
         for(let i=0;i<32;i++){
-            const page=await bodyOf(sessions.turns.items.list(turn,{...args,limit:100,order:'asc',after:cursor},opts));
+            const page=await bodyOf(sessions.turns.items.list(turn,{...args,limit:100,order:'asc',after:cursor},opts),false,{project,organization});
             confirmPage(page);
             for(const item of page.data){
                 const legacyUser=item?.type==='message'&&item.role==='user'&&item.id===null;
@@ -215,7 +229,7 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
     const [api,object,states]=id.startsWith('resp_')?[client.responses,'response','queued in_progress completed cancelled failed incomplete']:
         id.startsWith('batch_')?[client.batches,'batch','validating in_progress finalizing completed failed expired cancelling cancelled']:
         [client.beta.agents.sessions,'agent.session','idle in_progress failed requires_action budget_reached'];
-    const data=await bodyOf(api.retrieve(id,opts));
+    const data=await bodyOf(api.retrieve(id,opts),false,{project,organization});
     check(data.id===id&&data.object===object&&states.split(' ').includes(data.status),'API identity or status mismatch.');
     if(object==='response'){
         const observed={};
@@ -229,6 +243,8 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         check(!data.error,'Failed result.');
         if(object==='response'){
             checkedOutput(data);
+            const comparison=cacheEvidence(data,expectedCacheBaseline,'pinned-recovery');
+            if(comparison)result.promptCache=comparison;
             const reason=responseUsageIssue(data.usage);
             result.responseUsageVerification=reason?{state:'unverified',reason}:
                 {state:data.usage==null?'not-reported':'verified'};
@@ -280,7 +296,7 @@ async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={
     if(remote.result){
         let key=hash([project,resourceId,turn??null]);
         // Delivery identity is the output, not whether a later GET fills in optional accounting.
-        const {responseUsageVerification,...delivery}=remote;
+        const {responseUsageVerification,promptCache,...delivery}=remote;
         const value={project,...delivery};
         const digest=hash(remote.result);
         const replacement=hash(['supersession',key]);
@@ -299,6 +315,12 @@ async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={
             summary.supersedes=previous;
         }
         records.push({key,value});
+        if(promptCache){
+            summary.promptCache=promptCache;
+            summary.cacheObservationKey=hash(['cache-observation',key,digest,promptCache]);
+            records.push({key:summary.cacheObservationKey,value:{project,resourceId,digest,promptCache}});
+            if(promptCache.comparison.state==='review')summary.next='review-cache-evidence';
+        }
         if(responseUsageVerification){
             summary.responseUsageVerification=responseUsageVerification;
             if(responseUsageVerification.state==='unverified'){
@@ -363,13 +385,19 @@ export async function reconcile(input,client,dir,{observe}={}) {
     const resourceId=event.expectedId;
     check(allowed(resourceId)&&projectId(project)&&(turn===undefined||turnId(turn)&&resourceId.startsWith('sess_')),'Pin API identity.');
     dir??=await archiveRoot(project);
-    const plan={project,resourceId,turnId:turn};
+    const review=input.target!==undefined?await import('./openai-scope-review.mjs'):null;
+    const target=review?.endpointReview(input,event);
+    const plan={project,resourceId,turnId:turn,organization:target?.organization};
+    const agentState=target&&turn?await readForHandoff(client,{...plan,turnId:undefined},dir):null;
     const remote=await readForHandoff(client,plan,dir);
     const bindings=[
         {key:hash(['event',project,event.eventId]),value:{project,resourceId,eventId:event.eventId,type:event.type}},
         {key:hash(['delivery',project,event.delivery]),value:{project,resourceId,eventId:event.eventId}}
     ];
+    if(target)bindings.push({key:hash(['signed-event',project,event.eventId,target.scope,target.id]),
+        value:{project,resourceId,eventId:event.eventId,payloadSha256:createHash('sha256').update(delivery.payload).digest('hex')}});
     const {summary,first}=await commitRemote(plan,remote,dir,{bindings,observe});
+    if(target)summary.endpoint=review.endpointResult(target,agentState?.status??remote.status);
     const eventSeen=!first.has(bindings[0].key),deliverySeen=!first.has(bindings[1].key);
     const resultDelivery=!summary.handoff?'not-ready':summary.handoff.first?'first-handoff':'existing-handoff';
     return {...summary,eventId:event.eventId,duplicate:eventSeen||deliverySeen,eventSeen,deliverySeen,

@@ -8,13 +8,12 @@ available, Legatus can also use projects and models eligible for OpenAI's
 separate daily complimentary-token program for eligible API data-sharing
 participants. [Check credit and model eligibility](references/platform-billing.md)
 
-**Checking your balance.** As of 16 December 2026, OpenAI requires its
-[signed-in billing website](https://platform.openai.com/settings/organization/billing/overview)
-for a reliable check of your current API credit balance. The only partial
-alternative we have verified for an AI is the signed-in **OpenAI Developers**
-plugin in Codex, when its OpenAI Platform panel displays **Remaining credit**.
-We hope OpenAI will add a supported way to read this directly. The total alone
-does not tell you how much is promotional or when individual grants expire.
+**Checking your balance.** Use the [signed-in billing page](https://platform.openai.com/settings/organization/billing/overview)
+for the current API balance. As of 28 December 2026, we found no documented
+public API or CLI command for the remaining balance. The signed-in
+**OpenAI Developers** panel in Codex can sometimes show a total.
+It does not identify the promotional portion or grant expiry.
+We hope OpenAI will add a supported direct check.
 
 **Secondary** — Use the broader range of OpenAI tools and workflows that
 Legatus brings together.
@@ -55,7 +54,7 @@ independent AI lab without applying your usual personalization. It supports
 Linux, macOS and Windows. The [skill](SKILL.md) describes how an agent should
 select and use these routes.
 
-**Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, Read-only MCP, Autoupdate.
+**Legatus Capabilities:** Batch, Background jobs, Hosted terminal, Sandboxes, Managed agents, Streaming, Web and file search, Structured outputs, Image generation and editing, Live voice, Speech synthesis and transcription, Token and cost estimates, Checkpoints and recovery, MCP discovery and recovery, Cost and retention planning, Autoupdate.
 
 **Open source.** Released under the [MIT License](LICENSE). The unobfuscated
 source is available for audit at any time and easy to customize. Legatus adds
@@ -63,6 +62,16 @@ no fees, hosted intermediary, or vendor lock-in of its own. It connects
 directly to the OpenAI API, where OpenAI's usage charges may apply.
 
 **Autoupdate.** Notifications are the default. Skip one version or request a reminder without losing notices for future releases. The CLI and MCP share these choices separately for each product and dependency. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. An earlier or later SDK can qualify against its own lockfile and the required operations. [Update guide](references/updates.md)
+
+**Plan a request.** Compare eligible processing windows, costs, project
+settings, retention and recovery [before sending](references/planning.md).
+Keep a single context when splitting would change the result. For independent
+branches, preview a WebSocket plan or check a schedule across a clock change.
+
+**Verify the output.** Recover a file by session, turn and path. Compare
+its size and digest, verify that a search found and cited the right file,
+or test a decision against an independent answer key.
+[Check the evidence](references/resources.md)
 
 **Follow a job across restarts.** Preview a GitHub Actions diagnosis or a
 pull request review against the precise run or diff. Approve a bounded
@@ -76,11 +85,12 @@ the receiving application has processed it.
 [Review and recovery guide](references/continuity.md)
 
 **Measure what reached the other end.** The browser module sends authorized
-audio and H.264 video for GPT-Live 1.2 after checking the requested session
-settings. Pause video independently of audio or end the session.
-File-based Live audio checks the effective configuration before
-the first PCM frame and stops on a conflicting update. Check received
-markers separately. Create [SRT or WebVTT subtitles
+audio and H.264 video for GPT-Live 1.2. Legatus checks selected settings,
+including the model, storage, voice and delegation. Verify the received
+audio and video separately. Inspect acknowledged gain, cumulative session
+usage and delegated audio without inferring the final bill. Translate
+[short recordings](references/media-sessions.md) or inspect an owned call.
+Create [SRT or WebVTT subtitles
 locally](references/continuity.md#render-local-captions) from timed transcripts.
 Compare matched prompt cache trials, track retirement dates for selected
 models, or reconcile paginated Agents costs for a project. Legatus prices
@@ -179,6 +189,11 @@ agent, service tier and spending limit with the intended job. Check a
 saved event trace or signed webhook against the original resource ID.
 [Worked operations](references/operations.md)
 
+**Compare client results.** Inspect a [Codex run](references/operations.md#review-a-client-trace)
+down to individual commands. Check the payer and job when switching clients.
+Compare [first audio and dropouts](references/media-sessions.md#optional-data-channel-and-transport-comparison)
+between WebRTC transports without starting another call.
+
 **Optional usage diagnostics.** A separate Admin credential enables twelve
 read-only usage and cost reports, including search, images, audio and storage.
 Reconcile recorded Agents costs across pages, including corrections and
@@ -188,12 +203,11 @@ and key expiry with separate read-only calls. These reports cannot establish
 remaining credit.
 [Admin reports](references/platform-billing.md#optional-admin-usage-and-costs)
 
-**Defensive reviews with Daybreak.** Send an authorized defensive review of
-supplied code or evidence through Responses or Agents when the selected API
-organization has approval and Daybreak is enabled on the selected named
-project. The receipt records the requested program and available provider
-evidence. Codex Daybreak or Defense Factory scans use their own access and
-billing path.
+**Defensive reviews with Daybreak.** Check organization approval, the
+named project's explicit or inherited access, the model and the requested
+program. Legatus separates those observations from the provider's actual
+response. Codex Daybreak and Defense Factory scans use their own access
+and billing paths.
 [Daybreak access and receipts](references/agents-api.md#optional-daybreak)
 
 ## Legatus OpenAI capabilities
@@ -214,8 +228,8 @@ availability depends on the selected OpenAI project and credentials.
    for classification, scoring, and routing from typed answers.
 5. [OpenAI Daybreak](references/agents-api.md#optional-daybreak) for defensive
    analysis through Responses or Agents, with eligible models such as
-   GPT‑6 Cyber on an approved Daybreak Red API project. Check the current
-   model and program requirements.
+   GPT‑6 Cyber or GPT‑6.2 Cyber. Verify Red program approval and the
+   additional approval for GPT‑6.2 Cyber.
 6. [OpenAI Images API](references/api-workflows.md#files-tools-and-media) for
    generation and editing with GPT‑Image 2.6 Sunburst or Flare, and local
    checks on saved image files.
@@ -233,9 +247,9 @@ and their local input requirements. The catalog covers part of each API schema.
 For example, `embeddings.create` lists `model` and `input` under `bodyRequired`.
 An empty `required` list does not guarantee that an empty request is valid. For one targeted lookup, use
 `node scripts/openai-workbench.mjs discover responses.retrieve`. The
-workbench and read-only MCP show which actions use the network, mutate remote
-state, or can start provider work. Confirm the selected project's access when
-you need to use the action.
+[generated action index](references/action-index.md) gives each operation,
+entry point, credential and possible effects, including future scheduled work.
+Confirm access on the intended project.
 
 ## Included components
 
@@ -245,12 +259,12 @@ the local [delegation and recovery tools](references/delegation.md), and the
 [workbench](references/workbench.md). Result validation, runtime installation
 and automated tests are part of the project.
 
-Legatus ships its own [read-only stdio server](references/workbench.md#read-only-mcp)
-for action discovery, checkpoint inventory, and listing or reading saved results. Register
-it as `legatus-mcp` as part of standard Codex setup. Checkpoint and result
-access use dedicated local directories. The optional [remote recovery
-tool](references/continuity.md#recover-by-id) can retrieve selected IDs with
-project credentials and write a private local result. It cannot submit a job.
+Legatus ships a [local stdio MCP server](references/workbench.md#read-only-mcp).
+Register it as `legatus-mcp` in Codex. Local reads are the default.
+Use dedicated checkpoint and result directories. [Opt-in recovery](references/continuity.md#recover-by-id)
+retrieves selected remote IDs and can save a private local result. It cannot
+submit a job. Both per-request MCP and older initialization are supported.
+[See the protocol and task options](references/workbench.md#select-an-mcp-protocol).
 
 Product and dependency updates default to notifications. Run `node scripts/openai-agents.mjs update check` for current versions. After a managed update, `node launch.mjs update verify --expect X.Y.Z` checks the CLI and MCP through the installed launcher. The [update guide](references/updates.md) covers update policies, rollback and checking which version your AI host loaded.
 
@@ -461,7 +475,7 @@ execution, delivery and verification visible as separate steps.
 [Background](https://developers.openai.com/api/docs/guides/background) ·
 [Hosted Shell](https://developers.openai.com/api/docs/guides/tools-shell) ·
 [Code Interpreter](https://developers.openai.com/api/docs/guides/tools-code-interpreter) ·
-[Agents API](https://developers.openai.com/api/docs/guides/agents-api)
+[Agents API](https://developers.openai.com/api/docs/guides/agents-api/overview)
 
 ### Reading a partial result
 

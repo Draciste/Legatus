@@ -627,15 +627,16 @@ test('vector search and embeddings verify the content before releasing it to con
 
 test('inline media preserves partial results and unknown Responses preserve raw state', async () => {
     const image = { b64_json: 'YQ==' };
-    const partial = await run('images.generate', { data: [image] }, { request: { n: 2 } });
+    const base={model:'gpt-image-2.6-flare',prompt:'Example'};
+    const partial = await run('images.generate', { data: [image] }, { request: { ...base,n: 2 } });
     assert.equal(partial.exit, 1);
     assert.deepEqual(partial.result.data.data, [image]);
     assert.equal(partial.result.receipt.imageOutput.completion, 'partial');
-    assert.equal((await run('images.generate', { data: [{ b64_json: 'YR==' }] })).exit, 1);
-    assert.equal((await run('images.generate', { data: [{ b64_json: 'YWE\n' }] })).exit, 1);
+    assert.equal((await run('images.generate', { data: [{ b64_json: 'YR==' }] },{request:base})).exit, 1);
+    assert.equal((await run('images.generate', { data: [{ b64_json: 'YWE\n' }] },{request:base})).exit, 1);
     assert.equal((await run('images.generate', { data: [{ url: 'https://example.com/artifact.png' }] },
-        { request: { response_format: 'url' } })).exit, 0);
-    const explicit = { request: { output_format: 'svg' } };
+        { request: { ...base,response_format: 'url' } })).exit, 0);
+    const explicit = { request: { ...base,output_format: 'svg' } };
     const different = await run('images.generate', { output_format: 'png', data: [image] }, explicit);
     const invalidBytes = await run('images.generate', { output_format: 'svg', data: [image] }, explicit);
     for (const mismatch of [different, invalidBytes]) {

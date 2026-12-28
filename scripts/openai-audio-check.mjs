@@ -50,12 +50,81 @@ async function decode(bytes,format,command,structure) {
     });
 }
 
+// A closed session and a decodable file say nothing about omitted names
+// or extra words. Compare the receipt with a separately pinned source,
+// required literal phrases and optionally a transcription of the playback.
+function checkTranslation(review,pcm,digest) {
+    const {result,sourceSha256,language,phrases=[],heard}=review??{};
+    const {receipt:r,data:d}=result??{},s=r?.translation;
+    const text=(x,max=100000)=>typeof x==='string'&&x.length<=max&&x.isWellFormed()&&x.trim().length>0;
+    if(!text(sourceSha256,64)||!/^[a-f0-9]{64}$/.test(sourceSha256)||!text(language,32)||
+        !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(language)||
+        !Array.isArray(phrases)||phrases.length>64||!phrases.every(x=>text(x,256))||
+        heard!==undefined&&!text(heard)||Object.keys(review).some(k=>!['result','sourceSha256','language','phrases','heard'].includes(k)))
+        throw Error('Use translation with a saved result, sourceSha256, language, optional phrases and heard text.');
+    if(r?.action!=='realtime.translate'||r.resourceStatus!=='closed'||s?.model!=='gpt-realtime-translate'||
+        s.closed!==true||!text(s.sessionId,256)||s.sourceSha256!==sourceSha256||
+        !Number.isSafeInteger(s.sourceBytes)||s.sourceBytes<2||s.sourceBytes>14400000||s.sourceBytes%2||s.sourceBytes!==s.submittedBytes||
+        s.requestedLanguage!==language||s.reportedLanguage!==language||d?.language!==language||
+        d.sessionClosed!==true||d.format!=='pcm16le'||d.rate!==24000||d.channels!==1||
+        d.bytes!==pcm.length||d.sha256!==digest||pcm.length>32*1024*1024||
+        d.outputTranscript!==null&&!text(d.outputTranscript))
+        throw Error('Translation receipt, audio, language or source mismatch.');
+    const transcript=d.outputTranscript;
+    const bound=['outputSha256','outputBytes','transcriptSha256'].some(k=>Object.hasOwn(s,k));
+    if(bound&&(s.outputSha256!==digest||s.outputBytes!==pcm.length||
+        s.transcriptSha256!==(transcript===null?null:createHash('sha256').update(transcript).digest('hex'))))
+        throw Error('Translation receipt changed.');
+    const normalize=x=>x.normalize('NFC').trim().toLowerCase().replace(/\s+/gu,' ').replace(/[’‘]/gu,"'");
+    const reported=normalize(transcript??'');
+    const playback=heard===undefined?null:normalize(heard);
+    // Keep numbers, units and symbols intact. Do not count part of a word
+    // or part of a number as the supplied phrase.
+    const starts=/^[\p{L}\p{M}\p{N}_]/u,ends=/[\p{L}\p{M}\p{N}_]$/u;
+    function missing(str) {
+        return phrases.filter(phrase=>{
+            const needle=normalize(phrase);
+            for(let at=str.indexOf(needle);at!==-1;at=str.indexOf(needle,at+1)){
+                const end=at+needle.length;
+                const left=str.slice(Math.max(0,at-2),at),right=str.slice(end,end+2);
+                if(starts.test(needle)&&ends.test(left)||ends.test(needle)&&starts.test(right))continue;
+                if(/^\d/.test(needle)&&/[\d][.,]$/.test(left)||/\d$/.test(needle)&&/^[.,]\d/.test(right))continue;
+                return false;
+            }
+            return true;
+        });
+    }
+    let peak=0,last=-1,first=-1,gap=0;
+    for(let i=0;i<pcm.length;i+=2){
+        const n=Math.abs(pcm.readInt16LE(i));
+        peak=Math.max(peak,n);
+        if(n<=256)continue;
+        if(first===-1)first=i;
+        if(last!==-1)gap=Math.max(gap,i-last-2);
+        last=i;
+    }
+    const missingReported=missing(reported),missingHeard=playback===null?null:missing(playback);
+    const matchesPlayback=playback===null||!reported?null:reported===playback;
+    const concerns=[];
+    if(!bound)concerns.push('legacy-unbound-transcript');
+    if(!reported)concerns.push('missing-transcript');
+    if(missingReported.length)concerns.push('phrases-missing-from-transcript');
+    if(missingHeard?.length)concerns.push('phrases-missing-from-playback');
+    if(matchesPlayback===false)concerns.push('playback-transcript-difference');
+    if(!peak)concerns.push('digital-silence');
+    return {language,sourceSha256,matchedReceiptDigests:bound,missingReported,missingHeard,matchesPlayback,concerns,
+        signal:{durationMs:pcm.length/48,peak,threshold:256,
+            firstAboveMs:first<0?null:first/48,lastAboveMs:last<0?null:last/48,longestInternalQuietMs:gap/48},
+        semanticQuality:'unverified',automaticReplay:false};
+}
+
 export async function verifyAudio(spec) {
-    const {file,format,decode:strict=false,sha256}=spec??{};
+    const {file,format,decode:strict=false,sha256,translation}=spec??{};
     if(typeof file!=='string'||!file||typeof format!=='string'||!Object.hasOwn(formats,format)||
         typeof strict!=='boolean'||sha256!==undefined&&(typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))||
-        Object.keys(spec).some(k=>!['file','format','decode','sha256'].includes(k)))
-        throw Error('Use file, format (pcm/wav/mp3/aac/opus/flac), optional sha256 and decode (boolean).');
+        translation!==undefined&&(format!=='pcm'||!sha256)||
+        Object.keys(spec).some(k=>!['file','format','decode','sha256','translation'].includes(k)))
+        throw Error('Use file, format, optional sha256 and decode. A translation check requires pcm and sha256.');
     requireOrdinaryWindowsPath(file);
     const ref=await lstat(file,{bigint:true});
     const same=f=>f.isFile()&&f.dev===ref.dev&&f.ino===ref.ino&&f.size===ref.size&&
@@ -76,8 +145,9 @@ export async function verifyAudio(spec) {
     if(sha256!==undefined&&sha256!==digest)throw Error('Audio digest mismatch.');
     const memory={read:async(buffer,offset,count,at)=>({bytesRead:data.copy(buffer,offset,at,at+count)})};
     const structure=await verifySpeech(memory,format,data.length,AbortSignal.timeout(10000));
+    const review=translation===undefined?undefined:checkTranslation(translation,data,digest);
     const playback=strict?await decode(data,format,await decoder(),structure):{state:'not-requested'};
-    return {format,bytes:data.length,sha256:digest,structure,playback,
-        state:strict?playback.state==='decoded'?'decoded':'review':'structure-only',
+    return {format,bytes:data.length,sha256:digest,structure,playback,...(review?{translation:review}:{}),
+        state:review?.concerns.length?'review':strict?playback.state==='decoded'?'decoded':'review':'structure-only',
         sourceCompletenessVerified:false,contentVerified:false};
 }

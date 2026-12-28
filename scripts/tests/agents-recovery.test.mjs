@@ -119,7 +119,7 @@ test('only supported acknowledgements can omit buffered API data', async () => {
     assert.equal(unexpected.exit, 1);
     assert.equal(unexpected.lines[0].kind, 'error');
     const emptyBody = () => ({ asResponse: async () => new Response('', { headers: { 'content-type': 'application/json' } }) });
-    const empty = await invoke({ beta: { agents: { create: emptyBody } } }, 'agents.create');
+    const empty = await invoke({ beta: { agents: { create: emptyBody } } }, 'agents.create',{request:{model:'gpt-6.2-sol'}});
     assert.equal(empty.exit, 1);
     assert.equal(empty.lines[0].outcomeUnconfirmed, true);
 });

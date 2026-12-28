@@ -592,7 +592,7 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
     let incoming,accepted=false,closed,terminate=false,channel,tracks=[],ready={id:'live_1',model:'gpt-live-1.2'};
     class Peer{
         connectionState='connected';
-        addTransceiver(t){tracks.push(t);return {mid:t.kind,currentDirection:t.kind==='video'&&!accepted?'inactive':'sendrecv',setCodecPreferences(){}};}
+        addTransceiver(t){tracks.push(t);return {mid:t.kind,currentDirection:t.kind==='video'&&!accepted?'inactive':'sendrecv',receiver:{track:track(t.kind)},setCodecPreferences(){}};}
         close(){closed=true;}
         createDataChannel(){return channel=this.events=Object.assign(new EventTarget(),{readyState:'open'});}
         async createOffer(){return {sdp:'test'};}
@@ -608,7 +608,10 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
     t.after(()=>{[globalThis.RTCPeerConnection,globalThis.RTCRtpSender]=original;});
     globalThis.RTCPeerConnection=Peer;
     globalThis.RTCRtpSender={getCapabilities:()=>({codecs:[{mimeType:'video/H264'}]})};
-    const args={audioTrack:track('audio'),videoTrack:track('video'),exchange:async q=>({...q,session:{id:'live_1'}})};
+    const args={audioTrack:track('audio'),videoTrack:track('video'),exchange:async q=>({...q,transport:{type:'webrtc',sdp:'answer'},session:{id:'live_1'}})};
+    for(const dcid of [65535,-1,1.3,'4',null])
+        await assert.rejects(connectLiveVideo({...args,dcid}),/dcid/);
+    await assert.rejects(connectLiveVideo({...args,exchange:async q=>({...q,session:{id:'live_1'}})}),/SDP offer/);
     await assert.rejects(connectLiveVideo(args),/refused/);
     assert.ok(closed&&tracks.every(x=>x.readyState==='ended'));
     accepted=true;closed=false;
@@ -634,6 +637,37 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
         assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
     }
     incoming=undefined;
+    for(const mode of ['ok','other','timeout','refused','bad-usage','other-close','owner-abort']){
+        const c=await connectLiveVideo(args);
+        assert.equal(c.receivedAudioTrack.kind,'audio');
+        assert.notEqual(c.receivedAudioTrack,args.audioTrack);
+        let sends=0;
+        channel.send=msg=>{
+            sends++;
+            const {type,event_id}=JSON.parse(msg);
+            assert.equal(type,'session.close');
+            assert.ok(tracks.slice(-2).every(t=>!t.enabled));
+            if(mode==='refused')throw Error('Channel refused send');
+            if(['timeout','owner-abort'].includes(mode))return;
+            const event={event_id:'terminal_event',type:'session.closed',client_event_id:mode==='other-close'?'another':event_id,
+                reason:'close_requested',session:{...ready,id:mode==='other'?'live_other':ready.id},
+                usage:{seconds:mode==='bad-usage'?-1:3}};
+            channel.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(event)}));
+        };
+        assert.throws(()=>c.finish(-1),/timeout/);
+        const pending=c.finish(20);
+        assert.equal(c.finish(),pending);
+        assert.throws(()=>c.setVideoEnabled(true),/stopped/);
+        if(mode==='owner-abort')c.close();
+        const verdict=await pending;
+        assert.equal(sends,1);
+        assert.equal(verdict.timedOut,mode==='timeout');
+        assert.equal(verdict.closedByService,['ok','bad-usage','other-close'].includes(mode));
+        assert.equal(verdict.requestedCloseConfirmed,['ok','bad-usage'].includes(mode));
+        assert.equal(verdict.usage.state,mode==='bad-usage'?'invalid':['ok','other-close'].includes(mode)?'verified':'unverified');
+        assert.equal(c.receivedAudioTrack,null);
+        assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+    }
     const updated=await connectLiveVideo(args);
     channel.dispatchEvent(new MessageEvent('message',{data:'{"type":"session.updated","session":{"id":"live_1","store":true,"store":false}}'}));
     assert.equal((await updated.sample()).state,'closed');
@@ -656,7 +690,7 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
             virtual=base;
             const session=secs=>({id:'live_1',model:'gpt-live-1.2',store:false,...(secs&&{expires_at:base+secs})});
             ready=session(second);
-            const live=await connectLiveVideo({...args,exchange:async q=>({...q,session:session(first)})});
+            const live=await connectLiveVideo({...args,exchange:async q=>({...await args.exchange(q),session:session(first)})});
             try {
                 const push=dt=>channel.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.updated',session:session(dt)})}));
                 push(update); push(120);
@@ -1002,6 +1036,16 @@ test('tool access errors follow the counted and compacted request without confus
                 const request={model:'fixture',input,...(projected?{store:false,max_output_tokens:192}:{})};
                 process.exitCode=0;
                 await runInvocation(client,{action,request,...(projected?{countFromResponse:true}:{})},v=>{row=v;});
+                // Standalone compaction rejects history updates even when the project
+                // would otherwise support tools. No remote effect or access diagnosis.
+                if(action==='responses.compact' && input.includes(update)){
+                    assert.equal(count,0);
+                    assert.equal(process.exitCode,1);
+                    assert.equal(row.dispatch,'not-attempted');
+                    assert.match(row.message,/configuration_update/);
+                    assert.equal(row.receipt?.dynamicTools,undefined);
+                    continue;
+                }
                 assert.equal(count,1,action);
                 assert.deepEqual(sent.input,input);
                 if(projected)assert.equal(Object.hasOwn(sent,'store'),false);

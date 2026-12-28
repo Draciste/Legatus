@@ -3,8 +3,10 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import {metadataBytes, json, atomic, context, lock, day} from './update/core.mjs';
+import {readBalanceSchema} from './openai-funding-contract.mjs';
 import {balanceCapabilities} from './openai-funding.mjs';
-import {reviewRecipes,bundledShutdown,retirementSnapshot} from './openai-review.mjs';
+import {endpointInfo,normalizedRegion} from './openai-routing.mjs';
+import {reviewRecipes,bundledShutdown,retirementSnapshot,retirementBase,familyRisk} from './openai-review.mjs';
 import {exactZonedTime} from './openai-json.mjs';
 
 const valid=s=>typeof s==='string' && /^[a-zA-Z0-9][\w.-]{0,126}$/.test(s);
@@ -12,7 +14,8 @@ const iso=d=>typeof d==='string' && /^\d{4}-\d\d-\d\d$/.test(d) && exactZonedTim
 const current=(at,now,ttl=day)=>Number.isSafeInteger(at)&&at<=now&&now-at<ttl;
 const months='January February March April May June July August September October November December'.split(' ');
 const noticeFile='model-watch.json';
-export function retirementTable(text) {
+function readRetirements(text) {
+    const withdrawals=new Map();
     const dates=new Map();
     let models=null;
     for(const line of text.split(/\r?\n/)){
@@ -30,18 +33,29 @@ export function retirementTable(text) {
         // an inline label in a feature/endpoint description as a model.
         if(models===null&&(!modelList||!status))continue;
         const match=/^([A-Za-z]+) (\d{1,2}), (\d{4})$/.exec(fields[1]?.replace(/\*/g,''));
+        if(models===true && modelList && /^withdrawn$/i.test(fields[3]?.replace(/\*/g,'')) &&
+            /^(?:[-—]|withdrawn)$/i.test(fields[1])){
+            for(const [,model] of ids.matchAll(/\x60([^\x60]+)\x60/g)){
+                if(!valid(model)||dates.has(model))throw Error('Ambiguous withdrawal.');
+                withdrawals.set(model,true);
+            }
+            continue;
+        }
         if(!match||!modelList||!status)throw Error('Incomplete model retirement row.');
         const month=months.findIndex(m=>m===match[1]||m.slice(0,3)===match[1])+1;
         const date=[match[3],String(month).padStart(2,'0'),match[2].padStart(2,'0')].join('-');
         if(!iso(date))throw Error('Invalid public date.');
         for(const [,model] of ids.matchAll(/\x60([^\x60]+)\x60/g)){
             if(!valid(model))throw Error('Invalid model identifier.');
-            if(dates.has(model)&&dates.get(model)!==date)throw Error('Ambiguous public date.');
+            if(withdrawals.has(model)||dates.has(model)&&dates.get(model)!==date)throw Error('Ambiguous public date.');
             dates.set(model,date);
         }
     }
-    if(!dates.size) throw Error('No dated model rows recognized.');
-    return Object.fromEntries(dates);
+    if(!dates.size&&!withdrawals.size) throw Error('No model rows recognized.');
+    return {dates:Object.fromEntries(dates),withdrawn:Object.fromEntries(withdrawals)};
+}
+export function retirementTable(text){
+    return readRetirements(text).dates;
 }
 
 async function publicText(name) {
@@ -67,17 +81,19 @@ export async function watchRecipes({recipes,defer},dir,now=Date.now()) {
         if(recipes){
             if(!Array.isArray(recipes)||recipes.length>512)throw Error('Expected up to 512 recipes.');
             if(recipes.length)reviewRecipes({recipes});
-            if(recipes.some(x=>!valid(x.model)||!valid(x.id)))throw Error('Use plain, bounded watch identifiers.');
+            if(recipes.some(x=>!valid(retirementBase(x.model))||!valid(x.id)))throw Error('Use plain, bounded watch identifiers.');
             old.recipes=recipes.filter(x=>!['historical','example','migration-test'].includes(x.scope)).map(recipe=>{
                 const {id,model,region,service_tier,projectTier,endpoint,scope}=recipe;
-                if([region,service_tier,projectTier].some(s=>s!=null&&!valid(s))||
-                    (endpoint!=null&&!/^\/[a-zA-Z0-9._/-]{1,155}$/.test(endpoint)))throw Error('Use plain tier, region and endpoint names without parameters.');
-                return {id,model,region,service_tier,projectTier,endpoint,scope};
+                if([service_tier,projectTier].some(s=>s!=null&&!valid(s))||
+                    region!=null && (region.length>128||!normalizedRegion(region)&&!valid(region))||
+                    endpoint!=null && (endpoint.length>196||endpointInfo(endpoint).issue))throw Error('Use plain tier, region and endpoint names without parameters.');
+                return {id,model,region,service_tier,projectTier,endpoint,scope,
+                    ...(recipe.tools?{tools:recipe.tools.map(({type})=>({type}))}:{})};
             });
             old.version=2;
         }
         if(defer){
-            if(!valid(defer.model)||!iso(defer.date)||!Number.isSafeInteger(defer.until)||defer.until<=now||
+            if(!valid(retirementBase(defer.model))||!iso(defer.date)||!Number.isSafeInteger(defer.until)||defer.until<=now||
                 !old.recipes.some(x=>x.model===defer.model))throw Error('Use a watched model, exact date and future Unix milliseconds.');
             if(defer.code!=null||defer.id!=null){
                 const recipe=old.recipes.find(x=>x.model===defer.model&&x.id===defer.id);
@@ -93,24 +109,32 @@ export async function watchRecipes({recipes,defer},dir,now=Date.now()) {
     });
 }
 
-const noticeKey=(r,code,date)=>JSON.stringify([r.id,r.model,r.endpoint,r.service_tier,r.projectTier,r.region,code,date]);
+const noticeKey=(r,code,date)=>JSON.stringify([r.id,r.model,r.endpoint,r.service_tier,r.projectTier,r.region,code,date,...(r.tools?[r.tools]:[])]);
 // Keep the newest usable observation distinct from a conservative planning
 // date. A failed refresh or future clock cannot erase a bundled warning.
 const retirementSource=Symbol('Legatus retirement source');
 function datesFor(model,cache,now){
     const bundledDate=bundledShutdown(model);
-    const observed=Object.hasOwn(cache?.dates??{},model)?cache.dates[model]:null;
+    const base=retirementBase(model);
+    const id=Object.hasOwn(cache?.dates??{},model)?model:base;
+    const missing=Object.hasOwn(cache?.omitted??{},id)?cache.omitted[id]:null;
+    const observed=Object.hasOwn(cache?.dates??{},id)?cache.dates[id]:missing?.date;
+    const withdrawn=cache?.withdrawn?.[id]===true && current(cache.at,now,2*day) &&
+        cache.at>=Date.parse(retirementSnapshot) && !cache.error && !observed;
     const publicDate=iso(observed)?observed:null;
-    const observedAt=Number.isSafeInteger(cache?.at)&&cache.at>0?cache.at:null;
-    const freshness=!publicDate?(observed==null?'missing':'invalid') :
+    const stamp=missing?missing.at:cache?.at;
+    const observedAt=Number.isSafeInteger(stamp)&&stamp>0?stamp:null;
+    const freshness=withdrawn?'withdrawn':missing?'omitted':!publicDate?(observed==null?'missing':'invalid') :
         !observedAt?'undated':observedAt>now?'future':cache.error?'refresh-failed':
         !current(observedAt,now,2*day)||bundledDate&&observedAt<Date.parse(retirementSnapshot)?'stale':'fresh';
     const fresh=freshness==='fresh';
-    const effectiveDate=fresh?publicDate:bundledDate;
+    const effectiveDate=withdrawn?null:fresh?publicDate:bundledDate;
     const warningDate=effectiveDate&&bundledDate?([effectiveDate,bundledDate].sort()[0]):effectiveDate;
     return {snapshot:retirementSnapshot,bundledDate,publicDate,observedAt,
+        ...(base!==model?{baseModel:base}:{}),...(familyRisk(model)?{familyRisk:true}:{}),
+        ...(missing?{omitted:true}:{}),...(withdrawn?{withdrawn:true}:{}),
         freshness,conflict:!!(publicDate&&bundledDate&&publicDate!==bundledDate),
-        source:fresh?'public':bundledDate?'bundled':publicDate?'last-known':'unknown',effectiveDate,warningDate};
+        source:withdrawn?'withdrawn':fresh?'public':bundledDate?'bundled':publicDate?'last-known':'unknown',effectiveDate,warningDate};
 }
 
 export function planningDates(plan) {
@@ -119,22 +143,29 @@ export function planningDates(plan) {
 
 export async function modelWarnings(dir,cache,now=Date.now()) {
     const watch=await json(path.join(dir,noticeFile),{recipes:[]});
-    const fresh=current(cache?.at,now,2*day)&&cache.at>0&&!cache.error;
+    const fresh=current(cache?.at,now,2*day)&&cache.at>0&&!cache.error&&!Object.keys(cache?.omitted??{}).length;
     if(!Array.isArray(watch.recipes)||watch.recipes.length>512||![undefined,2].includes(watch.version))
         throw Error('Bad watchlist.');
     const checked=watch.recipes.length?reviewRecipes({recipes:watch.recipes,asOf:new Date(now).toISOString()}).recipes:[];
     const rows=watch.recipes.map((recipe,index)=>{
         const {id,model}=recipe;
-        if(!valid(model)||!valid(id))throw Error('Bad watchlist.');
+        if(!valid(retirementBase(model))||!valid(id))throw Error('Bad watchlist.');
         const issues=checked[index].issues.slice();
         const evidence=datesFor(model,cache,now);
         const date=evidence.effectiveDate??evidence.publicDate;
+        if(evidence.withdrawn){
+            const index=issues.findIndex(x=>x.code==='model');
+            if(index>=0)issues.splice(index,1);
+            issues.push({code:'retirement-withdrawn',source:'public',timing:'withdrawn',retirementEvidence:evidence});
+        }
         if(date){
             const at=issues.findIndex(x=>x.code==='model');
             const change={...issues[at],code:'model',date,zone:'Z',source:evidence.source,retirementEvidence:evidence,
                 timing:!evidence.effectiveDate?'unknown':now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'};
             if(at>=0)issues[at]=change;else issues.unshift(change);
         }
+        if(evidence.omitted && evidence.bundledDate)issues.push({code:'retirement-record-omitted',
+            date:evidence.publicDate,zone:'Z',source:'last-known',timing:'unknown',retirementEvidence:evidence});
         const notices=issues.map(issue=>{
             const key=noticeKey(recipe,issue.code,issue.date);
             const legacy=issue.code==='model'?watch.defer?.[model]:null;
@@ -153,7 +184,7 @@ export async function withLifecycle(input,dir,now=Date.now()) {
     const data=await json(path.join(dir,'cache.json'),{}).catch(()=>({}));
     const watch=data.platform;
     function enrich(plan){
-        if(!valid(plan?.model))return plan;
+        if(!valid(retirementBase(plan?.model)))return plan;
         const evidence=datesFor(plan.model,watch,now);
         // Keep explicit observations (including a reported null) intact.
         // Never promote untrusted JSON to evidence from a local cache refresh.
@@ -172,7 +203,7 @@ export function discoverFunding({tools=[],schema={},cli='',sdk='',index='',versi
     const fields=['remaining','organization','currency','asOf'];
     for(const [route,op] of Object.entries(schema?.paths??{})){
         if(!/^\/(?:v1\/)?organization\/api_credit_balance$/.test(route)||!op?.get)continue;
-        const payload=op.get.responses?.['200']?.content?.['application/json']?.schema;
+        const payload=readBalanceSchema(schema,op.get.responses?.['200']?.content?.['application/json']?.schema);
         if(payload)descriptors.push({name:'get_organization_api_credit_balance',surface:'plugin',version:schema.version??version,
             annotations:{readOnlyHint:true},outputSchema:payload});
     }
@@ -256,9 +287,16 @@ export async function scanFunding(dir,cliFile,now=Date.now(),read=publicText) {
 export async function platformRefresh(dir,old,cliFile,now=Date.now(),read=publicText){
     const funding=await scanFunding(dir,cliFile,now,read).catch(()=>({error:'discovery-unavailable',checked:now,candidates:[]}));
     try{
-        const dates=retirementTable(await read('docs/deprecations.md'));
-        return {dates,at:now,checked:now,funding};
+        const {dates,withdrawn}=readRetirements(await read('docs/deprecations.md'));
+        const omitted=Object.create(null);
+        for(const [model,entry] of Object.entries(old?.omitted??{}))
+            if(valid(model)&&iso(entry?.date))omitted[model]={date:entry.date,at:entry.at};
+        for(const [model,date] of Object.entries(old?.dates??{}))
+            if(valid(model)&&iso(date))omitted[model]={date,at:old.at};
+        for(const key of [...Object.keys(dates),...Object.keys(withdrawn)])delete omitted[key];
+        return {dates,at:now,checked:now,funding,
+            ...(Object.keys(omitted).length?{omitted}:{}),...(Object.keys(withdrawn).length?{withdrawn}:{})};
     }catch{
-        return {dates:old?.dates??{},at:old?.at??null,checked:now,error:'retirement-source-unavailable',funding};
+        return {dates:old?.dates??{},...(old?.omitted?{omitted:old.omitted}:{}),at:old?.at??null,checked:now,error:'retirement-source-unavailable',funding};
     }
 }

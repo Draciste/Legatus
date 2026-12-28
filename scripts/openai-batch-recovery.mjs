@@ -1,3 +1,4 @@
+import {dialogueInputIssues} from './openai-response-dialogue.mjs';
 import {observeHistory} from './openai-response-context.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
@@ -345,9 +346,11 @@ function retryInput(x) {
 // Shared, local preflight. Unknown future features are not a promise of
 // compatibility. Batch replay also requires an independently safe input shape.
 import {toolsIssue} from './openai-contracts.mjs';
-export function responseIssues(body,batch=false) {
+export function responseIssues(body,batch=false,options={}) {
     const issueTools=toolsIssue(body);
-    const issues=[];
+    const issues=dialogueInputIssues(body,options);
+    if(Object.hasOwn(body,'stream_id'))issues.push('stream_id');
+    if(body.multi_agent!==undefined && !(options.multiAgent||options.count && !batch))issues.push('multi_agent: use responses.multiagent.create');
     const issue=path=>issues.push(path);
     if(issueTools) issue(issueTools);
     if(body.prompt!=null) issue('prompt');
@@ -462,6 +465,7 @@ function retryField(endpoint,body) {
             ? !replayTool({...t[t.type],type:t.type}) : !replayTool(t));
         if (i>=0) return 'tools['+i+']';
     }
+    if (endpoint==='/v1/responses' && Object.hasOwn(body,'stream_id'))return 'stream_id';
     if (endpoint==='/v1/responses' && Array.isArray(body.input)) {
         const i=body.input.findIndex(x=>x?.type && x.type!=='message' && !retryInput(x));
         if (i>=0) return 'input['+i+']';

@@ -1,4 +1,8 @@
 {
+  "scripts/tests/acceptance.test.mjs": [
+    "Result review rechecks the supplied key, refusal, answer type, score and unchanged identifiers",
+    "Result review keeps moderation thresholds and media provenance apart from content truth"
+  ],
   "scripts/tests/agents-recovery.test.mjs": [
     "Batch retains verified outputs when staging cleanup fails and preserves input HTTP details",
     "Workspace attributes checkpoint setup, ambiguous conflicts and accepted runs to the right stage",
@@ -83,6 +87,34 @@
     "S13a restored transfer receipts must still bind every supplied count, digest and object",
     "S16a a genuine empty page differs from a missing field or a different request"
   ],
+  "scripts/tests/cache-evidence.test.mjs": [
+    "cache comparison integrity at creation and retrieval keeps the answer, baseline and accounting distinct",
+    "restart recovery records a substituted baseline without overwriting the answer or trusting cache identity",
+    "cache pair accounts for prior writes and a bounded Health window without attributing observed savings to a prefix"
+  ],
+  "scripts/tests/call-control.test.mjs": [
+    "Live and Realtime SIP controls bind signed input, project, operation and dependent effects",
+    "WebRTC call and fork distinguish the original resource, SDP answer and created session",
+    "Ephemeral grants use a separate single-use receiver with expiry, configuration and privacy checks"
+  ],
+  "scripts/tests/catalog-pages.test.mjs": [
+    "Model inventory binds SDK query, account, page boundaries and ordered creation ties",
+    "Project rate counters distinguish omissions, exact zero, and each unusable optional field",
+    "27 request field controls reach the SDK and 108 mutations are decided at the outbound body"
+  ],
+  "scripts/tests/cli-diagnostics.test.mjs": [
+    "CLI health and actual help identify zero-exit warnings, absent credentials and root fallbacks",
+    "Local tokenizer sends bytes on stdin and checks encoding, digital size and status",
+    "CLI inventory reconciles independent projects and selected families even on partial process failure"
+  ],
+  "scripts/tests/client-reviews.test.mjs": [
+    "Codex JSONL distinguishes a completed turn, a failed item, a crash and a second attempt without copying content",
+    "Codex file changes bind each independent observation by exact path, item, attempt and digest",
+    "Provider routing checks endpoint, payer, account, model, date and capability without configuring a client",
+    "A ChatKit resume cannot reuse a customer, job, thread or trace from a different conversation",
+    "An observed WebRTC pair distinguishes pre-negotiation, warmup, standard fallback and a missing first sound",
+    "All adjacent client reviews are discoverable without authority to invoke the client"
+  ],
   "scripts/tests/continuity.test.mjs": [
     "deadline evidence survives turn transitions, duplicates and clock regression are flagged",
     "video result binds interval, modalities and frame points to the same call",
@@ -157,12 +189,24 @@
     "intent syntax, segmented speech and measurement thresholds retain meaning",
     "qualification permits callback comments but rejects empty and constant controls"
   ],
+  "scripts/tests/dialogue.test.mjs": [
+    "beta output binds actor, recipient and hosted call without publishing internal answers",
+    "same message identity, sequence and text cannot substitute another streaming actor",
+    "all beta continuation operations use the SDK beta path and preserve input-only count scope",
+    "three compaction paths preserve combined settings and replay the right window across restart",
+    "async caller conflicts stop before dispatch and missing program history cannot close a call",
+    "Strict function arguments bind to the requested tool and namespace independently of call completion and receipt labels"
+  ],
   "scripts/tests/discovery-039.test.mjs": [
     "catalog discovery separates an explicit list from a veto, in both orders and modes",
     "prohibitions, illustrative examples and compound instructions do not offer writes",
     "specific capabilities outrank adjacent terms and video needs a separate exchange",
     "the published judgment example separates population from shared binary agreements",
     "an allowed read can refer back to the object of a veto without weakening it"
+  ],
+  "scripts/tests/discovery-scenarios.test.mjs": [
+    "The multilingual intent matrix covers Unicode boundaries, incompatible routes and query direction",
+    "Every discovery ID resolves in all public spellings and a question is informational"
   ],
   "scripts/tests/effect-ledger.test.mjs": [
     "ledger separates preflight, lost acknowledgement, recovery and independent background jobs",
@@ -196,17 +240,26 @@
     "model identity and tool outcomes survive the JSON and streaming paths",
     "file and model metadata agree across routes and over-limit pages retain a parent conflict"
   ],
+  "scripts/tests/expanded.test.mjs": [
+    "Project, account and memory operations reject conflicting scope or state at the SDK boundary",
+    "Store continuations, vector indexing inputs and inherited policy have separate evidence",
+    "Safety notices and note content never appear in the operational checkpoint",
+    "Project cyber configuration, program approval, model detail and attributed generation stay distinct",
+    "Signed deliveries bind project or organization endpoint, prior state, replay, and current API result",
+    "Workload pins are applied to the rotating SDK token and independently to dated provider reads",
+    "Configuration drift compares only pinned settings and distinguishes an absent read from a different value"
+  ],
   "scripts/tests/finance-036.test.mjs": [
-    "an authorized balance conflict withdraws USD and grant eligibility without losing the source amounts",
-    "completed cost pagination is distinct from full daily coverage and a matching amount",
-    "duplicate read-only and revoked declarations cannot validate a reader in either order",
-    "model tables exclude feature labels and retain known dates after a malformed partial refresh",
-    "older split cards require long rates above the threshold and preserve short-only model variants",
-    "one cache snapshot enriches every itemized estimate without replacing caller observations",
     "paired cost crosses the full input threshold on each side including cache hits and writes",
     "paired trials flag common tier drift and mismatched cards and reject variant changes across repeats",
-    "standalone stale platform or funding cache schedules refresh and local withdrawal hides the old offer immediately",
+    "older split cards require long rates above the threshold and preserve short-only model variants",
     "unknown tool kinds stop before SDK transport for definitions, references, removals and nested tools",
+    "an authorized balance conflict withdraws USD and grant eligibility without losing the source amounts",
+    "duplicate read-only and revoked declarations cannot validate a reader in either order",
+    "completed cost pagination is distinct from full daily coverage and a matching amount",
+    "model tables exclude feature labels and retain known dates after a malformed partial refresh",
+    "one cache snapshot enriches every itemized estimate without replacing caller observations",
+    "standalone stale platform or funding cache schedules refresh and local withdrawal hides the old offer immediately",
     "Batch rejects nested summaries and ambiguous flags before applying long context rates",
     "cache comparison binds effective parent, key, TTL and price tier across the entire trial",
     "the same token evidence in either order supports the same daily decision",
@@ -227,6 +280,12 @@
     "admin Health alert reads bind the notification and pass the project owner through",
     "the locked SDK sends Health reads to the owner-specific endpoint with only admin authorization",
     "image edit can retain existing provider files and rejects ambiguous or invalid references before dispatch"
+  ],
+  "scripts/tests/guide-examples.test.mjs": [
+    "published funding examples cross the time and overrun boundaries using the original observations",
+    "release examples execute at the CLI with realistic files and discriminating outputs",
+    "published local links target existing files and headings and action metadata is current",
+    "each portable package must match its target even if the local lock digest was also replaced"
   ],
   "scripts/tests/handoff-039.test.mjs": [
     "Receipt compaction reconciles one immutable decision and never replays the operation"
@@ -255,8 +314,27 @@
     "a different ID on read has explicit identity evidence even on HTTP 200"
   ],
   "scripts/tests/http-routes.test.mjs": [
-    "doctor and qualifier reject an SDK missing a method outside the eight fixtures",
-    "each HTTP operation reaches its pinned SDK endpoint with the expected authority"
+    "each HTTP operation reaches its pinned SDK endpoint with the expected authority",
+    "doctor and qualifier reject an SDK missing a method outside the eight fixtures"
+  ],
+  "scripts/tests/interface-check.test.mjs": [
+    "OpenAPI drift reaches affected calls through recursion, composition and shared input and output types",
+    "Release index checks actual SDK paths including literal and beta variants with the same method",
+    "Upstream comparison is explicit, host-bounded and reports partial or unusable evidence"
+  ],
+  "scripts/tests/live-counters.test.mjs": [
+    "Live duration is cumulative and separate from overlapping video and billing",
+    "Live preflight and active peer confirm start-only gain and do not infer loudness",
+    "bad cumulative duration preserves received audio with no second start and no fabricated bill",
+    "audio evidence binds nested response IDs and never infers source content from token counts"
+  ],
+  "scripts/tests/mcp-modern.test.mjs": [
+    "A dual or modern MCP client obtains tools on first contact with per-request metadata",
+    "Durable MCP tasks bind checkpoint scope across restart, including tool errors and repeated retrieval",
+    "MCP cancellation does not resurrect a durable task or emit the cancelled RPC result",
+    "MCP persisted read survives graceful stdio EOF before polling",
+    "Actual stdio lookup returns the intended action for the full valid multilingual set",
+    "Modern local reads reserve capacity before directory IO and expire without touching unrelated data"
   ],
   "scripts/tests/mcp-queue-039.test.mjs": [
     "Both new and retrieved Tasks bind the same task ID, regardless of incoming metadata",
@@ -265,12 +343,16 @@
     "Job filters follow the original session across page boundaries with a separate turn action",
     "Inline session configuration review survives a checkpoint and list_jobs"
   ],
+  "scripts/tests/mcp-review.test.mjs": [
+    "Remote tools keep identity, destination, disclosure, approval and output independent across transports",
+    "Agent approval binds its turn and a restored tunnel requires a new connection record"
+  ],
   "scripts/tests/media-036.test.mjs": [
-    "An in-place version change is visible to an unmanaged MCP client",
-    "Discovery preserves explicit read constraints and local subtitle intent",
     "Live checks the effective configuration before sending PCM and after each update",
     "Live compares custom voice identity separately from built-in voice names",
     "Timed captions preserve lexical boundaries and validate across segments in SRT and VTT",
+    "Discovery preserves explicit read constraints and local subtitle intent",
+    "An in-place version change is visible to an unmanaged MCP client",
     "discovery separates denied writes, positive reads and workload setup in both languages",
     "strict audio replay stays local, pins actual input and cannot pass on a missing decoder",
     "server frames and audio are compared with metadata for the exact source even after the displayed limit"
@@ -331,22 +413,26 @@
     "Windows checks ordinary name aliases according to the actual directory",
     "Catalogue separates launcher fields, API parameters, credential source and local commands"
   ],
+  "scripts/tests/pricing-routing.test.mjs": [
+    "Fast aliases match the price card and recorded effective service only for listed models",
+    "regional pricing distinguishes support, a global base and the effective token estimate",
+    "an omitted date, explicit withdrawal, actual refresh error and a family warning stay distinct after reload",
+    "request-level daily credit review separates token groups, limits, UTC windows and a paid overrun",
+    "balance schema discovery follows bounded local aliases and intersections without invoking candidates"
+  ],
   "scripts/tests/recovery-036.test.mjs": [
-    "Batch handoff keeps the actual file roles and counts, rejects contradictory envelope and references",
     "a failed, unresolved or malformed tool cannot reserve a handoff, even alongside a correct answer",
+    "the same signed delivery succeeds after a corrected tool read and binds only the usable output",
+    "root turn recovery checks agent, SDK phase, visible text and exact review input before publication",
+    "Batch handoff keeps the actual file roles and counts, rejects contradictory envelope and references",
     "one explicit correction preserves original bytes and excludes the old acknowledgement in every resource family",
     "pilot binds a recovered GET to its exact WebSocket continuation, keeping any earlier contradiction",
     "process exit unlinks only its own active staging file, retaining receipts and unrelated or replaced names",
-    "root turn recovery checks agent, SDK phase, visible text and exact review input before publication",
-    "the same signed delivery succeeds after a corrected tool read and binds only the usable output",
     "recovery binds program results and times before publication and repairs a legacy bad reminder",
     "partial Batch counts retain file roles and completed delivery includes the input file",
     "completed turns bind both terminal cursors and every timestamp before publication"
   ],
   "scripts/tests/release-maintenance.test.mjs": [
-    "dependency comparisons distinguish versions on either side without trusting optional tools",
-    "fresh launcher refuses a broken runtime despite matching CLI and MCP identities",
-    "SDK qualification requires the same runtime and all distinct offline cases",
     "passive update status identifies an absent local lock owner without removing its lock",
     "an unresolved lock cannot be hidden by a cached success, null or PID reuse",
     "default notify, checkout status is offline and refresh only changes its private cache",
@@ -386,6 +472,9 @@
     "damaged observations report the cause and rebuild through an explicit refresh",
     "malformed nested dependency cache preserves a valid release observation",
     "external copies compare local inventory bytes even when version numbers agree",
+    "dependency comparisons distinguish versions on either side without trusting optional tools",
+    "fresh launcher refuses a broken runtime despite matching CLI and MCP identities",
+    "SDK qualification requires the same runtime and all distinct offline cases",
     "conditional rollback identifies the direction and rejects stale selection without a second switch",
     "plan distinguishes series compatibility, mode, selection and a rollback hold",
     "standalone bootstrap handles a release without an updater or a sibling watch module",
@@ -435,6 +524,16 @@
     "configuration changes distinguish a whole MCP server from two separate methods",
     "trace review keeps the original open when another activity claims its ID"
   ],
+  "scripts/tests/resource-reviews.test.mjs": [
+    "Prewarm uses first dispatch, ready state, real attachment and key horizon independently",
+    "History and memory retrieval binds the actual call pair, not a configured tool or a similar note",
+    "Index review joins both batch literals, all files, exact indexed text, query, citation and a foreign control"
+  ],
+  "scripts/tests/response-lanes.test.mjs": [
+    "WebSocket names are distinct from HTTP body fields and each wave respects the connection budget",
+    "Interleaved lanes use their own first IDs, fork before advancing and never retry expired parents",
+    "Storage intent survives full, compact and discovery catalogs and is evaluated before dispatch"
+  ],
   "scripts/tests/result-contract-matrix.test.mjs": [
     "cursor checks cover all item routes, including compatible nullable item IDs",
     "Admin interval checks preserve raw overlapping pages and distinguish group totals",
@@ -462,14 +561,14 @@
     "acknowledgements and partial representations cannot certify a read or create a download"
   ],
   "scripts/tests/review-036.test.mjs": [
-    "CI compares the newest earlier success on the same source, including fork, name and repository ID",
-    "CI rejects conflicting observations of one attempt and keeps newer attempts distinct",
-    "Daybreak distinguishes omitted, invalid and wrong programs and preserves contradictory current grants",
     "a failed workload credential leaves no review intent and one renewed approval wins even concurrently",
+    "workload dispatch distinguishes local rejection, exchange denial and a possibly delivered write",
     "an uncertain send or an SDK credential replay cannot create a second review",
     "patch bytes, path association and missing fragments bind approval, restart and receipts",
+    "CI rejects conflicting observations of one attempt and keeps newer attempts distinct",
+    "CI compares the newest earlier success on the same source, including fork, name and repository ID",
     "review recovery binds the user input, final phase and environment before accepting a supplied session ID",
-    "workload dispatch distinguishes local rejection, exchange denial and a possibly delivered write",
+    "Daybreak distinguishes omitted, invalid and wrong programs and preserves contradictory current grants",
     "the first review response cannot be contradicted by a clean GET or a manual resume",
     "newer CI success, duplicate steps, PR retarget and a contradictory turn stop approval or handoff",
     "CI and PR approval remembers contradictory scope without an initial ID, while a lost ID remains recoverable",
@@ -479,6 +578,10 @@
     "explicit foreign attribution on review messages invalidates delivery, unknown extensions do not",
     "raw approval and first receipt both bind vault, limit and digest on every review route"
   ],
+  "scripts/tests/review-evidence.test.mjs": [
+    "CI compares the workflow, reusable workflow, attempt log redirect and all artifact pages independently",
+    "PR line scoring rejects changed raw patches, incomplete hunks, lost coverage and stale repository identity"
+  ],
   "scripts/tests/reviewer.test.mjs": [
     "review suggestions cover agreements, dissent and abstentions without regrading labels",
     "grader calibration detects shared errors and weights each stratum by its full population",
@@ -486,6 +589,15 @@
     "model discovery routes localized offline checks without starting jobs or disclosing a write path",
     "valid media structure or cosmetic transcript alignment cannot attest to content identity",
     "false rejections are expanded by the population of each stratum before aggregation"
+  ],
+  "scripts/tests/schedule.test.mjs": [
+    "Preview distinguishes northern and southern wall-time gaps and folds without claiming provider policy",
+    "Automation preview distinguishes description, reactivation, delivery and session outcome"
+  ],
+  "scripts/tests/session-evidence.test.mjs": [
+    "Artifact and trace envelopes and direct detail require every selector even on unfiltered lists",
+    "Joined artifact recovery reads every page and compares turn, detail and independent bytes before publication",
+    "Session observations separate agents and traces, deduplicate re-reads and omit conflicted usage"
   ],
   "scripts/tests/stream-decisions-039.test.mjs": [
     "A turn can support only one verdict, including delayed copies during a revision",
@@ -500,9 +612,25 @@
     "ordinary Legatus runner includes nested suites and propagates a nested failure",
     "PowerShell diagnostics separate missing, access, timeout, signal, version and abnormal exit"
   ],
+  "scripts/tests/transcription.test.mjs": [
+    "Transcription sends the actual WAV once and separates requested format, language, speakers, timing and rounded usage",
+    "Transcription rejects unsupported migrations before a paid upload without hiding valid legacy evidence",
+    "Legacy speaker chunking is checked at the actual sample boundary before a paid WAV upload"
+  ],
   "scripts/tests/transfer-039.test.mjs": [
     "multipart accepts only uncontested acknowledgments and retains the File outcome separately",
     "the entire skill directory, both local records and payload CRCs precede publication"
+  ],
+  "scripts/tests/translation.test.mjs": [
+    "Translation waits for language, checks PCM and identity, drains tail and never replays",
+    "A complete translation can omit a city or add words absent from playback"
+  ],
+  "scripts/tests/work-plan.test.mjs": [
+    "Proposed request shares SDK preflight and compares queue windows, budget, billing and coupled context",
+    "An enterprise reservation remains paid and is not interchangeable across currencies, modes, deadlines or models",
+    "Observed visibility cannot override an actual access denial or zero-retention constraint",
+    "Dynamic tools, references and first-class tools share the same planning controls",
+    "Dynamic MCP still has its own data lifetime and exposure even when store is false"
   ],
   "scripts/tests/workbench.test.mjs": [
     "MCP inventories real checkpoints with legacy names and ignores unrelated files",
@@ -512,6 +640,7 @@
     "discovery identifies available MCP routes and honors content constraints",
     "MCP paged result reading preserves UTF-8 boundaries and expires changed file versions",
     "Workspace keeps admitted runs and distinguishes status and link evidence through MCP",
+    "Workspace status consumes original link evidence across restart and never promotes a swapped destination",
     "MCP distinguishes rejected envelopes, missing tools, tool input errors and version fallback",
     "MCP negotiates real batch support and can repair an incomplete handshake in place",
     "discover chooses a scoped local recovery action",
@@ -545,6 +674,7 @@
     "MCP compares credit observations, preserves file spelling and isolates contradictory checkpoints",
     "MCP inventory separates invalid Unix bytes and historical Windows times from ordinary results",
     "benchmark repetition counts preserve sparse groups, original ordering and literal keys",
-    "list_jobs distinguishes an abnormal shell exit, a timeout and a malformed checkpoint page"
+    "list_jobs distinguishes an abnormal shell exit, a timeout and a malformed checkpoint page",
+    "The planner exposes the same local-only evidence through the library, executable and MCP"
   ]
 }

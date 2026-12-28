@@ -1,3 +1,4 @@
+import { assessDailyRequest,previewBenefits,readBalanceSchema } from './openai-funding-contract.mjs';
 import { billingFailure } from './openai-daybreak.mjs';
 import { exactZonedTime, parseZonedTime } from './openai-json.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -79,7 +80,10 @@ export function balanceCapabilities(inventory = []) {
                 entry.annotations.readOnlyHint === false || entry.annotations.destructiveHint === true))) continue;
         let fieldGuarantee = 'declared-only';
         if (object(entry) && ['mcp','plugin'].includes(entry.surface) && entry.outputSchema !== undefined) {
-            const props = entry.outputSchema?.properties;
+            const checked=readBalanceSchema(entry.outputSchema,entry.outputSchema);
+            if(!checked)continue;
+            entry={...entry,outputSchema:checked};
+            const props = checked.properties;
             if (entry.annotations?.readOnlyHint !== true || entry.annotations.destructiveHint === true ||
                 entry.outputSchema?.type !== 'object' || !object(props) ||
                 !/^(?:get|read|retrieve)_organization_api_credit_balance$/.test(entry.name) ||
@@ -103,8 +107,17 @@ export function balanceCapabilities(inventory = []) {
     return {candidates, fallback:'signed-in-developers-panel-or-billing', automaticInvocation:false};
 }
 
-export function fundingReview({ workload, scope, observations = [], estimatedAmount, unit, modelGroup, sharingEligible,
-    panel, capabilities, comparison }, now = Date.now()) {
+export function fundingReview(input, now = Date.now()) {
+    const {workload,scope,observations=[],panel,capabilities,comparison,freeOnly=false}=input;
+    let {estimatedAmount,unit,modelGroup,sharingEligible}=input;
+    if(typeof freeOnly!=='boolean'||input.free_only!==undefined)throw Error('Use freeOnly with a boolean value.');
+    const check=workload==='platform'?assessDailyRequest(input,now):null;
+    const benefits=workload==='platform'?previewBenefits(input.preview??(panel?.offer||panel?.benefit?panel:undefined),scope,now):null;
+    if(check){
+        if(check.estimatedTokens!=null){estimatedAmount??=check.estimatedTokens;unit??='tokens';}
+        modelGroup??=check.group;
+        sharingEligible=check.qualified;
+    }
     if (![...sources.values()].some(source => source.workloads.includes(workload)) || !object(scope) ||
         !Array.isArray(observations) || observations.length > 100 || !optionalAmount(estimatedAmount) ||
         (estimatedAmount != null && !['USD', 'tokens', 'credits'].includes(unit))) {
@@ -248,14 +261,27 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
             warnings.add('legacy-balance-disagrees');
     }
     const daily=currentRows.filter(r=>r.kind==='daily-sharing' && r.modelGroup===modelGroup && r.applicable);
-    const missing=[];
+    const missing=[...(check?.issues??[])];
+    if(check && daily.some(r=>r.remaining>check.ceiling)) missing.push('allowance-above-group-ceiling');
+    if(check && input.expectedFinish!=null){
+        const edge=exactZonedTime(input.expectedFinish);
+        // A panel reading expires exactly five minutes after the observed data.
+        if(edge!=null && [current,...daily].some(r=>r && (
+            edge>exactZonedTime(r.validUntil) ||
+            r.source==='developers-panel' && edge===exactZonedTime(r.validUntil) ||
+            r.expiresAt!=null && edge>=exactZonedTime(r.expiresAt)
+        ))) missing.push('observation-expires-before-finish');
+    }
     if(sharingEligible!==true) missing.push('project-and-model-eligibility');
     if(unit!=='tokens'||estimatedAmount==null) missing.push('request-token-estimate');
     if(!current || current.balanceState!=='observed' || current.availability!=='available' || !(current.remaining>0))
         missing.push('observed-positive-organization-balance');
     if(!daily.length || daily.some(r=>r.eligibleEstimateFits==null)) missing.push('current-daily-allowance');
     const dailyCoverage={state:missing.length?'unknown':daily.every(r=>r.eligibleEstimateFits)?'estimated-fit':'exceeds-allowance',
-        missing,reset:'00:00 UTC',guaranteed:false};
+        missing,reset:'00:00 UTC',guaranteed:false,
+        basis:check?'prepared-request':'caller-declaration',
+        ...(check?{qualification:check,observedTokens:daily.length===1?daily[0].remaining:null}:{}),
+        risk:'whole-request-may-be-billed',serverReservation:false};
     const comparisonTime=exactZonedTime(comparison?.asOf);
     const panelTime=exactZonedTime(dashboard?.row?.dataAsOf??dashboard?.row?.checkedAt);
     const readers=workload==='platform'?balanceCapabilities(capabilities):null;
@@ -278,7 +304,11 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
             if(row.kind!=='daily-sharing'&&row.availability==='available')row.availability='conflicting';
         }
     }
+    if(missing.length && check)for(const row of daily)row.eligibleEstimateFits=null;
     return { workload, observations: records, advisoryOnly: true, warnings:[...warnings].sort(),
+        ...(benefits?{promotion:benefits}:{}),
+        ...(freeOnly?{freeOnly:{state:dailyCoverage.state==='estimated-fit'?'review-required':'blocked',
+            dispatchAuthorized:false,reason:dailyCoverage.state==='estimated-fit'?'no-reservation':'coverage-not-established'}}:{}),
         ...(workload === 'platform' ? { dailyCoverage, organizationBalance: {
             state:current?.balanceState ?? 'unknown', remaining:current?.remaining ?? null, unit:'USD',
             checkedAt:current?.checkedAt ?? null, source:current?.source ?? null,

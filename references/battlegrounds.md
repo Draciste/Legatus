@@ -224,7 +224,7 @@ Run the [pinned scenarios](../scripts/tests/repair-033.test.mjs) and
 | O27 | Compare preparing and performing reviews in Czech and English. Pair a forbidden cancellation with an allowed read. | Verify the first result and all side effects offered, with read-only mode on and off. |
 | O28 | Move backwards by one nanosecond and repeat the same instant using different offsets and fractions. | JSON and resumed SSE agree on order, duplicates and valid forward movement. |
 | O29 | Keep every test name but remove a decisive assertion. Substitute an empty inventory, a different consumer or a swapped outcome. | Reject the changed evidence. Require an independent observation per promised effect before claiming completion. |
-| O30 | Time Czech speech with a number and a name, then reverse two words or break speaker and subtitle alignment. | Check the waveform and transcript separately. Verify cue text, labels and times with another parser. |
+| O30 | Time Czech speech with a number and a name, then reverse two words or break speaker and subtitle alignment. | Check the waveform and transcript separately. Verify cue text, labels and times with another parser. With a 3.35 s WAV and four reported usage seconds, distinguish sample duration from billing. Test 30 s and 30 s plus one sample without chunking for legacy diarization. |
 | O31 | Echo the opposite of the default Live storage choice, omit a voice confirmation, then change forwarding after one PCM frame. | Capture the exact audio bytes at the receiver. Expect none before confirmation and no further frames after the conflict. Check the original tracks independently. |
 | O32 | Keep a PR head and paths stable but change one patch fragment. For CI, disagree about the same attempt. Replace the prompt during recovery. | Compare approval, transport calls, source repository, initial turn input and persisted output. Require a new preview on drift. |
 | O33 | Deliver a signed event for an incomplete tool result, invisible assistant text or a Batch with one file in two roles. Read the corrected resource twice. | Verify that only a usable result can reserve delivery. Preserve the old bytes during explicit legacy correction. Bind a resumed response to its original parent. |
@@ -264,6 +264,49 @@ Run the [pinned scenarios](../scripts/tests/repair-033.test.mjs) and
 | O67 | Give an update plan a stale shutdown date, a newer one and a conflicting local observation. Change the selected revision before guarded rollback. | Read the warning source, observed date, actual switch direction, block reason and selection identity. A stale selection must not switch. |
 | O68 | Corrupt a cached verifier executable or tokenizer. Run through an isolated profile, a bad shell override, an older native runtime and a slow launcher. | Verify actual readiness and distinguish missing from broken dependencies. Compare the original tokenizer bytes. A damaged verification cache must not publish readiness. |
 | O69 | Send blue, pause the H.264 sender, then resume on red. Substitute cyan under the original blue label. | Check all three decoded channels at the receiver, including black while paused. Reject the substitution. Closing the sender preserves the original tracks. |
+
+### Follow the actual data through the interfaces
+
+Use private fixtures with controlled clocks. Repeat with the named field
+altered and all other labels unchanged. Check both the resulting decision
+and the ability to resume. Use an authorized service check separately for
+claims about real access, media delivery, billing or remote effects.
+
+| Case | Experiment | Evidence to inspect |
+| --- | --- | --- |
+| O70 | Start modern MCP directly, read checkpoints as a task and restart the process. Repeat with no extension, unsupported metadata, a cancelled read, then legacy setup. | Exact protocol and error, inline fallback, recoverable terminal task, expiry and legacy connection scope. |
+| O71 | Supply successive Live usage totals with overlapping video. Roll one counter back or advance paused time past total time. | The last verified set stays distinct from a doubtful total. Preserve already captured media. |
+| O72 | Request zero gain, silence or boosted playback. Drop or change the server echo and replace delegated audio with an unrelated response. | The gain, forwarding permission, response identity and actual decoded result each need evidence. |
+| O73 | Read a model catalogue one item at a time in both orders. Drop the last cursor or change project halfway, then retrieve the wrong ID under a successful status. | Set equality, page boundary, receipt project, detail ID and incomplete-list state. |
+| O74 | Put `a🚀` in the second part of a Responses message. Compare URL end 2 with 3. Reopen the result in Node and PowerShell, including Batch. | Only end 2 covers both code points. Preserve the original offsets, URL, text, ID and usage. |
+| O75 | Request Fast and Priority on an eligible model and on an ineligible one. Conflict with an inherited default. | Match effective rates for aliases only where supported. Flag conflicts before quoting. |
+| O76 | Shift a job between global, regional, FedRAMP and private inference. Include an ambiguous combined surcharge and switch project settings. | Scope, evidence age, surcharge and a withheld quote when terms are uncertain. No silent rerouting. |
+| O77 | Compare a snapshot, its base and a fine-tune as a retirement row is omitted or moves. Straddle a promotion deadline. | Preserve last-known evidence, distinguish omissions and confirm the applicable warning and price window. |
+| O78 | Use exactly the observed daily token remainder. Add one token, a tool or a UTC rollover. Replace the balance with a benefit. | An estimated fit never reserves funds. Identify the exposure of the entire request and keep promotional offers separate. |
+| O79 | Bind asynchronous and programmatic calls to a result, then change the program or replay an older call ID. | Continue only with the matching output. Keep missing, rejected and pending work visible. |
+| O80 | Count tokens for a multi-agent request and compare the ordinary path. Change the tool list, input items and maximum response size. | Separate observed count, planning margin, parent and child usage and actual beta access. |
+| O81 | Drop the old rate source field. Supply quota for a different unit, model group or usage interval. | Rate, queue and request limits have independent authority and remaining headroom. |
+| O82 | Search using a Czech phrase, a dotted ID, an ambiguous term and punctuation. Repeat in read-only mode with a writing action. | Compare the first result and unresolved guidance across CLI and MCP. No authorization by discovery. |
+| O83 | Enable a scheduled run in a time zone with a missing or repeated local hour. Compare changing a label with changing cadence or status. | Read the UTC occurrences and separately identify future spending and immediate writes. |
+| O84 | Exercise a dated funding example twice. Change an action's effect in the generated index and remove an internal destination. | Inspect fresh and stale decisions. Fail on stale table content or missing targets. |
+| O85 | Remove each required field in a minimal request. Try a documented alternative shape and an explicit nullable value. | Exact missing path before dispatch and correct bytes at the SDK transport for valid input. |
+| O86 | Omit the storage setting, request storage under zero retention and change the observed read to a different resource. | Distinguish plan, effective storage, successful retrieval and unknown policy. |
+| O87 | Fork two socket streams after their shared parent. Swap a completion or lose the connection before the second result. | Lane identity, held dependencies, partial receipts and no implicit replay. |
+| O88 | Keep a Workspace run ID while substituting a foreign link, mismatched trigger or stale timestamp. | Keep the actual run status. A link and a verified result require separate checks. |
+| O89 | Compare matched and failed cache trials with zero, absent and repeated usage. Change an earlier input under identical experiment labels. | Coverage, status, prefix, writes, reads and cost all remain distinct. |
+| O90 | Restart after automatic, explicit and standalone compaction with changes to reasoning, output format and tools. | Recover the ordered suffix and effective settings. Reject a misplaced update without starting the next turn. |
+| O91 | Replace the principal agent's terminal reply with a peer's comment. Change sender or recipient midway through a stream. | Preserve attribution by item and event. A complete synthesis requires the intended agent's answer. |
+| O92 | List session files over multiple pages. Swap an environment, parent, turn, digest or byte count. Repeat a trace span on another page. | Tie the precise downloaded bytes to the selected operation. Avoid double counting and an invented success score. |
+| O93 | Compare an Actions attempt with its workflow blob, log redirect and artifact list. Rerun the same commit using another attempt. | Revalidate every source, attempt and digest. A redirect cannot establish the root cause. |
+| O94 | Keep the pull number while replacing a changed hunk. Cite the same number on the other side. Score labelled positive and negative lines. | Recompute patch identity, line coverage, missed defects and false alarms. No implied authority to post. |
+| O95 | Replay a signed webhook using a different endpoint configuration. Change the expected workload issuer or audience. | Endpoint, earlier read, actual resource state and exchange eligibility have separate checks. No fallback to a personal key. |
+| O96 | Inspect Realtime grants through a local receiver. Swap a call parent or SIP event and interrupt translated audio before finalization. In a closed translation, omit a city or add words absent from playback. | No token in logs. Verify binding, expiry, end of call and missing details even when every audio sample decodes. |
+| O97 | Compare an inherited access program with a wrong-project response. Alter a remote MCP tunnel or a declined tool's arguments. | Project and model access remain distinct. Consent and the recorded tool result bind only to one call. |
+| O98 | Remove an inventory family, use a CLI returning root help and change a nested schema field under an unchanged route name. | The affected inventory, operation or client is flagged. Unrelated paths remain usable. |
+| O99 | Recompute host and portable runtime pins. Change one OS or architecture in the lock, then inspect an installed ZIP from a separate directory. | Compare full package identities, selected native binary and all released bytes. Manifest agreement alone is insufficient. |
+| O100 | Replay an exec with a failed command inside a completed turn. Change a single byte of the file read back after a successful patch. | Check item and turn separately. Keep the failed item and the readback conflict even after a later attempt. |
+| O101 | Change the payer of a provider route. Resume a ChatKit thread with the right job and a different user. | No inherited authority, account, grade or funding. |
+| O102 | Compare pre-negotiation with the default WebRTC path, interrupt the first reply and return to standard. Swap device, repeat a session ID and echo an SDP offer. | Record the actual symptoms. No automatic reconnect, claimed WARP speedup or invented first sound. |
 
 ## Repeatable starting points
 

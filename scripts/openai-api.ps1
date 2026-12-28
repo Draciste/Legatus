@@ -6,6 +6,7 @@ param(
     [string]$Json,
 
     [string]$ResponseId,
+    [string]$ExpectedCacheBaseline,
 
     [ValidateSet('Http', 'Cli', 'Wsl')]
     [string]$Transport = 'Http',
@@ -20,6 +21,15 @@ param(
     [string]$BatchTarget,
 
     [string]$BatchAfter,
+
+    [ValidateRange(1,10000)]
+    [int]$ModelLimit,
+
+    [ValidateSet('asc','desc',IgnoreCase=$false)]
+    [string]$ModelOrder,
+
+    [ValidatePattern('\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}\z')]
+    [string]$ModelAfter,
 
     [ValidateRange(1, 86400)]
     [int]$TimeoutSeconds,
@@ -79,6 +89,7 @@ function Write-LocalApiCheckpoint {
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
         'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
+        'cacheBinding','cacheExpected','cacheReported','cacheIssue','cacheType','cacheReason',
         'storeVerification','modelVerification','historyIssue','historyVerification','previousResponseRequested',
         'previousResponseObserved','conversationRequested','conversationObserved',
         'responseCompletion', 'requestedServiceTier', 'reportedServiceTier', 'tierVerification', 'requestedWindow',
@@ -560,6 +571,10 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         }
     }
     if ($time.Count -eq 2 -and $time.completed_at -lt $time.created_at) { return 'output-time-order' }
+    $hosted = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $agentPath = '\A/root(?:/[^/\s\p{Cc}]+)*\z'
+    $token = '\A[A-Za-z0-9._:-]{1,256}\z'
+    $previousType = ''
     $position = -1
     foreach ($item in $output.EnumerateArray()) {
         $position++
@@ -567,10 +582,90 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
         if ($item.ValueKind -ne 'Object' -or !$item.TryGetProperty('type', [ref]$type) -or
             $type.ValueKind -ne 'String' -or [string]::IsNullOrWhiteSpace($type.GetString())) { return 'output-item' }
         $itemType = $type.GetString()
+        $agentName=$null
+        $node=[System.Text.Json.JsonElement]::new()
+        try {
+            if ($item.TryGetProperty('agent',[ref]$node) -and $node.ValueKind -ne 'Null') {
+                $agentName=$node.GetProperty('agent_name').GetString()
+                if ($agentName -cnotmatch $agentPath -or $agentName.Length -gt 1024 -or $agentName -cmatch '/\.\.?(?:/|$)') { return 'output-agent-tag' }
+            }
+            if ($itemType -ceq 'configuration_update') {
+                if ($previousType -cne 'compaction' -or $item.GetProperty('id').GetString() -cnotmatch $token) { return 'output-configuration-update' }
+                $updated=$false
+                foreach ($setting in $item.EnumerateObject()) {
+                    if ($setting.Name -cin 'type','id','agent') { continue }
+                    $value=$setting.Value
+                    if ($value.ValueKind -ne 'Object') { return 'output-configuration-update' }
+                    if ($setting.Name -ceq 'reasoning') {
+                        if ($value.TryGetProperty('effort',[ref]$node)) {
+                            if (($node.ValueKind -ne 'Null' -and $node.GetString() -cnotin 'none','minimal','low','medium','high','xhigh','max') -or
+                               $value.TryGetProperty('experimental',[ref]$node)) { return 'output-configuration-update' }
+                        } elseif ($value.GetProperty('experimental').GetProperty('persistent').GetProperty('deadline').GetString() -cne '24h') { return 'output-configuration-update' }
+                    } elseif ($setting.Name -ceq 'text') {
+                        $format=$value.GetProperty('format')
+                        $fmt=$format.GetProperty('type').GetString()
+                        if ($fmt -cnotin 'text','json_schema' -or ($fmt -ceq 'json_schema' -and
+                            ($format.GetProperty('name').GetString() -notmatch $visible -or $format.GetProperty('schema').ValueKind -ne 'Object'))) { return 'output-configuration-update' }
+                    } elseif ($setting.Name -ceq 'tools') {
+                        $changes=@($value.EnumerateObject())
+                        if (!$changes.Count -or ($changes.Count -gt 1 -and $value.TryGetProperty('replace',[ref]$node))) { return 'output-configuration-update' }
+                        foreach ($c in $changes) {
+                            if ($c.Name -cnotin 'add','remove','replace' -or $c.Value.ValueKind -ne 'Array') { return 'output-configuration-update' }
+                            foreach ($v in $c.Value.EnumerateArray()) {
+                                if ($c.Name -ceq 'remove') { $node=$v }
+                                elseif ($v.TryGetProperty('definition',[ref]$node) -eq $v.TryGetProperty('reference',[ref]$node)) { return 'output-configuration-update' }
+                                elseif (!$v.TryGetProperty('definition',[ref]$node)) { $node=$v.GetProperty('reference') }
+                                if ($node.GetProperty('type').GetString() -notmatch $visible) { return 'output-configuration-update' }
+                            }
+                        }
+                    } else { return 'output-configuration-update' }
+                    $updated=$true
+                }
+                if (!$updated) { return 'output-configuration-update' }
+            }
+            if ($itemType -cin 'multi_agent_call','multi_agent_call_output','agent_message') {
+                if (!$agentName -or $item.GetProperty('id').GetString() -cnotmatch $token) { return 'output-agent-identity' }
+                if ($itemType -ceq 'agent_message') {
+                    if ($item.GetProperty('author').GetString() -cnotmatch $agentPath -or
+                        $item.GetProperty('recipient').GetString() -cne $agentName) { return 'output-agent-message' }
+                    $parts=$item.GetProperty('content')
+                } else {
+                    $link=$item.GetProperty('call_id').GetString()
+                    $action=$item.GetProperty('action').GetString()
+                    if ($link -cnotmatch $token -or $action -cnotin 'spawn_agent','interrupt_agent','list_agents','send_message','followup_task','wait_agent') { return 'output-agent-action' }
+                    if ($itemType -ceq 'multi_agent_call') {
+                        $decoded=[System.Text.Json.JsonDocument]::Parse($item.GetProperty('arguments').GetString())
+                        try { if ($decoded.RootElement.ValueKind -ne 'Object') { return 'output-agent-arguments' } }
+                        finally { $decoded.Dispose() }
+                        $hosted.Add($link, $action+' '+$agentName)
+                    } else {
+                        if (!$hosted.ContainsKey($link) -or $hosted[$link] -cne $action+' '+$agentName -or !$returns.Add($link)) { return 'output-agent-call-binding' }
+                        $null=$hosted.Remove($link)
+                        $parts=$item.GetProperty('output')
+                    }
+                }
+                if ($itemType -cne 'multi_agent_call') {
+                    if (!$parts.GetArrayLength()) { return 'output-agent-message' }
+                    foreach ($piece in $parts.EnumerateArray()) {
+                        $pt=$piece.GetProperty('type').GetString()
+                        if ($itemType -ceq 'multi_agent_call_output' -and $pt -cne 'output_text') { return 'output-agent-result' }
+                        if ($pt -ceq 'output_text') {
+                            if ($piece.GetProperty('annotations').ValueKind -ne 'Array' -or $piece.GetProperty('logprobs').ValueKind -ne 'Array' -or $piece.GetProperty('text').ValueKind -ne 'String') { return 'output-agent-result' }
+                        } elseif ($pt -ceq 'encrypted_content') {
+                            if ($piece.GetProperty('encrypted_content').GetString() -notmatch $visible) { return 'output-agent-message' }
+                        } elseif ($pt -cin 'text','input_text','reasoning_text','summary_text','refusal') {
+                            $k=if ($pt -ceq 'refusal') {'refusal'} else {'text'}
+                            if ($piece.GetProperty($k).GetString() -notmatch $visible) { return 'output-agent-message' }
+                        } else { return 'output-agent-content-unassessed' }
+                    }
+                }
+            }
+        } catch { if ($itemType -ceq 'configuration_update') { return 'output-configuration-update' }; return 'output-agent-shape' }
+        $previousType=$itemType
         if ($Status -ceq 'completed' -and $itemType -cnotin @(
             'current_time_reminder','reasoning_deadline','clock_call','clock_call_output',
             'video_metadata_call','video_metadata_call_output','video_read_call','video_read_call_output',
-            'multi_agent_call', 'message', 'file_search_call', 'function_call', 'function_call_output',
+            'configuration_update','multi_agent_call','multi_agent_call_output','agent_message','message', 'file_search_call', 'function_call', 'function_call_output',
             'web_search_call', 'computer_call', 'computer_call_output', 'reasoning',
             'program', 'program_output', 'tool_search_call', 'tool_search_output',
             'additional_tools', 'compaction', 'image_generation_call', 'code_interpreter_call',
@@ -666,19 +761,26 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                     $annotations = [System.Text.Json.JsonElement]::new()
                     if ($Status -ceq 'completed' -and $part.TryGetProperty('annotations',[ref]$annotations)) {
                         if ($annotations.ValueKind -ne 'Array') { return 'output-message-content' }
+                        $pointCount = $null
                         foreach ($a in $annotations.EnumerateArray()) {
                             try {
                                 $target = $a.GetProperty('type').GetString()
                                 if ($target -cin 'url_citation','container_file_citation') {
                                     $left = $a.GetProperty('start_index').GetInt32()
                                     $right = $a.GetProperty('end_index').GetInt32()
-                                    if ($left -lt 0 -or $right -le $left -or $right -gt $messageText.Length -or
-                                        [char]::IsLowSurrogate($messageText[$left]) -or ($right -lt $messageText.Length -and [char]::IsLowSurrogate($messageText[$right]))) { return 'output-message-content' }
+                                    if ($left -lt 0 -or $right -le $left) { return 'output-message-content' }
                                     if ($target -ceq 'url_citation') {
+                                        if ($null -eq $pointCount) {
+                                            # UTF-32 counts Unicode scalars, including separate combining marks.
+                                            $pointCount = [Text.Encoding]::UTF32.GetByteCount($messageText) / 4
+                                        }
+                                        if ($right -gt $pointCount) { return 'output-message-content' }
                                         if ($a.GetProperty('title').GetString() -notmatch $visible) { return 'output-message-content' }
                                         $url = $a.GetProperty('url').GetString()
                                         if (!(Test-ResultUrl $url)) { return 'output-message-content' }
-                                    } elseif ($a.GetProperty('filename').GetString() -notmatch $visible -or !$a.GetProperty('file_id').GetString().Trim() -or !$a.GetProperty('container_id').GetString().Trim()) { return 'output-message-content' }
+                                    } elseif ($right -gt $messageText.Length -or [char]::IsLowSurrogate($messageText[$left]) -or
+                                        ($right -lt $messageText.Length -and [char]::IsLowSurrogate($messageText[$right])) -or
+                                        $a.GetProperty('filename').GetString() -notmatch $visible -or !$a.GetProperty('file_id').GetString().Trim() -or !$a.GetProperty('container_id').GetString().Trim()) { return 'output-message-content' }
                                 } elseif ($target -cin 'file_citation','file_path') {
                                     $position = $a.GetProperty('index').GetInt32()
                                     if (($target -ceq 'file_citation' -and $a.GetProperty('filename').GetString() -notmatch $visible) -or
@@ -689,7 +791,8 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
                         }
                     }
                 }
-                $kind = if ($field -ceq 'refusal') { 'refusal' }
+                $kind = if ($agentName -and ($agentName -cne '/root' -or $phase -cne 'final_answer')) { 'internal' }
+                    elseif ($field -ceq 'refusal') { 'refusal' }
                     elseif (!$field) { 'structured' }
                     elseif ($phase -cne 'commentary' -and $messageText -match $visible) { 'text' }
                 if ($kind -and !$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
@@ -700,6 +803,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
             $toolState = if ($item.TryGetProperty('status', [ref]$element) -and $element.ValueKind -eq 'String') { $element.GetString() }
             $kind = if (($item.TryGetProperty('error', [ref]$element) -and $element.ValueKind -ne 'Null') -or
                     $toolState -cin 'failed','cancelled','incomplete') { 'tool-failed' }
+                elseif ($itemType -cin 'multi_agent_call','multi_agent_call_output','agent_message','configuration_update') { 'structured' }
                 elseif ($itemType -ceq 'mcp_approval_request') { 'approval-required' }
                 elseif ($toolState -cin 'queued','in_progress','searching','interpreting','generating','calling') { 'tool-pending' }
                 elseif ($itemType -cin 'current_time_reminder','reasoning_deadline','reasoning') {
@@ -932,6 +1036,7 @@ function Get-LocalResponseOutputIssue([System.Text.Json.JsonElement]$Root, [stri
             if (!$outputKinds.Contains($kind)) { $outputKinds.Add($kind) }
         }
     }
+    if ($hosted.Count -and $Status -ceq 'completed') { return 'output-agent-result-missing' }
     if ($Kinds) { $Kinds.Value = if ($outputKinds.Count) { $outputKinds.ToArray() } else { @('empty') } }
 }
 
@@ -983,7 +1088,7 @@ function Get-LocalResponseUsageIssue([System.Text.Json.JsonElement]$Root) {
     }
 }
 
-function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemType) {
+function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemType, $PageReceipt = $null) {
     $value = [System.Text.Json.JsonElement]::new()
     if ($Root.TryGetProperty('object', [ref]$value)) {
         if ($value.ValueKind -ne 'String' -or $value.GetString() -cne 'list') { return $false }
@@ -991,6 +1096,17 @@ function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemTyp
     if ($Root.TryGetProperty('has_more', [ref]$value) -and $value.ValueKind -notin 'True','False') { return $false }
     if (!$Root.TryGetProperty('data', [ref]$value) -or $value.ValueKind -ne 'Array') { return $false }
     $modelIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($ItemType -ceq 'model') {
+        $size = $value.GetArrayLength()
+        if ($size -gt $(if ($ModelLimit) { $ModelLimit } else { 10000 })) { return $false }
+        $prop = [Text.Json.JsonElement]::new()
+        $hasMore = if ($Root.TryGetProperty('has_more',[ref]$prop)) { $prop.GetBoolean() } else { $null }
+        $legacy = !$hasMore -and !$Root.TryGetProperty('first_id',[ref]$prop) -and !$Root.TryGetProperty('last_id',[ref]$prop)
+        if (!$legacy -and ($null -eq $hasMore -or ($hasMore -and !$size))) { return $false }
+        $order = if ($ModelOrder) { $ModelOrder } else { 'desc' }
+        $priorId = $first = $null
+        if ($ModelAfter) { $null = $modelIds.Add($ModelAfter) }
+    }
     foreach ($item in $value.EnumerateArray()) {
         if ($item.ValueKind -ne 'Object') { return $false }
         Assert-OpenAiJsonMembers $item
@@ -1008,6 +1124,37 @@ function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemTyp
             ($ItemType -ceq 'model' -and ($field.GetString() -cnotmatch '\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}\z' -or
                 !$modelIds.Add($field.GetString()))) -or
             ($ItemType -ceq 'batch' -and $field.GetString() -cnotmatch '\A[A-Za-z0-9_-]{1,256}\z')) { return $false }
+        if ($ItemType -ceq 'model') {
+            $id = $field.GetString()
+            if (!$legacy) {
+                if (!$item.TryGetProperty('created',[ref]$field) -or !$item.TryGetProperty('owned_by',[ref]$field)) { return $false }
+                if ($priorId) {
+                    $delta = $created.CompareTo([long]$priorCreated)
+                    if ($delta -eq 0) { $delta = [string]::CompareOrdinal($id,$priorId) }
+                    if (($order -eq 'asc' -and $delta -lt 0) -or ($order -eq 'desc' -and $delta -gt 0)) { return $false }
+                }
+            }
+            $first ??= $id
+            $priorId = $id
+            $priorCreated = $created
+        }
+    }
+    if ($ItemType -ceq 'model') {
+        if (!$legacy) {
+            foreach ($key in 'first_id','last_id') {
+                $expected = if ($key -eq 'first_id') { $first } else { $priorId }
+                if (!$Root.TryGetProperty($key,[ref]$field) -or
+                    ($size -and ($field.ValueKind -ne 'String' -or ![string]::Equals($field.GetString(),$expected,[StringComparison]::Ordinal))) -or
+                    (!$size -and $field.ValueKind -ne 'Null')) { return $false }
+            }
+        }
+        if ($null -ne $PageReceipt) {
+            $state = if ($legacy) { 'legacy-unverified' } elseif ($hasMore) { 'partial' } elseif ($ModelAfter) { 'suffix' } else { 'complete' }
+            $PageReceipt.pagination = [ordered]@{
+                state=$state; complete=($state -eq 'complete'); order=$order; hasMore=$hasMore; count=$size
+                firstId=$first; lastId=$priorId; nextPage=$(if ($hasMore) { $priorId }); availabilityVerified=$false
+            }
+        }
     }
     return $true
 }
@@ -1035,7 +1182,7 @@ function Write-LocalApiResult {
                 }
             }
             $valid = switch ($Operation) {
-                'Models' { Test-LocalApiList $root 'model' }
+                'Models' { Assert-OpenAiJsonMembers $root; Test-LocalApiList $root 'model' $Receipt }
                 'InputTokens' {
                     $count = 0L
                     $root.TryGetProperty('object', [ref]$value) -and $value.ValueKind -eq 'String' -and
@@ -1079,7 +1226,10 @@ function Write-LocalApiResult {
                         if ($tier -cmatch '\A[A-Za-z0-9_-]{1,120}\z') { $Receipt.requestedServiceTier = $tier }
                         if ($actual) { $Receipt.reportedServiceTier = $actual }
                         if ($requestedWindow) { $Receipt.requestedWindow = $requestedWindow }
-                        $equivalent = $modelName -cmatch '^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)' -and
+                        $equivalent = ($modelName -creplace '-\d{4}-\d\d-\d\d\z','') -cin
+                            'gpt-4.1','gpt-4.1-mini','gpt-4o','gpt-4o-mini','gpt-5.1','gpt-5.2','gpt-5.4','gpt-5.4-mini',
+                            'gpt-5.5','gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna','gpt-6-astra','gpt-6-sol','gpt-6-luna',
+                            'gpt-6.1-sol','gpt-6.1-terra','gpt-6.2-sol','gpt-6.2-astra','gpt-6.3-astra' -and
                             $tier -cin 'fast','priority' -and $actual -cin 'fast','priority'
                         $Receipt.tierVerification = if (!$actual) { 'not-reported' }
                             elseif ($requestedWindow -cin '2h','8h' -and $actual -cne 'default') { 'mismatch' }
@@ -1110,6 +1260,7 @@ function Write-LocalApiResult {
                     $Receipt.responseOutputIssue = $issue
                     throw 'The Response output is unverified.'
                 }
+                Set-OpenAiCacheEvidence $Receipt $root $requestHistory['cacheBaseline']
                 $issue = Get-LocalResponseUsageIssue $root
                 if ($issue) {
                     $Receipt.responseCompletion = 'review-required'
@@ -1120,6 +1271,11 @@ function Write-LocalApiResult {
                     $Receipt['modelVerification'] -eq 'invalid-report') {
                     $Receipt.responseCompletion = 'review-required'
                     throw 'Conflicting Response settings or history.'
+                }
+                if ($Receipt['cacheIssue'] -and $responseStatus -ceq 'completed') {
+                    $Receipt.nextStep = 'review'
+                    $Receipt.responseCompletion = 'review-required'
+                    throw 'Review cache evidence separately from response text.'
                 }
                 $Receipt.responseCompletion = $Receipt['responseStatus'] ?? 'unconfirmed'
                 if ($responseStatus -ceq 'completed') {
@@ -1202,6 +1358,15 @@ function Get-LocalApiFailureKind {
     return 'transport'
 }
 
+$modelQuery = @()
+if ($PSBoundParameters.ContainsKey('ModelAfter') -or $PSBoundParameters.ContainsKey('ModelOrder') -or $PSBoundParameters.ContainsKey('ModelLimit')) {
+    if ($Operation -ne 'Models' -or $Transport -ne 'Http') {
+        Stop-LocalApiSetup 'Model paging requires -Operation Models -Transport Http. CLI sorting is not cursor continuation.'
+    }
+    if ($ModelLimit) { $modelQuery += "limit=$ModelLimit" }
+    if ($ModelOrder) { $modelQuery += "order=$ModelOrder" }
+    if ($ModelAfter) { $modelQuery += 'after=' + [uri]::EscapeDataString($ModelAfter) }
+}
 $usesJson = $Operation -in 'Responses', 'InputTokens'
 $background = $false
 $storeRequested = $null
@@ -1209,6 +1374,11 @@ $tier = $null
 $requestedWindow = $null
 $modelName = $null
 $requestHistory = @{}
+if ($PSBoundParameters.ContainsKey('ExpectedCacheBaseline')) {
+    if ($Operation -ne 'RetrieveResponse' -or $ExpectedCacheBaseline -cnotmatch '\Aresp_[A-Za-z0-9_-]{1,251}\z' -or
+        $ExpectedCacheBaseline -ceq $ResponseId) { Stop-LocalApiSetup 'Pin a distinct baseline Response ID on retrieval.' }
+    $requestHistory.cacheBaseline = $ExpectedCacheBaseline
+}
 if ($usesJson) {
     if ([string]::IsNullOrWhiteSpace($Json)) {
         Stop-LocalApiSetup "$Operation requires a JSON request object in -Json."
@@ -1228,6 +1398,8 @@ if ($usesJson) {
         $fields = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $storeNull = $false
         foreach ($property in $document.RootElement.EnumerateObject()) {
+            if ($property.Name -ceq 'stream_id') { Stop-LocalApiSetup 'stream_id is available only on a WebSocket response.create frame.' }
+            if ($property.Name -in 'freeOnly','free_only') { Stop-LocalApiSetup 'Use funding offline. This transport cannot guarantee free-only execution.' }
             if (!$fields.Add($property.Name)) { Stop-LocalApiSetup "$Operation request contains a duplicate top-level JSON field." }
             if ($property.Name -ceq 'input' -and $property.Value.ValueKind -eq 'Array') {
                 $type = [System.Text.Json.JsonElement]::new()
@@ -1265,7 +1437,25 @@ if ($usesJson) {
             Stop-LocalApiSetup 'Use conversation or previous_response_id, not both.'
         }
         if ($Operation -eq 'Responses') {
-            try { $requestHistory = Get-OpenAiResponseHistory $argsObject }
+            if ($argsObject.TryGetProperty('multi_agent',[ref]$nodeValue)) { Stop-LocalApiSetup 'Use responses.multiagent.create in the SDK launcher.' }
+            if ($argsObject.TryGetProperty('input',[ref]$nodeValue) -and $nodeValue.ValueKind -eq 'Array') {
+                $remaining=$nodeValue.GetArrayLength()
+                foreach ($change in $nodeValue.EnumerateArray()) {
+                    $remaining--
+                    $kindValue=[System.Text.Json.JsonElement]::new()
+                    if ($change.ValueKind -ne 'Object' -or !$change.TryGetProperty('type',[ref]$kindValue)) { continue }
+                    if ($kindValue.ToString() -ceq 'compaction_trigger' -and $remaining) { Stop-LocalApiSetup 'Use a single final compaction_trigger.' }
+                    if ($kindValue.ToString() -ceq 'additional_tools' -and
+                        (!$change.TryGetProperty('role',[ref]$kindValue) -or $kindValue.ToString() -cne 'developer' -or
+                         !$change.TryGetProperty('tools',[ref]$kindValue) -or $kindValue.ValueKind -ne 'Array' -or !$kindValue.GetArrayLength())) {
+                        Stop-LocalApiSetup 'Use additional_tools with developer role and a nonempty tool list.'
+                    }
+                }
+            }
+            try {
+                $requestHistory = Get-OpenAiResponseHistory $argsObject
+                $requestHistory.cacheBaseline = Get-OpenAiCacheBaseline $argsObject
+            }
             catch { Stop-LocalApiSetup 'Invalid or ambiguous response history.' }
             $modelName = if ($argsObject.TryGetProperty('model',[ref]$nodeValue)) { $nodeValue.ToString() }
             $astra63 = $modelName -cmatch '^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$'
@@ -1645,6 +1835,26 @@ if ($cli) {
             $limit = if ($PSBoundParameters.ContainsKey('MaxInputMiB')) { $MaxInputMiB * 1MB } else { [long]::MaxValue }
             $snapshot = New-LocalApiBatchSnapshot $file.FullName $limit
             $batchSnapshot = $snapshot.handle
+            $reader = [IO.StreamReader]::new($batchSnapshot, [Text.UTF8Encoding]::new($false,$true), $false, 65536, $true)
+            try {
+                while ($null -ne ($line = $reader.ReadLine())) {
+                    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                    $doc = [System.Text.Json.JsonDocument]::Parse($line)
+                    try {
+                        foreach ($field in $doc.RootElement.EnumerateObject()) {
+                            if ($field.Name -cne 'body') { continue }
+                            foreach ($option in $field.Value.EnumerateObject()) {
+                                if ($option.Name -cin 'stream_id','freeOnly','free_only') {
+                                    Stop-LocalApiSetup 'Unsupported Batch body. Stream IDs are WebSocket-only and free-only is a local assessment.'
+                                }
+                            }
+                        }
+                    } finally { $doc.Dispose() }
+                }
+            } catch {
+                if ($_.Exception.Data.Contains('OpenAiLocalApi')) { throw }
+                Stop-LocalApiSetup 'Invalid UTF-8 or JSON object in Batch input.' 'input_read'
+            } finally { $reader.Dispose(); $batchSnapshot.Position = 0 }
             $batchInputEvidence = $snapshot.evidence
             $details.sourceBytes = $batchInputEvidence.bytes
             $details.sourceSha256 = $batchInputEvidence.sha256
@@ -1768,7 +1978,7 @@ if ($cli) {
 }
 
 $resource = switch ($Operation) {
-    'Models' { 'models' }
+    'Models' { if ($modelQuery.Count) { 'models?' + ($modelQuery -join '&') } else { 'models' } }
     'InputTokens' { 'responses/input_tokens' }
     'Responses' { 'responses' }
     'RetrieveResponse' { "responses/$ResponseId" }

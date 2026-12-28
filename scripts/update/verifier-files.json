@@ -116,38 +116,38 @@
     }
   },
   "node": {
-    "lock": "a71c7d83726264d786943b03b7900c177f282b87b951f6817830ba326fa3e516",
-    "manifest": "5eefd2a39207aa987e0b4995448be2a5e3beab88ad70eb1c9f9922fec8baf97a",
+    "lock": "44fd2972a94c736a3e27ac72a97a82a9213da8e897c0c6546a73d1619a4b8a1f",
+    "manifest": "921b0ccf29e7f2a0c2cd19a7a53be62d3f553fb78d3c494f60d8508d9c8de122",
     "packages": {
       "node-bin-darwin-arm64": {
         "files": 2,
-        "sha256": "5ebbe18e84b7e7c03d096d6d87a439a86673b263d99ab6fc54972b43be378b43",
-        "size": 122846531
+        "sha256": "8498d7a91135d8c0072c45bd77688d64e0fb31ea94a69c25bb36b14a11e32bb5",
+        "size": 147683683
       },
       "node-darwin-x64": {
         "files": 2,
-        "sha256": "9b35b0ef06a11db3416737a30cead0107598dff95f17fcdd56a25deb51d0b735",
-        "size": 126295627
+        "sha256": "725e89270fae4e908014e6f1132b1fca3645fab716f4be9ce55df730644cd179",
+        "size": 150541739
       },
       "node-linux-arm64": {
         "files": 2,
-        "sha256": "9e2fdb48212c0b969ecc5a6fbcc5b3ba9ea0dfb2f28dd81f3072ac183ca6403d",
-        "size": 123456949
+        "sha256": "fe7ac68a89b419aa520216dacaa68fe3802518465a0be4b99fbac33565e0ab92",
+        "size": 153813149
       },
       "node-linux-x64": {
         "files": 2,
-        "sha256": "10d4b30561b923735f4b9763203499af6b013c668b73888d49fea4fd9bf9d6b2",
-        "size": 126955305
+        "sha256": "e0715bef10f59381858021c14e0058761f8b38d5029437808c4b008b7a8a5ab2",
+        "size": 153670929
       },
       "node-win-arm64": {
         "files": 2,
-        "sha256": "248c3bb89dd618e04b024b90246c681565d70192e7ef17b24fb3a7d5a5c2d656",
-        "size": 80498347
+        "sha256": "40c57d9fbc3058f70160906fed4a43abe716771c9e225de274b50c2b75f02e0c",
+        "size": 88214187
       },
       "node-win-x64": {
         "files": 2,
-        "sha256": "1b2bdc8d5e546a8365b9fbe149525eb63f538a107b5ecbcb5bbc8c281ade2c8a",
-        "size": 91081383
+        "sha256": "db22e477213b440a386020ad27da76486e201a9c115b05065c5334f1f79e0016",
+        "size": 100523687
       }
     }
   }

@@ -70,6 +70,10 @@ async function doctorFile(relative) {
 export async function selectedCli(){
   return (await doctorFile('OpenAI-CLI/bin/openai.exe'))??binary('openai');
 }
+export async function selectedCompanion(name){
+  if(name!=='codex'&&name!=='tunnel-client')throw Error('Unknown optional client.');
+  return binary(name);
+}
 async function binary(name) {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute)) {
     const file = path.join(dir, process.platform === 'win32' ? name + '.exe' : name);
@@ -197,7 +201,8 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
   if (product.name === 'Legatus') {
     for (const [name, repo, req] of [
       ['openai', 'openai/openai-cli', true],
-      ['codex-security', 'openai/codex-security', false]
+      ['codex-security', 'openai/codex-security', false],
+      ['tunnel-client', 'openai/tunnel-client', false]
     ]) {
       const active=name==='openai'?await doctorFile('OpenAI-CLI/bin/openai.exe'):null;
       const pathFile=await binary(name);
@@ -382,7 +387,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
 // This module also runs in the standalone updater, outside the installed SDK.
 export const inventoryNames = product.name === 'Legatus'
   ? ['OpenAI Developers / OpenAI Platform', 'Daybreak Defense Factory', 'OpenAI Plugin Eval',
-    'OpenAI CLI', 'codex-security', 'PowerShell', 'tiktoken', 'npm']
+    'OpenAI CLI', 'codex-security', 'tunnel-client', 'PowerShell', 'tiktoken', 'npm']
   : ['Microsoft Playwright Extension', 'uBlock', 'chrome-devtools-mcp', 'npm'];
 export const inventorySource = file => file ? createHash('sha256').update(file).digest('hex') : null;
 

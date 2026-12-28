@@ -46,6 +46,8 @@ test('model list and detail share a single safe segment without widening resourc
     for (const model of listed.last.data.data) {
         const read = await send('models.retrieve', { id: model.id }, model);
         assert.equal(read.exit, 0);
+        assert.equal(read.last.receipt.resourceId,model.id);
+        assert.equal(read.last.receipt.modelLifecycle.model,model.id);
         const segment = read.calls[0].path.split('/').at(-1);
         assert.equal(decodeURIComponent(segment), model.id);
     }
@@ -250,7 +252,7 @@ test('image size conflicts retain canvas evidence without publishing the wrong b
     const b64_json = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mOsMAoIYGBgYGBigAIAFF4BTnydIREAAAAASUVORK5CYII=';
     for (const size of ['1024x1024', 'auto', '2x2']) {
         const outputFile = join(dir, size + '.png');
-        const result = await send('images.generate', { request: { prompt: 'example', size, output_format: 'png' }, outputFile },
+        const result = await send('images.generate', { request: { model:'gpt-image-2.6-flare', prompt: 'example', size, output_format: 'png' }, outputFile },
             { created: 1, data: [{ b64_json }] });
         const mismatch = size === '1024x1024';
         assert.equal(result.exit, mismatch ? 1 : 0);

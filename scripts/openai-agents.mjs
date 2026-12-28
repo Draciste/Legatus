@@ -1,3 +1,7 @@
+import {providerRoute} from './openai-interface-check.mjs';
+import { checkRequestFields,describeRequest } from './openai-request-fields.mjs';
+import { collectModels, modelIdentifier, modelMetadata, modelQuery, rateEvidence } from './openai-models.mjs';
+import {agentOutcome, callEvidence, hasDeferredTool} from './openai-response-dialogue.mjs';
 import {observeHistory,observeStorage} from './openai-response-context.mjs';
 import { base64Length, embeddingIssue, embeddingInputIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
 import {checkLive,liveEvidence,checkImageEdit,editSourceIssue,validImageReference,agentEvidence,tierEvidence} from './openai-contracts.mjs';
@@ -20,7 +24,9 @@ import {recordSessionBudget} from './openai-session-budget.mjs';
 import { evaluationEvidence, lifecycle, observeResponse, outcomePolicy, outcomeTracker } from './openai-observations.mjs';
 import { responseIssues } from './openai-batch-recovery.mjs';
 import { verifySpeech } from './openai-speech-structure.mjs';
+import {checkTranslation,translate} from './openai-translate.mjs';
 import { checkSpeechRequest,renderSpeech } from './openai-realtime-speech.mjs';
+import {checkTranscript,recordTranscript,transcriptType} from './openai-transcript.mjs';
 import { runLiveAudio } from './openai-live.mjs';
 import { runResponsesPilot } from './openai-responses-pilot.mjs';
 import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } from './openai-responses-steer.mjs';
@@ -28,10 +34,18 @@ import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinP
 import {identityConfig} from './openai-recovery.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
-import { visibleText, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
+import { visibleText, validAnnotations, pointCount, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { compareJsonArguments, parseApiJson, parseZonedTime } from './openai-json.mjs';
 import { batchCountIssue, batchEvidenceIssue, verifyBatchArtifacts } from './openai-batch-recovery.mjs';
+import {acceptActions,resultBinding} from './openai-acceptance.mjs';
+import {batchType,captureResourceScope} from './openai-resource-reviews.mjs';
+import {callRoutes,callCatalog,planCall,receiveCall} from './openai-call-control.mjs';
+import {extendedRoutes,expandedCatalog,checkExtended,verifyExpanded} from './openai-expanded.mjs';
+import {automationEffect} from './openai-schedule.mjs';
+import {runLanes} from './openai-response-lanes.mjs';
+import {pilotStorage,storageIntent,retentionTypes} from './openai-retention.mjs';
+import {artifactInput, artifactRow, evidencePage, recoverArtifact, traceReview} from './openai-session-evidence.mjs';
 import { maxArtifactBytes as maxDownloadBytes } from './openai-local-limits.mjs';
 import { billingFailure, classifyOpenAiFailure, describeDaybreak, observeDaybreak, prepareDaybreak, responseSafetyOutcome,
     verifyDaybreakSession } from './openai-daybreak.mjs';
@@ -74,6 +88,7 @@ expose('sessions.artifacts', {
     list: [read, true, true], retrieve: [read, true, true, ['session_id']],
     delete: [write, true, true, ['session_id']], content: [download, true, true, ['session_id']],
 });
+operations.set('sessions.artifacts.recover',{...operations.get('sessions.artifacts.content'),required:['turn_id','environment_id']});
 expose('environments', { create: crud.create, list: crud.list, retrieve: crud.retrieve });
 expose('environments.templates', crud);
 expose('environments.files', { create: [write, true, true], list: [read, true, true] });
@@ -89,7 +104,7 @@ expose('vaults.credentials', {
 });
 expose('files', { create: crud.create, list: crud.list, retrieve: crud.retrieve, delete: crud.delete,
     content: [download, true] }, 'files');
-expose('models', { list: [read], retrieve: [read, true] }, 'models');
+expose('models', { list: [read,false,true], retrieve: [read, true] }, 'models');
 expose('decisions', { create: crud.create }, 'decisions');
 expose('responses', {
     create: crud.create, retrieve: [read, true, true], cancel: [write, true],
@@ -98,7 +113,13 @@ expose('responses', {
 operations.get('responses.inputtokens').sdkPath = 'responses.inputTokens';
 operations.get('responses.inputtokens').method = 'count';
 expose('responses.inputitems', { list: [read, true, true] }, 'responses.inputItems');
-expose('responses.multiagent', { create: crud.create, retrieve: [read, true, true] }, 'beta.responses');
+expose('responses.multiagent', { create: crud.create, retrieve: [read, true, true],
+    cancel:[write,true,true], delete:[write,true,true], compact:crud.create,
+    inputtokens:[read,false,true] }, 'beta.responses');
+Object.assign(operations.get('responses.multiagent.inputtokens'),{sdkPath:'beta.responses.inputTokens',method:'count'});
+expose('responses.multiagent.inputitems',{list:[read,true,true]},'beta.responses.inputItems');
+const responseCounts = new Set(['responses.inputtokens','responses.multiagent.inputtokens']);
+const responseCompactions = new Set(['responses.compact','responses.multiagent.compact']);
 const responseCreates = new Set(['responses.create', 'responses.multiagent.create']);
 const responseRetrieves = new Set(['responses.retrieve', 'responses.multiagent.retrieve']);
 const usageMetrics = {
@@ -135,9 +156,9 @@ const limitActions=new Set(['admin.spend.retrieve','admin.projects.spend.retriev
 const rulesActions=new Set(['admin.health.rules.list','admin.projects.health.rules.list']);
 const adminActions = new Set([...adminUsageActions, ...adminAlertActions,...settingsActions,...rulesActions,...limitActions,'admin.watermark.retrieve']);
 const providerWorkActions = new Set([
-    'responses.compact', 'decisions.create', 'embeddings.create', 'moderations.create', 'provenance.create',
+    ...responseCompactions, 'decisions.create', 'embeddings.create', 'moderations.create', 'provenance.create',
     'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
-    'live.create', 'live.audio', 'realtime.speech', 'environments.create', 'containers.create',
+    'live.create', 'live.audio', 'realtime.speech', 'realtime.translate', 'environments.create', 'containers.create',
     'files.create', 'environments.files.create', 'containers.files.create', 'skills.create', 'skills.versions.create',
     'uploads.parts.create', 'uploads.complete', 'uploads.transfer', 'vectorstores.files.create',
 ]);
@@ -189,6 +210,7 @@ expose('live', { create: crud.create }, 'live');
 expose('live.sessions', { downloadrecording: [download, true] }, 'live.sessions');
 operations.get('live.sessions.downloadrecording').method = 'downloadRecording';
 operations.set('realtime.speech',{kind:'voice',id:false,params:true,method:'speech',required:[],socketOnly:true});
+operations.set('realtime.translate',{kind:'voice',id:false,params:true,method:'translate',required:[],socketOnly:true});
 operations.set('live.audio', { ...operations.get('live.create'), kind: 'voice' });
 const workspaceActions = new Set(['workspace.trigger', 'workspace.status']);
 
@@ -221,7 +243,7 @@ const listOwners = {
 };
 const timeOrdered=new Set(['files.list','containers.list','containers.files.list','vectorstores.list','vectorstores.files.list','vectorstores.batches.files']);
 const itemPages = new Set(['sessions.items.list', 'sessions.subagents.items.list', 'sessions.turns.items.list',
-    'sessions.subagents.turns.items.list', 'responses.inputitems.list']);
+    'sessions.subagents.turns.items.list', 'responses.inputitems.list','responses.multiagent.inputitems.list']);
 // These catalog routes use an SDK CursorPage with an identity on each row.
 const identifiedPages = new Set(['agents.list', 'sessions.list', 'environments.list',
     'environments.templates.list', 'automations.list', 'vaults.list', 'files.list',
@@ -232,7 +254,7 @@ const conversationTextTypes = new Set(['text', 'input_text', 'output_text', 'sum
 const conversationImageDetails = new Set(['auto', 'low', 'high', 'original']);
 const conversationFileDetails = new Set(['auto', 'low', 'high']);
 const workspaceStatuses = new Set(['queued', 'in_progress', 'suspended', 'completed', 'failed']);
-for (const action of ['responses.delete', 'files.delete', 'containers.delete', 'containers.files.delete']) {
+for (const action of ['responses.delete','responses.multiagent.delete', 'files.delete', 'containers.delete', 'containers.files.delete']) {
     operations.get(action).emptyStatus = 204;
 }
 operations.get('sessions.events.create').emptyStatus = 202;
@@ -260,20 +282,25 @@ for (const [action, field] of Object.entries({
 })) operations.get(action).result.parentArgument = field;
 operations.get('vectorstores.files.create').result.parents.id = 'file_id';
 operations.get('conversations.items.delete').result = { object: 'conversation', parents: { id: 'conversation_id' } };
-for (const [action, object] of [['responses.delete', 'response.deleted'], ['containers.delete', 'container.deleted']]) {
+for (const [action, object] of [['responses.delete', 'response.deleted'], ['responses.multiagent.delete', 'response.deleted'], ['containers.delete', 'container.deleted']]) {
     operations.get(action).result = { object, identity: 'id', parents: {}, deleted: true };
 }
 for (const action of ['containers.create', 'containers.retrieve']) {
     operations.get(action).result = { object: 'container', identity: action.endsWith('.retrieve') ? 'id' : undefined, parents: {} };
 }
 
+for(const [action,route] of [...extendedRoutes,...callRoutes]){
+    if(operations.has(action))throw Error('Duplicate route '+action);
+    operations.set(action,route);
+    if(route.admin)adminActions.add(action);
+}
 const uploadFields = new Map([
     ['files.create', 'file'], ['audio.transcriptions.create', 'file'], ['images.edit', 'image'],
     ['skills.create', 'files'], ['skills.versions.create', 'files'],
     ['containers.files.create', 'file'], ['uploads.parts.create', 'data'],
     ['provenance.create', 'file'],
 ]);
-const inputActions = new Set([...uploadFields.keys(), 'uploads.transfer', 'live.audio']);
+const inputActions = new Set([...uploadFields.keys(), 'uploads.transfer', 'live.audio','realtime.translate']);
 const fileOutputKinds = new Set([download, render, 'voice']);
 const imageActions = new Set(['images.generate', 'images.edit']);
 const imageOutputFormats = { png: ['.png'], jpeg: ['.jpg', '.jpeg'], webp: ['.webp'], gif: ['.gif'], svg: ['.svg'] };
@@ -285,9 +312,9 @@ const provenanceMedia = new Map([
 ]);
 const responseStreamActions = new Set([...responseCreates, ...responseRetrieves]);
 const streamCapableActions = new Set([...responseStreamActions, 'sessions.create']);
-const longActions = new Set(['sessions.events.stream', 'sessions.create', ...responseStreamActions, 'responses.steer',
+const longActions = new Set(['sessions.events.stream', 'sessions.create', ...responseStreamActions, 'responses.steer', 'responses.lanes',
     'batches.wait', 'images.generate', 'images.edit', 'audio.transcriptions.create', 'audio.speech.create',
-    'uploads.transfer', 'live.audio','realtime.speech']);
+    'uploads.transfer', 'live.audio','realtime.speech','realtime.translate']);
 const speechFormats = new Set(['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm']);
 const batchPending = new Set(['validating', 'in_progress', 'finalizing', 'cancelling']);
 const batchTerminal = new Set(['completed', 'failed', 'expired', 'cancelled']);
@@ -329,7 +356,7 @@ const invocationFields = {
     inputMediaType: 'string', stableInstructions: 'string', outputFile: 'string', outputDirectory: 'string', markupFile: 'string',
     eventFile: 'string', checkpointPath: 'string', projectHint: 'string', includeApiMessage: 'boolean',
     idempotencyKey: 'string', clientRequestId: 'string', stopOnTurn: 'boolean', turnId: 'string',
-    pollSeconds: 'number', timeoutSeconds: 'number', verifyInputIds: 'boolean', countFromResponse: 'boolean',
+    pollSeconds: 'number', timeoutSeconds: 'number', verifyInputIds: 'boolean', countFromResponse: 'boolean', expectedCacheBaseline:'string',
 };
 
 const pilotOptions = ['checkpointPath', 'projectHint', 'timeoutSeconds'];
@@ -344,11 +371,14 @@ function normalizeInvocation(invocation) {
         if (value != null && (type === 'object' ? !plainObject(value) : typeof value !== type)) {
             throw Error(key + ' must use the invocation type ' + type + '.');
         }
-        if (value && ((invocation.action === 'responses.pilot' && !pilotFields.has(key)) ||
+        if (value && ((['responses.pilot','responses.lanes'].includes(invocation.action) && !pilotFields.has(key)) ||
             (invocation.action === 'responses.steer' && !pilotFields.has(key) && key !== 'clientRequestId'))) {
             throw Error(key + ' is not supported by ' + invocation.action + '. See its catalog entry.');
         }
     }
+    if(invocation.expectedCacheBaseline!==undefined &&
+        (!responseRetrieves.has(invocation.action)||!baselineId(invocation.expectedCacheBaseline)||invocation.id===invocation.expectedCacheBaseline))
+        throw Error('Pin a distinct baseline Response ID on retrieval.');
     if (invocation.verifyInputIds !== undefined && typeof invocation.verifyInputIds !== 'boolean') {
         throw Error('verifyInputIds must be a boolean.');
     }
@@ -356,7 +386,7 @@ function normalizeInvocation(invocation) {
         throw Error('verifyInputIds requires batches.wait and an existing outputDirectory.');
     }
     if (invocation.countFromResponse !== undefined &&
-        (typeof invocation.countFromResponse !== 'boolean' || (invocation.countFromResponse && invocation.action !== 'responses.inputtokens'))) {
+        (typeof invocation.countFromResponse !== 'boolean' || (invocation.countFromResponse && !responseCounts.has(invocation.action)))) {
         throw Error('countFromResponse is a boolean option for responses.inputtokens.');
     }
     const { action, request = {}, timeoutSeconds = action === 'responses.pilot' ? 120 : longActions.has(action) ? 600 : 60 } = invocation;
@@ -370,7 +400,9 @@ function normalizeInvocation(invocation) {
         !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(invocation.clientRequestId))) {
         throw Error('Invalid client request correlation ID.');
     }
-    return { ...invocation, request, timeoutSeconds };
+    const betaCount=invocation.countFromResponse===true && action==='responses.inputtokens' &&
+        (request?.multi_agent!=null || Array.isArray(request?.input) && request.input.some(i=>i?.agent!=null));
+    return { ...invocation, action:betaCount?'responses.multiagent.inputtokens':action, request, timeoutSeconds };
 }
 
 function requestBody({ request, rawRequest }) {
@@ -380,8 +412,10 @@ function requestBody({ request, rawRequest }) {
 }
 
 function resolveOperation(client, { sdkPath, method, socketOnly }) {
-    if(socketOnly) return renderSpeech;
-    // The pinned SDK has no typed expiry-policy reader. Keep this one read on a fixed path.
+    if(socketOnly) return method==='translate'?translate:renderSpeech;
+    // The pinned SDK has no typed expiry-policy readers. Use fixed paths.
+    if(sdkPath==='admin.organization.expiryPolicy' && typeof client.get==='function')
+        return options=>client.get('/organization/api_key_expiry_policy',{...options,__security:{adminAPIKeyAuth:true}});
     if(sdkPath==='admin.organization.projects.expiryPolicy' && typeof client.get==='function')
         return (id,options)=>client.get('/organization/projects/'+id+'/api_key_expiry_policy',{...options,__security:{adminAPIKeyAuth:true}});
     const resource = sdkPath.split('.').reduce((parent, key) => parent?.[key], client);
@@ -411,6 +445,15 @@ function checkMinimumBody(action, request) {
     }
 }
 
+// Share the actual SDK dispatch preflight with the planner. Never resolve a
+// filename, load credentials, instantiate a client or return request content to MCP.
+export function previewInvocation(input){
+    const normalized=normalizeInvocation(structuredClone(input));
+    if(!operations.has(normalized.action))throw Error('Use an SDK action from the catalog.');
+    const {params,streaming,inputCountRequest}=parseInvocation(normalized);
+    return {action:normalized.action,params,streaming,inputCountRequest};
+}
+
 function parseInvocation(invocation) {
     const { action, id, request, inputFile, markupFile, outputFile, outputDirectory, eventFile, inputMediaType, stableInstructions,
         pollSeconds, idempotencyKey, stopOnTurn, turnId, countFromResponse } = invocation;
@@ -420,7 +463,11 @@ function parseInvocation(invocation) {
     if (!plainObject(request) || (!operation.params && Object.keys(request).length)) {
         throw Error('This action needs a JSON object of the documented parameters, or no parameters.');
     }
+    if(action.startsWith('responses.')&&Object.hasOwn(request,'stream_id'))throw Error('stream_id is WebSocket-only.');
+    if(action==='models.list') modelQuery(request);
+    if(action==='sessions.artifacts.recover'||action==='sessions.artifacts.content')artifactInput(request,action.endsWith('.recover'));
     checkMinimumBody(action, request);
+    checkExtended(action,request);
     for (const name of operation.required) {
         if (typeof request[name] !== 'string' || !idPattern.test(request[name])) throw Error('A valid ' + name + ' is required.');
     }
@@ -445,7 +492,7 @@ function parseInvocation(invocation) {
     } else if (Boolean(inputFile) !== inputActions.has(action)) {
         throw Error('Supply -InputFile exactly for the upload actions shown in catalog.');
     }
-    if (inputMediaType && (!inputFile || !['provenance.create', 'containers.files.create', 'images.edit'].includes(action)
+    if (inputMediaType && (!inputFile || !['provenance.create', 'containers.files.create', 'images.edit', 'audio.transcriptions.create'].includes(action)
         || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(inputMediaType))) {
         throw Error('A valid -InputMediaType applies only to selected file operations.');
     }
@@ -479,13 +526,18 @@ function parseInvocation(invocation) {
         (typeof params.path !== 'string' || !params.path.startsWith('/') || params.path.includes('\0'))) {
         throw Error('Expected an absolute workspace directory for the file listing.');
     }
-    if ((responseCreates.has(action) || ['responses.compact', 'responses.inputtokens'].includes(action)) &&
+    if ((responseCreates.has(action) || responseCounts.has(action) || responseCompactions.has(action)) &&
         hasInvalidCompactionInput(params.input)) {
         throw Error('A compaction input item requires nonempty encrypted_content.');
     }
-    if(responseCreates.has(action) || action==='responses.inputtokens' || action==='responses.compact'){
+    if(responseCreates.has(action) || responseCounts.has(action) || responseCompactions.has(action)){
         if(observeHistory({},params)) throw Error('Invalid or ambiguous response history.');
-        const issues=responseIssues(params);
+        const issues=responseIssues(params,false,{multiAgent:action.startsWith('responses.multiagent.'),
+            count:responseCounts.has(action), compact:responseCompactions.has(action)});
+        if (responseCounts.has(action) && !countFromResponse && params.multi_agent!=null)
+            issues.push('multi_agent: countFromResponse is required to omit generation options');
+        if (responseCompactions.has(action) && params.previous_response_id!=null)
+            issues.push('resolve inherited configuration into complete history first');
         if(issues.length) throw Error('Invalid or unsupported Responses fields: '+issues.join(', ')+
             (issues.includes('prompt')?'. Hosted prompt objects retired. Supply model, instructions and input.':''));
     }
@@ -497,7 +549,7 @@ function parseInvocation(invocation) {
         }
     }
     if (stableInstructions) {
-        if ((!responseCreates.has(action) && action !== 'responses.inputtokens') ||
+        if ((!responseCreates.has(action) && !responseCounts.has(action)) ||
             !(typeof params.input === 'string' || Array.isArray(params.input))) {
             throw Error('Stable instructions require Responses create or input token count with string or array input.');
         }
@@ -515,10 +567,11 @@ function parseInvocation(invocation) {
     if (countFromResponse) {
         const conditional = ['storage_routing','context_management','image','moderation'].filter(k=>Object.hasOwn(params,k));
         if (conditional.length) throw Error('Cannot preserve these options when counting. Provide a separate representative input and check data routing: '+conditional.join(', '));
-        const omittedFields = Object.keys(params).filter(field => inputCountOmissions.has(field)).sort();
+        const omittedFields = Object.keys(params).filter(field => inputCountOmissions.has(field)||field==='multi_agent').sort();
         for (const field of omittedFields) delete params[field];
         const forwardedFields = Object.keys(params).sort();
         inputCountRequest = { source: 'responses-create-request', forwardedFields, omittedFields,
+            ...(action.startsWith('responses.multiagent.')?{scope:'beta-input-only',excludes:'hosted agent execution and generated output',beta:'responses_multi_agent=v1'}:{}),
             unclassifiedFields: forwardedFields.filter(field => !inputCountFields.has(field)) };
     }
     if (responseCreates.has(action) && params.background !== true && params.store == null) params.store = false;
@@ -538,6 +591,7 @@ function parseInvocation(invocation) {
                 throw Error('Multi-agent concurrency, when supplied, must be a positive integer.');
             }
             params.multi_agent = { ...config, enabled: true };
+            if(params.parallel_tool_calls==null && hasDeferredTool(params))params.parallel_tool_calls=false;
         }
         params.betas = ['responses_multi_agent=v1'];
     }
@@ -551,7 +605,9 @@ function parseInvocation(invocation) {
          params.after!==undefined && !identifier(params.after) ||
          params.limit!==undefined && (!Number.isSafeInteger(params.limit)||params.limit<1||params.limit>100)))
         throw Error('Use an after cursor and limit from 1 to 100.');
-    if ((settingsActions.has(action)||action==='admin.projects.health.rules.list'||limitActions.has(action)&&action!=='admin.spend.retrieve') &&
+    if(action==='admin.projects.spendalerts.retrieve'&&!/^proj_[A-Za-z0-9_-]{1,250}$/.test(params.project_id))
+        throw Error('Supply the project ID (proj_…).');
+    if ((settingsActions.has(action)||action==='admin.projects.retrieve'||action==='admin.projects.spendalerts.list'||action==='admin.projects.health.rules.list'||limitActions.has(action)&&action!=='admin.spend.retrieve') &&
         !/^proj_[A-Za-z0-9_-]{1,250}$/.test(id)) throw Error('Supply the project ID (proj_…).');
     if (action==='skills.versions.content.retrieve' && (typeof id!=='string' || !/^[1-9][0-9]{0,15}$/.test(id) ||
         Object.keys(params).some(k=>!['skill_id','expected_sha256'].includes(k)) ||
@@ -618,21 +674,17 @@ function parseInvocation(invocation) {
         }
     }
     if(action==='audio.transcriptions.create'){
-        if(params.languages!=null && (params.language!=null || !Array.isArray(params.languages) ||
-            !params.languages.length || !params.languages.every(l=>typeof l==='string'&&/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/.test(l))))
-            throw Error('Use either language or a nonempty languages list of language codes.');
+        checkTranscript(params);
+        transcriptType(inputFile,inputMediaType);
         if(params.keywords!=null && (!Array.isArray(params.keywords)||!params.keywords.every(k=>visibleText(k)&&!/[<>\r\n]/.test(k))))
             throw Error('Use keywords without angle brackets or line breaks.');
     }
     if(action==='audio.speech.create' && /^gpt-realtime/.test(params.model))
         throw Error('Use the separate Realtime speech transport.');
-    if (action === 'audio.transcriptions.create' && params.response_format && params.response_format !== 'json' &&
-        params.response_format !== 'verbose_json' && params.response_format !== 'diarized_json') {
-        throw Error('This operation returns a JSON transcript. Use native CLI for other transcript formats.');
-    }
+    if(action==='realtime.translate')checkTranslation(params,inputFile,outputFile);
     if(action==='realtime.speech') {
         checkSpeechRequest(params);
-        if(path.extname(outputFile).toLowerCase()!=='.pcm') throw Error('Realtime speech requires a new .pcm output file.');
+        if(!['.pcm','.wav'].includes(path.extname(outputFile).toLowerCase())) throw Error('Realtime speech requires a new .pcm or .wav output file.');
     }
     if(action==='sessions.create' && params.environment?.environment_id!==undefined &&
         (params.environment.type!=='openai_hosted'||!identifier(params.environment.environment_id)))
@@ -657,11 +709,12 @@ function parseInvocation(invocation) {
         !params.questions.every(validDecisionQuestion))) {
         throw Error('Decisions requires model, input, and 1–400 typed questions with valid instructions, choices or score levels.');
     }
+    checkRequestFields(action,params,Boolean(inputFile));
     const daybreak = prepareDaybreak(action, params);
     return { operation, streaming, responseStream, params, daybreak, inputCountRequest };
 }
 
-function validDecisionQuestion(question) {
+export function validDecisionQuestion(question) {
     if (!plainObject(question) || !['choice', 'predicate', 'score'].includes(question.type) ||
         (question.name !== undefined && typeof question.name !== 'string')) return false;
     const { instructions, choices, levels } = question;
@@ -701,16 +754,6 @@ function headersOf(headers) {
     return result;
 }
 
-// Model names are not resource IDs. Only allow one literal SDK path segment.
-function modelIdentifier(value) {
-    return typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/.test(value);
-}
-
-function modelMetadata(model) {
-    return model?.object==='model' && modelIdentifier(model.id) &&
-        (model.created===undefined || Number.isSafeInteger(model.created) && model.created>=0) &&
-        (model.owned_by===undefined || visibleText(model.owned_by));
-}
 function safeModel(value) { return modelIdentifier(value) ? value : undefined; }
 
 function identifier(value) {
@@ -851,7 +894,7 @@ function speechOutput(response, params) {
     return { kind: 'speech-audio', format: params.response_format ?? 'mp3' };
 }
 
-async function saveDownload(response, destination, signal, { speech, recording, target, skillZip, expectedDigest } = {}) {
+async function saveDownload(response, destination, signal, { speech, recording, target, skillZip, expectedDigest, expectedBytes } = {}) {
     if (response.status !== 200 || response.headers.has('content-range'))
         throw Object.assign(Error('Expected a complete HTTP 200 download.'), {code:'unexpected_http_representation'});
     if (!response.body) throw Error('API returned no downloadable body.');
@@ -885,7 +928,8 @@ async function saveDownload(response, destination, signal, { speech, recording, 
             await file.close();
         }
         const sha256 = checksum.digest('hex');
-        if(expectedDigest && expectedDigest!==sha256) throw Error('Skill version SHA-256 mismatch.');
+        if(expectedBytes!==undefined&&expectedBytes!==bytes)throw Error('Artifact byte count mismatch.');
+        if(expectedDigest && expectedDigest!==sha256) throw Error(skillZip?'Skill version SHA-256 mismatch.':'Artifact SHA-256 mismatch.');
         const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, signal, target });
         return { path: destination, bytes, sha256, publication, ...(archive ? { archive } : {}), ...(media ? { media } : {}) };
     } finally {
@@ -1283,22 +1327,21 @@ function matchConversationItems(submitted, returned) {
 }
 
 function citationLocations(parts) {
-    let offset=0;
+    let offset=0, points=0;
     const locations=[];
     for (const p of parts) {
-        if (p.annotations!=null && !Array.isArray(p.annotations)) return null;
+        if (!p.text.isWellFormed() || (p.annotations !== undefined && !validAnnotations(p))) return null;
         for (const a of p.annotations ?? []) {
             if (!plainObject(a)) return null;
             const loc={...a};
             for (const k of ['index','start_index','end_index']) {
                 if (!Object.hasOwn(a,k)) continue;
-                if (!Number.isSafeInteger(a[k]) || a[k]<0 || a[k]>p.text.length ||
-                    /[\uDC00-\uDFFF]/u.test(p.text[a[k]]??'')) return null;
-                loc[k]+=offset;
+                loc[k]+=a.type==='url_citation' ? points : offset;
             }
             locations.push(loc);
         }
         offset+=p.text.length;
+        points+=pointCount(p.text);
     }
     return locations;
 }
@@ -1397,7 +1440,32 @@ function describeConversationVerification(receipt, items, partial = false) {
         ...(uncheckedTypes.length ? { uncheckedTypes } : {}), ...(outputsWithoutCallId ? { outputsWithoutCallId } : {}) };
 }
 
-function provenanceIssue(data, mediaType) {
+export function decisionMatches(params,result){
+    return result.answers.every((answer, index) => {
+            const question = params.questions[index];
+            if (!answer || (question.name ?? null) !== (answer.name ?? null)) return false;
+            if (answer.type === 'refusal') return true;
+            if (answer.type !== question.type) return false;
+            if (answer.type === 'predicate') return probability(answer.probability);
+            if (!Number.isFinite(answer.confidence) || !Array.isArray(answer.probabilities)) return false;
+            if (answer.type === 'score') {
+                const levels = question.levels;
+                if (!Array.isArray(levels) || !levels.length || !Number.isFinite(answer.score) ||
+                    answer.score < 0 || answer.score > levels.length - 1) return false;
+                if (!answer.probabilities.length) return true;
+                if (!verifyDistribution(answer.probabilities, levels.map((_, index) => index),
+                    entry => entry.label === levels[entry.value]?.label)) return false;
+                const mean = answer.probabilities.reduce((sum, entry) => sum + entry.value * entry.probability, 0);
+                return Math.abs(answer.score - mean) <= levels.length ** 2 * 1e-5;
+            }
+            return ['string', 'boolean'].includes(typeof answer.choice) &&
+                (!Array.isArray(question.choices) || (question.choices.some(choice => choice.value === answer.choice) &&
+                    (!answer.probabilities.length || verifyDistribution(answer.probabilities,
+                        question.choices.map(choice => choice.value), () => true))));
+        });
+}
+
+export function provenanceIssue(data, mediaType) {
     if (data?.object !== 'content_provenance_check' || !Number.isSafeInteger(data.created_at) ||
         data.created_at < 0 || !Array.isArray(data.results) || !data.results.length) return 'provenance-envelope';
     const expected = mediaType?.startsWith('image/') ? ['c2pa', 'synthid'] :
@@ -1622,7 +1690,7 @@ function recordActionEffect(action, result, receipt) {
     if (action === 'automations.pause' || action === 'automations.resume') {
         const expected = action === 'automations.pause' ? 'paused' : 'active';
         state = status === expected ? 'confirmed' : 'unconfirmed';
-    } else if (action === 'responses.cancel' || action === 'batches.cancel') {
+    } else if (action === 'responses.cancel' || action === 'responses.multiagent.cancel' || action === 'batches.cancel') {
         if (status === 'cancelled') state = 'confirmed';
         else if (action === 'batches.cancel' && status === 'cancelling') state = 'pending';
         else if (['completed', 'failed', 'expired', 'incomplete'].includes(status)) state = 'ended-without-confirmed-effect';
@@ -1642,7 +1710,21 @@ function bindEnvironment(receipt,environment){
     }
 }
 
+// Re-evaluate the payload instead of trusting a saved verification flag.
+export function checkAdminRead(action,id,data){
+    const op=operations.get(action);
+    if(!adminActions.has(action)||op?.method!=='retrieve'||op.kind!==read||op.required.length)
+        throw Error('Not a settings read.');
+    return verifyResult(action,id,{},{...data},op,{});
+}
 function verifyResult(action, id, params, result, operation, receipt) {
+    if(operation.extended)return verifyExpanded(action,id,params,result,receipt);
+    if(action==='sessions.artifacts.retrieve')artifactRow(result,params.session_id);
+    if(action==='sessions.artifacts.list'||action==='sessions.traces.list'){
+        const traces=action==='sessions.traces.list';
+        evidencePage(result,id,traces,params.environment_id);
+        if(traces)receipt.traceObservation=traceReview({session_id:id,pages:[result]});
+    }
     bindEnvironment(receipt,result?.environment);
     if (timeOrdered.has(action) && params.order && Array.isArray(result?.data)) {
         const times=result.data.map(item=>item?.created_at);
@@ -1680,7 +1762,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
             reuse:result.status==='ready'?'check-scope-and-installed-files':'reconcile-first',isolationVerified:false};
     }
     if(action==='models.retrieve' && result?.id===id) receipt.modelLifecycle=lifecycle(result);
-    if(action==='models.list' && Array.isArray(result?.data)) receipt.modelLifecycle=result.data.filter(Boolean).map(m=>lifecycle(m));
+    if(action==='models.list') return receipt.pagination;
     if (result === null) return; // The caller permits this only for the declared HTTP acknowledgement.
     // Failed resources can legitimately report their error. Keep Response IDs
     // and let the shared completion verifier classify contradictory evidence.
@@ -1702,7 +1784,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 throw Error('Invalid rate limit page, project or cursor.');
             verifyAnchors(result,params);
             if(receipt.pagination) return receipt.pagination;
-            receipt.rateLimits={projectId:id,scope:'request-only',models:rows.length};
+            receipt.rateLimits=rateEvidence(rows,id);
+            if(receipt.rateLimits.invalid.length) process.exitCode=1;
             return {hasMore:result.has_more,nextPage:result.has_more?next:null};
         }
         const scope=action==='admin.spend.retrieve'?'organization':'project';
@@ -1727,7 +1810,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
             'admin.projects.modelpermissions.retrieve':()=>result.object==='project.model_permissions' &&
                 ['allow_list','deny_list'].includes(result.mode) && stringList(result.model_ids),
             'admin.projects.tier.retrieve':()=>result.object==='project.service_tier_settings' && ['standard','fast','scale'].includes(result.default),
-            'admin.projects.retention.retrieve':()=>result.object==='project.data_retention' && Boolean(safeToken(result.type)),
+            'admin.projects.retention.retrieve':()=>result.object==='project.data_retention' && retentionTypes.has(result.type),
             'admin.projects.keyexpiry.retrieve':()=>result.object==='project.api_key_expiry_policy' &&
                 (result.max_expiry_seconds===null || Number.isSafeInteger(result.max_expiry_seconds) && result.max_expiry_seconds>0),
             'admin.projects.hostedtoolpermissions.retrieve':()=>['code_interpreter','file_search','image_generation','web_search','mcp']
@@ -1748,7 +1831,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
     }
     if (action==='vectorstores.batches.retrieve') {
         const count=result.file_counts,keys=['completed','failed','cancelled','in_progress'];
-        if(result.object!=='vector_store.files_batch'||result.id!==id||result.vector_store_id!==params.vector_store_id||
+        receipt.batchType=batchType(result.object);
+        if(!receipt.batchType||!['completed','failed','in_progress','cancelled'].includes(result.status)||result.id!==id||result.vector_store_id!==params.vector_store_id||
             ![...keys,'total'].every(k=>Number.isSafeInteger(count?.[k]) && count[k]>=0) ||
             keys.reduce((n,k)=>n+count[k],0)!==count.total) throw Error('Indexing batch ID, store or counts disagree.');
         receipt.indexing={complete:result.status==='completed' && count.total>0 && count.completed===count.total,
@@ -1897,6 +1981,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
     }
     if (action === 'models.retrieve') {
         if (!modelMetadata(result) || result.id !== id) throw Error('API result does not identify the requested Model.');
+        receipt.resourceId=id;
+        receipt.modelMetadata=result.created===undefined||result.owned_by===undefined?'incomplete':'verified';
         return;
     }
     const createsConversationItems = action === 'conversations.items.create';
@@ -1908,11 +1994,11 @@ function verifyResult(action, id, params, result, operation, receipt) {
             (result.has_more !== undefined && typeof result.has_more !== 'boolean')) {
             throw Error('Expected well-formed API list data.');
         }
-        const limitConflict = !createsConversationItems && action !== 'models.list' && pageLimitConflict(result, params.limit);
+        const limitConflict = !createsConversationItems && pageLimitConflict(result, params.limit);
         if (limitConflict) {
             receipt.pagination = limitConflict;
             const parents = { 'conversations.items.list':'conversation_id','containers.files.list':'container_id',
-                'vectorstores.files.list':'vector_store_id','responses.inputitems.list':'response_id',
+                'vectorstores.files.list':'vector_store_id','responses.inputitems.list':'response_id','responses.multiagent.inputitems.list':'response_id',
                 'sessions.artifacts.list':'session_id','uploads.parts.list':'upload_id' };
             const owner=listOwners[action];
             const parent = owner?.[1] ?? (action.includes('.turns.') ? 'turn_id' : parents[action]);
@@ -1920,11 +2006,6 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 owner?.[2] && row?.[owner[2]]!==params[owner[2]]))
                 (limitConflict.also ??= []).push('parent-mismatch');
             if (action !== 'files.list') return limitConflict;
-        }
-        if (action === 'models.list' && (result.object !== 'list' ||
-            result.data.some(model => !modelMetadata(model)) ||
-            new Set(result.data.map(model => model.id)).size !== result.data.length)) {
-            throw Error('Expected a list of Model objects.');
         }
         if (action === 'conversations.items.list' || createsConversationItems) {
             if (result.object !== 'list' || result.data.some(item => !validConversationItem(item, id))) {
@@ -2028,7 +2109,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
         }
         return;
     }
-    if (action === 'responses.compact') {
+    if (responseCompactions.has(action)) {
         if (result?.object !== 'response.compaction' || !identifier(result.id) ||
             !Array.isArray(result.output) || result.output.some(item => !plainObject(item) || typeof item.type !== 'string')) {
             throw Error('Expected a compacted Response and its output items.');
@@ -2036,7 +2117,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
         const compactionIndex = result.output.findIndex(item => item.type === 'compaction');
         const reason = compactionIndex < 0 || compactionIndex !== result.output.length - 1
             ? 'output-compaction-sequence' : responseOutputIssue({ status: 'completed', output: result.output },
-                { allowReplayMessages: true });
+                { allowReplayMessages: true, multiAgent:action.startsWith('responses.multiagent.') });
         recordResponseOutputVerification(receipt, reason);
         return;
     }
@@ -2122,6 +2203,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
                 : { state: source?.state === 'measured' ? 'consistent-with-input' : 'provider-reported' };
             if (invalid || mismatch) process.exitCode = 1;
         }
+        recordTranscript(receipt,result,params);
         return;
     }
     if (imageActions.has(action)) {
@@ -2147,7 +2229,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
         }
         return;
     }
-    if (action === 'responses.inputtokens') {
+    if (responseCounts.has(action)) {
         if (result?.object !== 'response.input_tokens' || !exactCount(result.input_tokens)) {
             throw Error('Expected an exact input token count in a response.input_tokens object.');
         }
@@ -2157,28 +2239,7 @@ function verifyResult(action, id, params, result, operation, receipt) {
         if (!Array.isArray(result?.answers) || result.answers.length !== params.questions.length) {
             throw Error('Decisions answers do not match the requested questions.');
         }
-        const answersMatch = result.answers.every((answer, index) => {
-            const question = params.questions[index];
-            if (!answer || (question.name ?? null) !== (answer.name ?? null)) return false;
-            if (answer.type === 'refusal') return true;
-            if (answer.type !== question.type) return false;
-            if (answer.type === 'predicate') return probability(answer.probability);
-            if (!Number.isFinite(answer.confidence) || !Array.isArray(answer.probabilities)) return false;
-            if (answer.type === 'score') {
-                const levels = question.levels;
-                if (!Array.isArray(levels) || !levels.length || !Number.isFinite(answer.score) ||
-                    answer.score < 0 || answer.score > levels.length - 1) return false;
-                if (!answer.probabilities.length) return true;
-                if (!verifyDistribution(answer.probabilities, levels.map((_, index) => index),
-                    entry => entry.label === levels[entry.value]?.label)) return false;
-                const mean = answer.probabilities.reduce((sum, entry) => sum + entry.value * entry.probability, 0);
-                return Math.abs(answer.score - mean) <= levels.length ** 2 * 1e-5;
-            }
-            return ['string', 'boolean'].includes(typeof answer.choice) &&
-                (!Array.isArray(question.choices) || (question.choices.some(choice => choice.value === answer.choice) &&
-                    (!answer.probabilities.length || verifyDistribution(answer.probabilities,
-                        question.choices.map(choice => choice.value), () => true))));
-        });
+        const answersMatch = decisionMatches(params,result);
         if (!answersMatch) {
             receipt.decisionAnswerVerification = { state: 'unverified', reason: 'answer-contract' };
             process.exitCode = 1;
@@ -2305,8 +2366,14 @@ function recordResponseOutputVerification(receipt, reason) {
     }
 }
 
-function recordResponseOutput(receipt, response) {
-    const reason = responseOutputIssue(response);
+function recordResponseOutput(receipt, response, request) {
+    const multiAgent=receipt.action.startsWith('responses.multiagent.');
+    const reason = responseOutputIssue(response,{multiAgent,request});
+    if(!reason && response.status==='completed'){
+        if(multiAgent)receipt.agentOutcome=agentOutcome(response.output);
+        const evidence=callEvidence(response.output,response.id,request.input);
+        if(evidence)receipt.callEvidence=evidence;
+    }
     if (reason || response.status === 'completed') recordResponseOutputVerification(receipt, reason);
     if (!reason && response.status === 'completed') {
         receipt.responseOutputKinds = responseOutputKinds(response);
@@ -2339,32 +2406,30 @@ function recordResponseUsage(receipt, response, required = false) {
     }
 }
 
-function recordCacheDiagnostics(receipt, result, requestedBaseline) {
-    const diagnostic = result?.prompt_cache_diagnostics;
-    if (!requestedBaseline && !diagnostic) return;
-    const count = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-    const reportedBaseline = identifier(result?.prompt_cache_options?.comparison_response_id);
-    receipt.promptCache = { comparisonResponseId: requestedBaseline ?? reportedBaseline,
-        ...(reportedBaseline ? { reportedComparisonResponseId: reportedBaseline } : {}),
-        state: requestedBaseline && reportedBaseline && requestedBaseline !== reportedBaseline ? 'baseline-mismatch'
-            : safeToken(diagnostic?.type) ?? 'not-reported',
-        reason: safeToken(diagnostic?.reason), inputTokens: receipt.usage?.input_tokens,
-        cachedInputTokens: receipt.usage?.input_tokens_details?.cached_tokens,
-        estimatedMissedTokens: count(diagnostic?.cache_missed_tokens),
-        comparisonReusableTokens: count(diagnostic?.comparison_reusable_tokens) };
+import {baselineId,cacheEvidence} from './openai-response-cache.mjs';
+function recordCacheDiagnostics(receipt,result,expected,recovered){
+    const comparison=cacheEvidence(result,expected,recovered?'pinned-retrieval':'request');
+    if(!comparison)return;
+    receipt.promptCache=comparison;
+    if(comparison.comparison.state==='review' && result?.status==='completed'){
+        receipt.reviewConfiguration=true;
+        process.exitCode=1;
+    }
 }
-
 
 // A successful create only acknowledges a resource. Do not retry on review.
 function recordNextStep(receipt, status, session) {
     const budget = receipt.sessionBudget;
     if (receipt.reviewConfiguration || receipt.sessionBudgetReview || ['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
         receipt.batchEvidenceVerification?.state === 'unverified' || receipt.batchCountVerification?.state === 'unverified' ||
-        receipt.toolEvidence?.state==='review'||receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
+        receipt.toolEvidence?.state==='review'||receipt.functionArguments?.state==='review'||
+        receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
         receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
         ['mismatch', 'not-reported'].includes(budget?.verification) ||
         ['invalid', 'over-limit'].includes(budget?.consumptionState) ||
         receipt.modelIdentity?.state?.startsWith('invalid-') ||
+        receipt.agentOutcome && receipt.agentOutcome.state!=='root-final' ||
+        receipt.callEvidence && receipt.callEvidence.state!=='paired' ||
         receipt.responseOutputKinds?.some(kind => ['empty','approval-required', 'tool-failed', 'tool-pending', 'tool-unverified', 'tool-call'].includes(kind)) ||
         receipt.requestedModel && receipt.requestedModel !== receipt.reportedModel ||
         receipt.requestedEffort && receipt.requestedEffort !== receipt.reportedEffort ||
@@ -2461,15 +2526,22 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
             (idempotencyKey && !identifier(idempotencyKey))) {
             return emitPreflight(action, Error('Expected input and optional conversation_key.'), emit);
         }
-    } else if (idempotencyKey || Object.keys(params).length !== 1 ||
+    } else if (idempotencyKey || Object.keys(params).some(k=>!['run_id','expected'].includes(k)) ||
+        params.expected!==undefined && !workspacePin(params.expected,id,params.run_id) ||
         typeof params.run_id!=='string' || !/^apirun_[A-Za-z0-9_-]{1,235}$/.test(params.run_id)) {
-        return emitPreflight(action, Error('Workspace status requires exactly one valid run_id.'), emit);
+        return emitPreflight(action, Error('Workspace status requires one run_id and an optional matching expected evidence object.'), emit);
     }
     const base = 'https://api.chatgpt.com/v1/workspace_agents/' + id;
     const receipt = { action, clientRequestId: randomUUID(), workspaceTriggerId: id,
         projectHint: safeToken(invocation.projectHint),
         workspaceRunId: triggers ? undefined : params.run_id,
         ...(triggers ? { idempotencyKey: idempotencyKey || randomUUID() } : {}) };
+    if(!triggers && params.expected){
+        const {agent_id,created_at,conversation_sha256}=params.expected;
+        if(agent_id)receipt.workspaceAgentId=agent_id;
+        if(created_at)receipt.workspaceCreatedAt=String(created_at);
+        if(conversation_sha256)receipt.workspaceConversationSha256=conversation_sha256;
+    }
     const signal = AbortSignal.timeout(timeoutSeconds * 1000);
     let checkpoint;
     async function record(phase, data = {}) {
@@ -2522,14 +2594,15 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
                 receipt.observedResourceStatus=safeToken(data.status);
                 process.exitCode=1;
             } else receipt.resourceStatus = 'accepted';
+            recordWorkspaceEvidence(receipt,data,undefined,true);
             try { await record('workspace_run_observed'); }
             catch (error) { warnings.push({ resource: 'checkpoint', phase: 'workspace_run_observed', ...errorDetails(error) }); }
-            receipt.conversationLinkVerification = workspaceConversationLink(data.conversation_url);
             if (receipt.conversationLinkVerification === 'invalid') throw Error('Accepted trigger has no valid ChatGPT conversation link.');
             if (receipt.conversationLinkVerification !== 'recognized') process.exitCode = 1;
         } else {
             if (data?.object !== 'workspace_agent.trigger_run' || data.id !== params.run_id ||
                 data.api_trigger_id !== id || !safeToken(data.status)) throw Error('Workspace run identity is inconsistent.');
+            recordWorkspaceEvidence(receipt,data,params.expected,false);
             if (data.error != null) receipt.workspaceErrorCode = safeToken(data.error?.code);
             if (workspaceStatuses.has(data.status) && data.status !== 'failed' && data.error != null) {
                 receipt.observedResourceStatus = data.status;
@@ -2546,6 +2619,8 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
                 process.exitCode = 1;
             }
         }
+        // An unbound link is never offered as a destination for another run.
+        if(!receipt.conversationLinkUsable)delete data.conversation_url;
         try { await record(triggers ? 'accepted' : 'response_received'); }
         catch (error) { warnings.push({ resource: 'checkpoint', phase: 'record', ...errorDetails(error) }); }
         finalResult = { receipt, data };
@@ -2570,13 +2645,59 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
     }
 }
 
+function workspacePin(pin,channel,run) {
+    return plainObject(pin) && pin.trigger_id===channel && pin.run_id===run &&
+        Object.keys(pin).every(k=>['trigger_id','run_id','agent_id','conversation_sha256','created_at'].includes(k)) &&
+        ['agent_id','conversation_sha256','created_at'].some(k=>Object.hasOwn(pin,k)) &&
+        (pin.agent_id===undefined||workspaceAgent(pin.agent_id)) &&
+        (pin.conversation_sha256===undefined||typeof pin.conversation_sha256==='string' && /^[a-f0-9]{64}$/.test(pin.conversation_sha256)) &&
+        (pin.created_at===undefined||workspaceTime(pin.created_at));
+}
+const workspaceAgent=v=>typeof v==='string'&&/^agt_[\w-]{1,236}$/.test(v);
+const workspaceTime=v=>Number.isSafeInteger(v)&&v>0&&v<=Date.now()/1000+300;
 function workspaceConversationLink(value) {
-    if (typeof value !== 'string') return 'invalid';
-    let url;
-    try { url = new URL(value); } catch { return 'invalid'; }
-    if (url.origin !== 'https://chatgpt.com' || url.username || url.password) return 'invalid';
-    if (url.pathname === '/') return 'unavailable';
-    return /^\/c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'recognized' : 'unverified';
+    if(value==null)return 'not-reported';
+    if(typeof value!=='string'||value.length>512||/[\s\\\p{Cc}]/u.test(value))return 'invalid';
+    if(/^https:\/\/chatgpt\.com\/c\/[A-Za-z0-9_-]{1,240}\/?$/.test(value))return 'recognized';
+    if(/^https:\/\/chatgpt\.com\/(?:[?#].*)?$/.test(value))return 'unavailable';
+    return /^https:\/\/chatgpt\.com\/[a-zA-Z0-9_/-]+$/.test(value)?'unverified':'invalid';
+}
+function recordWorkspaceEvidence(receipt,data,prior={},trigger){
+    const link=workspaceConversationLink(data.conversation_url);
+    const digest=link==='recognized'?createHash('sha256').update(data.conversation_url.replace(/\/$/,'')).digest('hex'):null;
+    const conflicts=[];
+    const binding=(key,valid,expected)=>{
+        const value=data[key];
+        if(value==null && !Object.hasOwn(data,key))return 'not-reported';
+        if(!valid(value))return 'invalid';
+        return expected==null?'observed':value===expected?'matched':'mismatch';
+    };
+    receipt.workspaceAgentVerification=binding('agent_id',workspaceAgent,prior.agent_id);
+    receipt.workspaceTimeVerification=binding('created_at',workspaceTime,prior.created_at);
+    receipt.conversationLinkVerification=link==='recognized'&&prior.conversation_sha256?
+        digest===prior.conversation_sha256?'matched':'mismatch':link;
+    receipt.workspaceAnswer='unavailable-through-status';
+    for(const [key,pin] of [['workspaceAgentVerification',prior.agent_id],['workspaceTimeVerification',prior.created_at],
+        ['conversationLinkVerification',prior.conversation_sha256]]){
+        const state=receipt[key];
+        if(['invalid','unverified','mismatch','unavailable'].includes(state)||state==='not-reported'&&pin!==undefined)conflicts.push(key);
+    }
+    const accepted=trigger?receipt.resourceStatus==='accepted':workspaceStatuses.has(data.status)&&
+        (data.error==null||data.status==='failed');
+    if(conflicts.length){receipt.workspaceContextIssue=conflicts[0];process.exitCode=1;}
+    const valid=accepted&&!conflicts.length;
+    receipt.conversationLinkUsable=valid && !!digest && (trigger||!!prior.conversation_sha256);
+    // Keep only the original bindings after conflicting observations. Do not
+    // learn a replacement conversation by reading a mismatching status.
+    const agent=prior.agent_id??(valid?data.agent_id:undefined);
+    const created=prior.created_at??(valid?data.created_at:undefined);
+    // Repeating an unbound status is not independent proof of its destination.
+    const hash=prior.conversation_sha256??(valid&&trigger?digest:undefined);
+    if(agent)receipt.workspaceAgentId=agent;
+    if(created)receipt.workspaceCreatedAt=String(created);
+    if(hash)receipt.workspaceConversationSha256=hash;
+    if(agent||created||hash)receipt.expected={trigger_id:receipt.workspaceTriggerId,run_id:receipt.workspaceRunId,
+        ...(hash?{conversation_sha256:hash}:{}),...(agent?{agent_id:agent}:{}),...(created?{created_at:created}:{})};
 }
 
 function checkRuntimeOperations(client) {
@@ -2588,6 +2709,8 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
     try {
         invocation = normalizeInvocation(invocation);
         invocation.request = requestBody(invocation);
+        if([invocation,invocation.request].some(r=>r && (r.freeOnly!==undefined||r.free_only!==undefined)))
+            throw Error('Use funding for an offline freeOnly assessment. This API has no spending reservation.');
     } catch (error) { return emitPreflight(invocation?.action, error, emit); }
     const { action } = invocation;
     if (knownCommands.has(action)) {
@@ -2607,6 +2730,11 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
         return;
     }
 
+    if(action==='responses.lanes'){
+        let produced=false;
+        try{return await runLanes(client,invocation,async row=>{produced=true;await emit(row);});}
+        catch(error){if(produced)throw error;return emitPreflight(action,error,emit);}
+    }
     if (action === 'responses.steer') return runSteeredResponse(client, invocation, emit, receiveSteer);
     if (action === 'responses.pilot') {
         let dispatched = false;
@@ -2624,7 +2752,7 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
 }
 
 export function operationCatalog() {
-    const startsJob = new Set([...responseCreates, 'responses.pilot', 'responses.steer', 'batches.create', 'sessions.create', 'sessions.events.create',
+    const startsJob = new Set([...responseCreates, 'responses.pilot', 'responses.steer', 'responses.lanes', 'batches.create', 'sessions.create', 'sessions.events.create',
         'automations.invocations.create', 'workspace.trigger']);
     const catalog = Object.fromEntries([...operations].map(([name, { kind, id, params, required, requiredArrays = [] }]) =>
             [name, { kind, id, parameters: params, required: [...required, ...requiredArrays],
@@ -2636,19 +2764,27 @@ export function operationCatalog() {
                 ...(fileOutputKinds.has(kind) ? { outputFile: true } : {}),
                 ...(streamCapableActions.has(name) ? { optionalStream: true } : {}),
                 ...(name === 'models.list' ? { bufferedEquivalent: 'openai-api.ps1 -Operation Models' } : {}) }]));
+    Object.assign(catalog['realtime.translate'],{required:['model','language'],optional:['safetyIdentifier'],
+        transport:'WebSocket',quality:'experimental',inputAudio:'24 kHz mono PCM16LE .pcm, 300 s maximum',
+        outputAudio:'translated 24 kHz mono PCM16LE .pcm, transcript deltas if supplied',automaticReplay:false});
     Object.assign(catalog['realtime.speech'],{required:['model','input','voice'],transport:'WebSocket',quality:'experimental',
-        output:'24 kHz mono signed PCM16 little endian',exampleRequest:{model:'gpt-realtime-2.1-mini',voice:'marin',input:'Example'}});
+        output:'24 kHz mono signed PCM16 little endian, .pcm or locally wrapped .wav',exampleRequest:{model:'gpt-realtime-2.1-mini',voice:'marin',input:'Example'}});
     Object.assign(catalog['audio.speech.create'],{legacy:true,replacement:'realtime.speech',
         modelDates:{'tts-1':'2027-01-06','tts-1-hd':'2027-01-06','tts-1-1106':null,'tts-1-hd-1106':null,
             'gpt-4o-mini-tts':'2027-01-06','gpt-4o-mini-tts-2025-03-20':'2027-01-06','gpt-4o-mini-tts-2025-12-15':'2027-01-06'}});
     for(const action of ['models.retrieve','models.list']) catalog[action].observation='receipt.modelLifecycle';
+    Object.assign(catalog['models.list'],{page:'receipt.pagination.nextPage',
+        parameters:['limit','order','after'],localOptions:{max_pages:'1..100 (default 1)'}});
+    catalog['admin.projects.rates.list'].observation='receipt.rateLimits.entries[].counters';
     for(const action of ['sessions.outcomeevaluations.list','sessions.outcomeevaluations.retrieve']){
         catalog[action].idRole=action.endsWith('.list')?'outcome_id':'evaluation_id';
         catalog[action].observation='receipt.evaluations';
     }
     catalog['environments.create'].localOptions = ['idempotencyKey'];
+    catalog['environments.create'].lifetime='Prewarm 300 seconds before first attachment. Verify with prewarm.plan. Key retention 24h.';
+    catalog['containers.retrieve'].idleLimit='receipt.containerLifetime, minutes after last_active_at';
     catalog['sessions.events.create'].localOptions = ['idempotencyKey'];
-    Object.assign(catalog['responses.inputtokens'], {
+    for (const name of responseCounts) Object.assign(catalog[name], {
         localOptions: ['stableInstructions', 'countFromResponse'],
         countFromResponse: { source: 'standard Responses create request', receipt: 'receipt.inputCountRequest',
             omittedFields: [...inputCountOmissions] },
@@ -2658,10 +2794,17 @@ export function operationCatalog() {
         optional: ['conversation_key'], localOptions: ['idempotencyKey'], credential: 'workspace-access-token',
         conversationLink: 'receipt.conversationLinkVerification' };
     catalog['workspace.status'] = { kind: read, id: true, parameters: true, required: ['run_id'], credential: 'workspace-access-token',
+        optional:['expected'],localBinding:'Copy receipt.expected unchanged from the same run. Only run_id enters the URL.',
+        conversationLink:'receipt.conversationLinkVerification',answer:'not returned by this endpoint',
         statusIssue: 'receipt.workspaceStatusIssue' };
     catalog['responses.pilot'] = { kind: 'pilot', id: false, parameters: true, required: ['model'],
         optional: ['turns', 'order', 'recoveryProject'], persistsRemoteResponse:'only with explicit recoveryProject', localOptions: pilotOptions, timeoutRangeSeconds: [1, 3600],
+        mutatesRemoteState:true,storagePolicy:pilotStorage,
         syntheticOnly: true, syntheticInput: true, providerMetered: true };
+    catalog['responses.lanes']={kind:write,id:false,parameters:true,required:['waves'],localOptions:pilotOptions,
+        transport:'Responses WebSocket',timeoutRangeSeconds:[1,3600],mutatesRemoteState:true,providerMetered:true,automaticReplay:false,
+        storagePolicy:{condition:'request.waves[][].response.store',otherwise:false},preview:'lanes.plan',
+        exampleRequest:{waves:[[{key:'root',stream_id:'main',response:{model:'gpt-6.3-astra',input:'One line',max_output_tokens:128}}]]}};
     catalog['responses.steer'] = { kind: write, id: false, parameters: true, required: ['response'],
         optional: ['steer_input'], localOptions: steerOptions, transport: 'Responses WebSocket',
         interactive: 'Node entry with --interactive-steer and newline-delimited JSON input',
@@ -2674,15 +2817,16 @@ export function operationCatalog() {
         catalog[action].cacheDiagnostics = { request: 'prompt_cache_options.comparison_response_id', receipt: 'promptCache' };
     }
     for (const action of responseRetrieves) {
+        catalog[action].cacheDiagnostics={localOption:'expectedCacheBaseline',receipt:'promptCache'};
         catalog[action].streamContinuation = { request: 'starting_after', requires: { stream: true } };
     }
-    for (const action of ['automations.pause', 'automations.resume', 'responses.cancel', 'batches.cancel']) {
+    for (const action of ['automations.pause', 'automations.resume', 'responses.cancel', 'responses.multiagent.cancel', 'batches.cancel']) {
         catalog[action].effectReceipt = 'receipt.actionEffect.state';
     }
     for (const action of ['files.list', 'sessions.list', 'vectorstores.files.list']) {
         catalog[action].filterReceipt = 'receipt.listFilterVerification';
     }
-    for (const action of ['responses.multiagent.create', 'responses.multiagent.retrieve']) {
+    for (const action of Object.keys(catalog).filter(a=>a.startsWith('responses.multiagent.'))) {
         catalog[action].beta = 'responses_multi_agent=v1';
     }
     // Use the same authority as dispatch, including new organization reads.
@@ -2692,6 +2836,12 @@ export function operationCatalog() {
     }
     for (const action of [...settingsActions,...rulesActions,...limitActions,'admin.watermark.retrieve'])
         catalog[action].scope=catalog[action].id?'project':'organization';
+    Object.assign(catalog['sessions.artifacts.recover'],{required:['environment_id','turn_id','path'],
+        localOptions:['request.expected_sha256','request.expected_bytes','request.max_pages','request.subagent_id'],
+        exampleRequest:{environment_id:'env_example',turn_id:'turn_example',path:'/workspace/outputs/review.txt'},
+        observation:'receipt.artifactSelection',identity:'session_id'});
+    catalog['sessions.artifacts.content'].localOptions=['request.expected_sha256','request.expected_bytes'];
+    catalog['sessions.traces.list'].observation='receipt.traceObservation';
     catalog['skills.versions.content.retrieve'].localOptions=['request.expected_sha256'];
     for (const action of adminAlertActions) {
         Object.assign(catalog[action], { idShape: 'alertnotif_…', scope: 'notification owner', observation: 'receipt.healthAlert' });
@@ -2720,10 +2870,11 @@ export function operationCatalog() {
         variants: { predicate: {}, choice: { choices: { minItems: 2, maxItems: 255, uniqueTypedValues: true } },
             score: { levels: { minItems: 2, maxItems: 10 } } },
         instructionParts: ['input_text', 'input_image', 'input_json'] };
+    catalog['audio.transcriptions.create'].localOptions = ['inputFile','inputMediaType'];
     catalog['audio.transcriptions.create'].inputDuration = 'receipt.transcriptSourceAudio for measurable linear WAV/RF64';
     catalog['live.create'].required = ['transport'];
     catalog['live.audio'].mediaGuard = 'PCM starts only after session.started confirms model, format, store (default false) and requested options including voice and forwarding. Configuration conflict stops further input.';
-    catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string' },
+    catalog['live.create'].requestShape = { transport: { type: 'webrtc', sdp: 'string', dcid:'0..65534 (optional, negotiated channel only)' },
         session: { model: 'string', wake_policy: { type: 'speech (optional)' }, idle_timeout_s: '5..60 (optional)' } };
     Object.assign(catalog['images.edit'],{mutatesRemoteState:true,
         storage:'JSON defaults to store:false. Use previous_request_id for a stored edit, encrypted_edit_state with a matching image for ZDR.'});
@@ -2738,6 +2889,7 @@ export function operationCatalog() {
             ...(action === 'sessions.update' ? { appliesTo: 'subsequent-turns', nullRestoresDefault: true } : {}) };
     }
     for (const [name, entry] of Object.entries(catalog)) {
+        if(automationEffect(name))entry.futureWork=automationEffect(name);
         entry.schemaCoverage = 'partial';
         const example = bodyExamples.get(name);
         if (example) {
@@ -2748,6 +2900,10 @@ export function operationCatalog() {
             entry.schemaSource = 'openai@7.82.1';
             if (entry.inputFile === true) entry.launcherSupplies = { file: 'inputFile' };
         }
+        describeRequest(name,entry,uploadFields.get(name));
+        expandedCatalog(name,entry);
+        callCatalog(name,entry);
+        entry.provider=providerRoute(name);
         entry.usesNetwork ??= true;
         entry.mutatesRemoteState ??= name === 'workspace.trigger';
         entry.startsJob ??= startsJob.has(name);
@@ -2758,7 +2914,7 @@ export function operationCatalog() {
             : entry.credential === 'openai-admin-api-key'
                 ? { node: 'OPENAI_ADMIN_KEY', powershell: 'OPENAI_ADMIN_KEY process environment only' }
                 : { node: 'OPENAI_API_KEY', powershell: 'environment or Windows Credential Manager according to CredentialSource' };
-        if(entry.credential==='openai-project-api-key'&&!['responses.pilot','responses.steer','live.audio','realtime.speech'].includes(name))
+        if(entry.credential==='openai-project-api-key'&&!['responses.pilot','responses.steer','responses.lanes','live.audio','realtime.speech','realtime.translate'].includes(name))
             entry.credentialSources.workloadIdentity='Explicit LEGATUS_WIF_* project and token provider for SDK HTTP only';
         entry.cost = 'provider-dependent';
     }
@@ -2773,10 +2929,11 @@ export function operationCatalogueRevision() {
 
 async function runApiInvocation(client, invocation, emit, apiDispatch) {
     const { action, id, inputFile, outputFile, checkpointPath, eventFile, stopOnTurn, turnId } = invocation;
-    let parsed, method;
+    let parsed, method, call;
     try {
         parsed = parseInvocation(invocation);
         method = resolveOperation(client, parsed.operation);
+        if(parsed.operation.call)call=await planCall(action,id,structuredClone(parsed.params),client);
     } catch (error) { return emitPreflight(action, error, emit); }
     const { operation, streaming, responseStream, params, daybreak, inputCountRequest } = parsed;
     const creatingSession = action === 'sessions.create';
@@ -2793,17 +2950,18 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
     const sessionId = idsFor(action, id, params);
     const idempotencyKey = ['sessions.events.create','environments.create'].includes(action) ? invocation.idempotencyKey || randomUUID() : undefined;
     const receipt = { action, clientRequestId, sessionId, idempotencyKey, requestedId: id || undefined,
+        ...(automationEffect(action)?{futureWork:automationEffect(action)}:{}),
         projectHint: safeToken(invocation.projectHint), credentialRoute: adminActions.has(action) ? 'openai-admin-api-key' : client?.legatusIdentity?'workload-identity':'openai-project-api-key',
-        sourceMethod: operation.kind === 'wait' || adminActions.has(action) ||
+        sourceMethod: operation.extended||operation.call?(operation.kind==='write'?'POST':'GET'):operation.kind === 'wait' || adminActions.has(action) ||
             (operation.kind === read && ['list', 'retrieve'].includes(operation.method))
-            ? 'GET' : (responseCreates.has(action) || ['sessions.create', 'responses.inputtokens'].includes(action)) ? 'POST' : undefined,
+            ? 'GET' : (responseCreates.has(action) || action==='sessions.create' || responseCounts.has(action)) ? 'POST' : undefined,
         ...(adminUsageActions.has(action) ? { usageQuery: { startTime: params.start_time, endTime: params.end_time,
             bucketWidth: params.bucket_width ?? '1d',
             groupedBy: params.group_by, projectIds: params.project_ids,
             ...(action==='admin.usage.costs'?{apiSource:params.api_source,page:params.page??null,
                 filters:Object.fromEntries(Object.keys(params).filter(k=>!['start_time','end_time','bucket_width','group_by',
                     'project_ids','page','limit','api_source'].includes(k)).map(k=>[k,true]))}:{}) } } : {}),
-        ...(responseCreates.has(action) ? { requestedModel: safeModel(params.model),
+        ...(responseCreates.has(action) ? { requestedModel: safeModel(params.model),storageIntent:storageIntent(action,params),
             ...(params.model != null && !safeModel(params.model) ? {modelIdentity:{state:'invalid-request'}} : {}), requestedEffort: safeToken(params.reasoning?.effort),
             storeRequested: typeof params.store === 'boolean' ? params.store : undefined,
             inputCoverage: describeFileInputs(params.input) } : {}),
@@ -2925,7 +3083,8 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 if (!inputInfo.isFile() || inputInfo.size < 1n || inputInfo.size > BigInt(byteLimit)) {
                     throw Error('Select a nonempty regular file within the operation’s local byte limit.');
                 }
-                const type = invocation.inputMediaType || (['provenance.create', 'images.edit'].includes(action)
+                const type = action==='audio.transcriptions.create'?transcriptType(inputFile,invocation.inputMediaType):
+                    invocation.inputMediaType || (['provenance.create', 'images.edit'].includes(action)
                     ? provenanceMedia.get(path.extname(inputFile).toLowerCase()) : undefined);
                 if (action === 'images.edit' && !['image/png', 'image/jpeg', 'image/webp'].includes(type)) {
                     throw Error('Image editing accepts a PNG, JPEG or WebP input file.');
@@ -2937,6 +3096,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     uploadEvidence = { sourceBytes: image.bytes, sourceSha256: image.sha256, imageInput: image.validation };
                 } else {
                     const expectedBytes = Number(inputInfo.size);
+                    if (action==='audio.transcriptions.create' && params.model==='gpt-4o-transcribe-diarize' &&
+                        params.chunking_strategy==null && (await measureTranscriptAudio(inputHandle,expectedBytes,signal)).seconds>30)
+                        throw Error('Use chunking_strategy with diarization for audio longer than 30 seconds.');
                     upload = inputHandle.createReadStream({ start: 0, end: expectedBytes - 1, autoClose: false });
                     async function* observedUpload() {
                         const hash = createHash('sha256');
@@ -2954,6 +3116,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                             throw Error('Upload input changed or was incomplete during transfer.');
                         }
                         uploadEvidence = { sourceBytes: bytes, sourceSha256: hash.digest('hex'),
+                            ...(action==='audio.transcriptions.create'&&type?{uploadMediaType:type}:{}),
                             ...(transcriptSourceAudio ? { transcriptSourceAudio } : {}) };
                     }
                     const file = client.constructor.toStreamingFile(observedUpload(), path.basename(inputFile), type ? { type } : undefined);
@@ -2962,6 +3125,10 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             }
         }
         if (invocation.markupFile) receipt.markup = await addImageMarkup(client, invocation.markupFile, params, signal);
+        // Validate the actual application payload after launcher substitutions.
+        checkRequestFields(action,params,Boolean(inputFile));
+        if(inputFile && uploadFields.has(action) && !params[uploadFields.get(action)])
+            throw Error('Missing local upload content.');
         let targets;
         [checkpoint, eventOutput, targets, releaseOutputs] = await preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings);
         if (operation.kind === 'transfer') {
@@ -2979,6 +3146,16 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 return readJsonResponse(response);
             }, receipt, (phase, extra) => phase === 'upload_completed' ? recordResult(phase, extra) : record(phase, extra));
             finalResult = { receipt, data };
+            return;
+        }
+        if(action==='realtime.translate'){
+            stage='realtime-translation';
+            await record('translation_connecting');
+            const data=await translate(client.WebSocketTransport,client.apiKey,params,inputHandle,signal,receipt,
+                targets.get(outputFile),outputFile,()=>{dispatch='attempted';},mediaTiming);
+            receipt.nextStep='inspect-audio-and-translation';
+            await recordResult('translation_published',{bytes:data.bytes,sha256:data.sha256});
+            finalResult={receipt,data};
             return;
         }
         if(action==='realtime.speech'){
@@ -3008,6 +3185,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 process.exitCode = 1;
             }
             if (!data.inputComplete || !data.outputComplete || data.usageError) process.exitCode = 1;
+            if(data.usageError || receipt.liveDelegations?.state==='review')receipt.nextStep='review';
             return;
         }
         if (operation.kind === 'wait') {
@@ -3022,10 +3200,40 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             if (result.outcome !== 'completed') process.exitCode = 1;
             return;
         }
-        const skillZip=action==='skills.versions.content.retrieve';
-        const wireParams=skillZip?{skill_id:params.skill_id}:params;
-        const args = [...(operation.id ? [id] : []), ...(operation.params ? [wireParams] : []), options];
+        if(action==='sessions.artifacts.recover'){
+            stage='artifact-selection';
+            await record('dispatch_pending');
+            const call=async(name,resource,query)=>{
+                const fn=resolveOperation(client,operations.get(name));
+                dispatch='attempted';
+                const response=await fn(resource,query,{...options,headers:{'X-Client-Request-Id':randomUUID()}}).asResponse();
+                dispatch='response-received';
+                receipt.httpStatus=response.status;
+                receipt.headers=headersOf(response.headers);
+                assertRepresentation(response,[200]);
+                return name.endsWith('.content')?response:readJsonResponse(response);
+            };
+            const saved=await recoverArtifact(id,params,call,async(artifact,session,expectedBytes,expectedDigest)=>{
+                stage='download';
+                if(expectedBytes>maxDownloadBytes)throw Error('Artifact exceeds the local download budget.');
+                const response=await call('sessions.artifacts.content',artifact,{session_id:session});
+                return saveDownload(response,outputFile,signal,{target:targets.get(outputFile),expectedBytes,expectedDigest});
+            },receipt,recordResult);
+            await recordResult('downloaded',{bytes:saved.bytes,sha256:saved.sha256});
+            finalResult={receipt,data:saved};
+            return;
+        }
+        const skillZip=action==='skills.versions.content.retrieve'||action==='skills.content.retrieve';
+        const artifactContent=action==='sessions.artifacts.content';
+        const wireParams=skillZip?{skill_id:params.skill_id}:artifactContent?{session_id:params.session_id}:params;
+        if(call) Object.assign(options.headers,call.headers);
+        if(call?.dcid!==undefined)options.query={...options.query,dcid:call.dcid};
+        const args = call?[...(operation.id?[id]:[]),...(operation.method==='hangup'?[]:[call.body]),options]:
+            action==='models.list' ? [{...options,query:modelQuery(params)}] :
+            [...(operation.id ? [id] : []), ...(operation.params&&action!=='skills.content.retrieve' ? [wireParams] : []), options];
         stage = 'request';
+        if(action==='environments.create'&&params.environment?.type==='openai_hosted')
+            receipt.prewarm={submittedAt:new Date().toISOString(),unattachedSeconds:300,keyRetentionSeconds:86400};
         await record('dispatch_pending');
         dispatch = 'attempted';
         if (daybreak) daybreak.acceptanceState = 'unconfirmed';
@@ -3048,20 +3256,35 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             httpStatus: response.status, headers: headersOf(response.headers),
             headerObservedAt: new Date().toISOString(), headerScope: 'response-observation',
         });
+        if(adminActions.has(action)&&/^org[-_][\w-]{1,190}$/.test(receipt.headers['openai-organization']??''))
+            receipt.organizationId=receipt.headers['openai-organization'];
+        if(!adminActions.has(action)&&/^proj_[\w-]{1,190}$/.test(response.headers.get('OpenAI-Project')??''))
+            receipt.projectId=response.headers.get('OpenAI-Project');
         await recordResult('http_received');
         const successStatuses = operation.emptyStatus === 202 ? [202]
             : operation.kind === read || streaming || [download, render].includes(operation.kind) ? [200]
             : operation.emptyStatus ? [200, operation.emptyStatus] : [200, 201];
         assertRepresentation(response, successStatuses);
+        if(call){
+            stage='call-control';
+            const data=await receiveCall(response,call,receipt,readJsonResponse,signal);
+            await recordResult('call_control_received');
+            finalResult={receipt,data};
+            return;
+        }
         if (daybreak && response.ok) daybreak.acceptanceState = 'accepted';
         if ([download, render].includes(operation.kind)) {
             stage = 'download';
             const speech = action === 'audio.speech.create' ? speechOutput(response, params) : undefined;
             const saved = await saveDownload(response, outputFile, signal, {
-                skillZip, expectedDigest:skillZip?params.expected_sha256:undefined,
+                skillZip, expectedDigest:skillZip||artifactContent?params.expected_sha256:undefined,
+                expectedBytes:artifactContent?params.expected_bytes:undefined,
                 speech, recording: action === 'live.sessions.downloadrecording', target: targets.get(outputFile),
             });
-            if(skillZip) receipt.skillBundle={...saved.archive,skillId:params.skill_id,version:id,sha256:saved.sha256,
+            if(artifactContent) receipt.artifactSelection={state:'downloaded-by-id',sessionId:params.session_id,artifactId:id,
+                length:params.expected_bytes===undefined?'unverified':'matched',content:params.expected_sha256?'matched':'unverified',localSha256:saved.sha256};
+            if(skillZip) receipt.skillBundle={...saved.archive,skillId:params.skill_id??id,version:params.skill_id?id:null,
+                selection:params.skill_id?'pinned':'provider-default',sha256:saved.sha256,
                 comparison:params.expected_sha256?'matched':'unverified',execution:false};
             if (saved.media?.format === 'opus') {
                 receipt.mediaCompletion = saved.media.completion;
@@ -3078,12 +3301,24 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 receipt.eventAcceptance = 'unverified';
                 if (response.status !== operation.emptyStatus) throw Error('Expected HTTP 202 for session event acceptance.');
             }
-            const result = await readJsonResponse(response, response.status === operation.emptyStatus);
+            let result = await readJsonResponse(response, response.status === operation.emptyStatus);
+            if(action==='models.list'){
+                const scope=()=>JSON.stringify([client.project,client.organization]);
+                const selected=scope();
+                result=await collectModels(params,result,response,async query=>{
+                    if(scope()!==selected) throw Error('Model inventory client scope changed.');
+                    const next=await transportObservation.run(transport,()=>method({...options,query}).asResponse());
+                    assertRepresentation(next,[200]);
+                    return {page:await readJsonResponse(next),response:next};
+                },receipt);
+            }
             if (action === 'sessions.events.create') {
                 if (result !== null) throw Error('Session event acceptance returned an unexpected body.');
                 receipt.eventAcceptance = 'accepted';
             }
             if (uploadEvidence?.transcriptSourceAudio) receipt.transcriptSourceAudio = uploadEvidence.transcriptSourceAudio;
+            if (uploadEvidence?.uploadMediaType) receipt.uploadMediaType=uploadEvidence.uploadMediaType;
+            captureResourceScope(action,params,result,receipt);
             const pagination = verifyResult(action, id, params, result, operation, receipt);
             if (pagination) receipt.pagination = pagination;
             if (action === 'moderations.create') {
@@ -3092,7 +3327,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 if (reason) process.exitCode = 1;
             }
             if (trackedCreation) verifyDaybreakSession(daybreak, result);
-            if (action !== 'files.create') Object.assign(receipt, safeState(result));
+            if (action !== 'files.create' && action !== 'models.retrieve') Object.assign(receipt, safeState(result));
             if (result?.object === 'vector_store' && receipt.vectorStoreVerification?.state === 'unverified') {
                 receipt.observedResourceStatus = receipt.resourceStatus;
                 delete receipt.resourceStatus;
@@ -3101,7 +3336,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             if (receipt.resourceStatusClassification === 'unknown') process.exitCode = 1;
             recordActionEffect(action, result, receipt);
             if (result?.object === 'response') {
-                recordResponseOutput(receipt, result);
+                recordResponseOutput(receipt, result, params);
                 recordResponseScope(receipt, params, result);
             }
             if (['sessions.create', 'sessions.retrieve', 'sessions.update'].includes(action) || responseStream) {
@@ -3127,8 +3362,8 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     if (receipt.resourceStatusClassification === 'unknown') process.exitCode = 1;
                 }
             }
-            if (result?.object === 'response' || action === 'responses.compact') {
-                recordResponseUsage(receipt, result, action === 'responses.compact');
+            if (result?.object === 'response' || responseCompactions.has(action)) {
+                recordResponseUsage(receipt, result, responseCompactions.has(action));
             }
             if (responseStream) {
                 tierEvidence(receipt,params,result);
@@ -3138,7 +3373,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 agentEvidence(receipt,params,result);
                 if (receipt.agentConfiguration.issues.length) process.exitCode = 1;
             }
-            if (responseStream) recordCacheDiagnostics(receipt, result, params.prompt_cache_options?.comparison_response_id);
+            if (responseStream) recordCacheDiagnostics(receipt, result, invocation.expectedCacheBaseline??params.prompt_cache_options?.comparison_response_id,responseRetrieves.has(action));
             if (['sessions.create', 'sessions.update', 'sessions.retrieve'].includes(action)) {
                 recordSessionBudget(receipt, result, params.spend_control);
                 if (['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification)) process.exitCode = 1;
@@ -3147,7 +3382,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 recordResponseModel(receipt, result.model);
                 receipt.responseCompletion = result.status === 'completed'
                     ? receipt.responseOutputVerification?.state === 'unverified' || receipt.responseUsageVerification?.state === 'unverified' ||
-                        receipt.historyIssue || receipt.storeVerification === 'conflicting' ? 'review-required' : 'completed'
+                        receipt.promptCache?.comparison.state==='review' || receipt.historyIssue || receipt.storeVerification === 'conflicting' ? 'review-required' : 'completed'
                     : responseStatuses.has(result.status) ? result.status : 'unconfirmed';
             } else if (safeModel(result?.model)) receipt.reportedModel = result.model;
             if (safeToken(result?.reasoning?.effort)) receipt.reportedEffort = result.reasoning.effort;
@@ -3198,6 +3433,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     throw Error('Live creation did not return a session and WebRTC answer.');
                 }
                 receipt.resourceStatus = 'negotiated';
+                receipt.storeRequested=params.session?.store??false;
                 liveEvidence(receipt,params,result);
             }
             if (action === 'uploads.create' || action === 'uploads.complete' || action === 'uploads.cancel') {
@@ -3230,6 +3466,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 finalResult = { receipt, data: { image, usage: result.usage, svg_usage: result.svg_usage } };
                 return;
             }
+            if(acceptActions.has(action))receipt.resultBinding=resultBinding(action,
+                action==='provenance.create'?{sourceSha256:receipt.sourceSha256,
+                    mediaType:(invocation.inputMediaType??provenanceMedia.get(path.extname(inputFile).toLowerCase()))?.toLowerCase()}:params,result);
             await recordResult(response.status === 202 ? 'accepted' : 'response_received');
             finalResult = { receipt, data: result ?? null };
             if (['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification) ||
@@ -3294,7 +3533,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     // Keep the terminal evidence even if the client stops before stream_ended.
                     recordResponseModel(receipt, event.response.model);
                     if (safeToken(event.response.reasoning?.effort)) receipt.reportedEffort = event.response.reasoning.effort;
-                    recordResponseOutput(receipt, event.response);
+                    recordResponseOutput(receipt, event.response, params);
                     receipt.streamContentVerification = streamContent.verify(event.response,
                         transcript.snapshot().state === 'contiguous-observed');
                     if (receipt.streamContentVerification.state === 'mismatch') {
@@ -3303,7 +3542,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     recordResponseUsage(receipt, event.response);
                     tierEvidence(receipt,params,event.response);
                     observeResponse(receipt,event.response,params);
-                    recordCacheDiagnostics(receipt, event.response, params.prompt_cache_options?.comparison_response_id);
+                    recordCacheDiagnostics(receipt, event.response, invocation.expectedCacheBaseline??params.prompt_cache_options?.comparison_response_id,responseRetrieves.has(action));
                     observeDaybreak(receipt, event.response, 'response-terminal-event');
                     const safetyOutcome = responseSafetyOutcome(event.response);
                     if (safetyOutcome) receipt.safetyOutcome = safetyOutcome;
@@ -3475,7 +3714,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         const details = errorDetails(error);
         const retainedBatchHttp = operation.kind === 'wait' && !details.httpStatus && receipt.batchReadError;
         if (receipt.httpErrorObservation) receipt.timeoutPhase=signal.aborted || error.name?.includes('Timeout') ? 'reading-error-body':'error-body-unavailable';
-        else if((signal.aborted||error.name?.includes('Timeout'))&&['live.audio','realtime.speech'].includes(action))
+        else if((signal.aborted||error.name?.includes('Timeout'))&&['live.audio','realtime.speech','realtime.translate'].includes(action))
             receipt.timeoutPhase=receipt.resourceStatus==='closed'||receipt.resourceStatus==='completed'?'local-audio-publication':'audio-transport';
         else if(signal.aborted || error.name?.includes('Timeout')) receipt.timeoutPhase=receipt.httpStatus?'reading-response':'before-headers';
         if (retainedBatchHttp) {
@@ -3501,7 +3740,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         if (daybreak) receipt.daybreak = { ...receipt.daybreak, acceptanceState: daybreak.acceptanceState, failureCategory };
         if (failureCategory === 'provider-cyber-policy') receipt.safetyOutcome = 'provider-cyber-policy';
         const disabledTools=observedHttp===400&&
-            (responseCreates.has(action)||action==='responses.inputtokens'||action==='responses.compact')&&
+            (responseCreates.has(action)||responseCounts.has(action)||responseCompactions.has(action))&&
             Array.isArray(params.input)&&params.input.some(item=>item?.type==='configuration_update'&&item.tools)&&
             /updates to ['"]?tools['"]? are not enabled for this organization/i.test(String(error.error?.message??error.message));
         if(disabledTools)receipt.dynamicTools={state:'organization-not-enabled',autoRetry:false};
@@ -3516,7 +3755,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             ...(daybreak || failureCategory !== 'other' ? { failureCategory } : {}),
             ...(next ? { next } : {}),
             ...(errorHeaderTime ? { headerObservedAt: errorHeaderTime, headerScope: 'failure-observation' } : {}),
-            ...(invocation.includeApiMessage ? { apiMessage: apiMessage(error) } : {}),
+            ...(invocation.includeApiMessage&&!operation.call&&action!=='realtime.translate' ? { apiMessage: apiMessage(error) } : {}),
             ...(stage === 'download' ? { localArtifact: { state: 'not-confirmed', publication: error.publication,
                 next: operation.kind === download ? 'Recover the requested artifact by ID' : 'Inspect the provider and local outcome before repeating' } } : {}),
             ...(signal.aborted ? { localDeadlineReached: true } : {}),
@@ -3885,7 +4124,7 @@ if (isMain && process.argv[2] === 'update') {
         } else if (workspaceActions.has(invocation.action)) {
             invocationStarted = true;
             await runWorkspace(workspaceToken, invocation);
-        } else if (!knownCommands.has(invocation.action) && !['responses.pilot', 'responses.steer'].includes(invocation.action) && !operations.has(invocation.action)) {
+        } else if (!knownCommands.has(invocation.action) && !['responses.pilot', 'responses.steer','responses.lanes'].includes(invocation.action) && !operations.has(invocation.action)) {
             await emitPreflight(invocation.action, Error('Unknown action. Use catalog for the local operation list.'), emitStdout);
         } else {
             const admin = adminActions.has(invocation.action);
@@ -3893,7 +4132,7 @@ if (isMain && process.argv[2] === 'update') {
                 throw Error('A separate OPENAI_ADMIN_KEY is required in the process environment.');
             }
             const identity=!admin && !knownCommands.has(invocation.action) ? identityConfig():undefined;
-            if(identity && (['responses.pilot','responses.steer','live.audio','realtime.speech'].includes(invocation.action) ||
+            if(identity && (['responses.pilot','responses.steer','responses.lanes','live.audio','realtime.speech','realtime.translate'].includes(invocation.action) ||
                 !/^proj_[\w-]{1,190}$/.test(process.env.LEGATUS_WIF_PROJECT??'')))
                 throw Error('Workload identity needs a pinned project and a supported SDK HTTP operation.');
             if (!identity && !admin && !knownCommands.has(invocation.action) && !/^sk-[A-Za-z0-9_-]{16,}$/.test(apiKey ?? '')) {

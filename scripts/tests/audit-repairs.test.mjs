@@ -87,7 +87,7 @@ test('stream binds terminal call identities and citations without rejecting ordi
             }
         }
     }
-    const annotation = { type: 'url_citation', url: 'https://example.test/one', title: 'source', start_index: 0, end_index: 4 };
+    const annotation = { type: 'url_citation', url: 'https://example.test/one', title: 'source', start_index: 0, end_index: 3 };
     const part = { type: 'output_text', text: '日本🚀', annotations: [annotation] };
     const finished = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [part] };
     for (const [changed, reason, added = {}] of [[finished, undefined],

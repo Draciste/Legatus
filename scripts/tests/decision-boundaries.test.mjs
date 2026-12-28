@@ -63,7 +63,8 @@ test('credit failure evidence stays scoped and independent estimates never certi
 test('capability discovery handles upgrades and downgrades without granting permission or executing', () => {
     const props = {organization:{type:'string'},currency:{type:'string'},remaining:{type:'number'},asOf:{type:'string',format:'date-time'}};
     const reader = {surface:'plugin',version:'2.0',name:'read_organization_api_credit_balance',
-        annotations:{readOnlyHint:true},outputSchema:{type:'object',properties:props}};
+        annotations:{readOnlyHint:true},outputSchema:{type:'object',properties:props,required:Object.keys(props)}};
+    assert.deepEqual(balanceCapabilities([{...reader,outputSchema:{type:'object',properties:props}}]).candidates,[]);
     const others = ['costs','benefits','remaining_tokens','workspace_credits'].map(name=>({...reader,name}));
     for (const entries of [others,[{...reader,method:'POST'}],[{...reader,annotations:{}}],
         [{...reader,outputSchema:{type:'object',properties:{...props,asOf:undefined}}}],[]])
@@ -195,8 +196,8 @@ test('confirmed text cannot clear malformed tool output or an unresolved call', 
         assert.deepEqual(responseOutputKinds({output:[{...msg,content:[{type:'output_text',text}]}]}),[kind]);
     const cite = end_index => responseOutputIssue({status:'completed',output:[{...msg,content:[{type:'output_text',text:'a🚀',
         annotations:[{type:'url_citation',url:'https://example.test/',start_index:0,end_index,title:'title'}]}]}]});
-    assert.equal(cite(3),undefined);
-    assert.equal(cite(2),'output-message-content');
+    assert.equal(cite(2),undefined);
+    assert.equal(cite(3),'output-message-content');
 });
 
 test('closed stream evidence is immutable and a prefix cannot be replaced', () => {

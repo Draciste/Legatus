@@ -1,12 +1,14 @@
 import { auditSchema, validateAudit, idPattern, findingId, reviewAudit, compareTrials, reviewJudges } from './openai-evaluation.mjs';
 export { auditSchema, validateAudit, reviewAudit, compareTrials, reviewJudges };
-import { lifecycle } from './openai-observations.mjs';
+import { estimateWork, validCount, validMoney } from './openai-estimate.mjs';
+export {estimateWork};
+import {topicFor,guideFor,describeAction} from './openai-discovery.mjs';
 import { visibleText } from './openai-stream-integrity.mjs';
-import { rateBands, responseUsageIssue, tokenCharge } from './openai-response-usage.mjs';
+import { responseUsageIssue } from './openai-response-usage.mjs';
 import { lstat, open } from 'node:fs/promises';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseApiJson, exactZonedTime as zonedTime } from './openai-json.mjs';
+import { parseApiJson } from './openai-json.mjs';
 import { legatusVersion, operationCatalog, operationCatalogueRevision } from './openai-agents.mjs';
 import { parseBatchJson, planBatchRecovery, checkBatchContent } from './openai-batch-recovery.mjs';
 import { reviewAtHostTime } from './openai-funding.mjs';
@@ -59,17 +61,42 @@ export async function localText(filename, maximum = maxDocumentBytes, expectedFi
     }
 }
 
-import {withLifecycle,watchRecipes,scanFunding,planningDates} from './openai-watch.mjs';
+import {withLifecycle,watchRecipes,scanFunding} from './openai-watch.mjs';
 import {context as updateContext} from './update/core.mjs';
 import {selectedCli} from './update/inventory.mjs';
-import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook,reviewRecipes,decimalSum} from './openai-review.mjs';
+import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook,reviewRecipes} from './openai-review.mjs';
 const recipes = {
     'cli.preview':['Inspect a redacted Responses preview or local schema check in the installed OpenAI CLI.',''],
-    'audio.verify':['Inspect a local audio file, optionally decode its exact bytes with FFmpeg.','verify audio ověř zvuk'],
+    'audio.verify':['Inspect audio, optionally decode with FFmpeg or check translation evidence.','verify audio ověř zvuk'],
     'audio.captions':['Render local SRT or WebVTT from a saved timed transcript.','subtitles titulky časování'],
     'audio.estimate':['Separate audio context tokens, pricing units and decoded size limits for Responses.',''],
+    'review.check':['Re-read CI sources or a pull request, compare a saved snapshot and score labelled changed lines.','read-only github workflow steps logs artifacts diff approval'],
     'agent.review':['Preview, approve or collect a revision-bound CI diagnosis or pull request review.',''],
     'costs.collect':['Read all available Agents API cost pages for one organization, project and period.',''],
+    'automations.preview':['Preview a schedule change, access, possible charges, wall times and delayed deliveries.','cron timezone future work'],
+    'lanes.plan':['Check parallel Responses waves, dependencies and output budgets without dispatch.','fork lanes'],
+    'responses.lanes':['Run explicit response waves and forks on one WebSocket. See lanes.plan first.','multiplexing concurrent lanes stream_id'],
+    'calls.review':['Check acknowledgement and end of an owned call against sideband events.','confirmed hangup disconnect closed SIP'],
+    'prewarm.plan':['Estimate an unattached sandbox deadline, first request identity and observed attachment.','environment idempotency expiry billing'],
+    'stores.review':['Match memory lines or history hits to source notes, sessions and actual tool results.','notes search agent history memory stores'],
+    'index.review':['Compare vector batch files, indexed text, query hit and cited answer with a negative control.','file search indexing verification'],
+    'result.review':['Independently match decision, moderation and provenance results to an expected key.','acceptance predicate category confidence media signal'],
+    'skills.review':['Compare default and pinned skill versions and independent ZIP checksums.','default_version release'],
+    'workload.review':['Compare identity provider, project, account and observed OIDC claim metadata locally.','WIF federation audience rules token review'],
+    'controls.compare':['Compare declared organization or project settings with current API reads without making changes.','Terraform config drift project policy'],
+    'work.plan':['Check one proposed API invocation, scoped permissions, cost, deadline, retention and recovery offline.','advisory planning persistent reserved tier alternatives'],
+    'cli.probe':['Check the local OpenAI CLI and optional Codex help without starting work.','cli auth doctor offline status'],
+    'cli.tokens':['Count plain text locally using the optional OpenAI CLI tokenizer.','tokenizer o200k'],
+    'inventory.review':['Check required projects and families in an existing OpenAI CLI inventory export.','inventory projects export'],
+    'interfaces.compare':['Compare two local OpenAPI files against the pinned reference and route index.','offline provider schema comparison'],
+    'interfaces.check':['Compare the public provider snapshot with the reviewed release.','release upstream review'],
+    'mcp.review':['Check remote MCP tool identity, consent, data, tunnel and actual recorded output.','remote MCP review'],
+    'codex.review':['Read Codex exec JSONL by turn and item, including failures and file readbacks.','codex exec jsonl command turns items'],
+    'provider.review':['Compare the selected service, account, model, route and payer with dated evidence.','provider payer Bedrock Google Cloud'],
+    'webrtc.compare':['Compare first audio, dropouts, transport features and a return to standard WebRTC.','webrtc WARP dropouts fallback'],
+    'chatkit.review':['Check ChatKit thread ownership and job identity across opening and resumption.','chatkit binding job client'],
+    'retention.plan':['Inspect actual storage intent, temporary state and project retention before dispatch.','ZDR recovery project'],
+    'session.audit':['Count distinct recorded turns, span types and observed agent usage without publishing trace content.',''],
     'cache.compare':['Compare paired tool trials against an independent answer and matched usage.',''],
     'webhook.reconcile':['Verify the signed delivery, record it and read the latest remote status.',''],
     'remote.recover':['Read an API ID and save the completed handoff in local project state.',''],
@@ -134,7 +161,7 @@ const recipes = {
     'responses.pilot': ['Opt in to a metered synthetic HTTP/SSE and Responses WebSocket pilot.', 'websocket pilot benchmark latency comparison test'],
     'workspace.status': ['Look up an accepted Workspace Agent run.', 'workspace run status verify stav'],
     'decisions.create': ['Submit named predicate, choice or score questions.', 'decisions triage classify predicate choice score třídit'],
-    'uploads.transfer': ['Upload a large file in ordered parts. Leave optional MD5 disabled until #597 is fixed and retested.', 'uploads large multipart file nahrát velký soubor'],
+    'uploads.transfer': ['Upload a large file in ordered parts. Leave optional MD5 disabled pending a successful service retest.', 'uploads large multipart file nahrát velký soubor'],
     'audit.schema': ['Return the structured audit finding schema.', 'audit schema structured findings schéma nálezy'],
     'audit.validate': ['Validate a saved audit report and its findings.', 'audit validate report findings zkontrolovat nálezy'],
     estimate: ['Estimate token cost, context headroom and current capacity.', 'estimate cost costs token tokens context window headroom capacity quota odhad cena náklady kontext rezerva kapacita'],
@@ -179,17 +206,44 @@ const examples = {
 };
 
 const localActions = {
+    'responses.continue': {input:'Local compaction plan with mode, model, completeHistory, history, optional output, tools, next',
+        argc:1,run:async file=>(await import('./openai-response-dialogue.mjs')).planContinuation(await readJson(file))},
     'cli.preview':{input:'Action and JSON request, for local CLI preview only',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).previewCli(await readJson(file))},
-    'audio.verify':{input:'file, format, optional sha256 and decode flag (local FFmpeg)',argc:1,run:async file=>{
+    'audio.verify':{input:'file, format, optional sha256 and decode flag (local FFmpeg), translation for pinned PCM',argc:1,run:async file=>{
         const result=await (await import('./openai-audio-check.mjs')).verifyAudio(await readJson(file));
         if(result.state==='review')process.exitCode=1;
         return result;
     }},
     'audio.captions':{input:'format (srt or vtt) and transcript containing text, duration and timed segments',argc:1,run:async file=>(await import('./openai-captions.mjs')).captions(await readJson(file))},
     'audio.estimate':{input:'Responses model and all clips with durationMs, source and byte counts',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).estimateAudio(await readJson(file))},
+    'review.check':{input:'GitHub target, optional baseline, report and labelled reference',argc:1,run:async file=>(await import('./openai-review-flow.mjs')).reviewCheck(await readJson(file))},
     'agent.review': {input:'Preview, approve or collect a pinned GitHub review',argc:1,run:async file=>(await import('./openai-review-flow.mjs')).runReview(await readJson(file))},
     'daybreak.access': {input:'Review dated access evidence without dispatch',argc:1,run:async file=>(await import('./openai-paired.mjs')).daybreakAccess(await readJson(file))},
     'costs.collect': {input:'Read and reconcile a pinned period of Agents API costs',argc:1,run:async file=>(await import('./openai-paired.mjs')).collectCosts(await readJson(file))},
+    'automations.preview': {input:'Offline before and requested change with optional expected delivery',argc:1,run:async file=>(await import('./openai-schedule.mjs')).previewAutomation(await readJson(file))},
+    'lanes.plan': {input:'The waves request for responses.lanes',argc:1,run:async file=>(await import('./openai-response-lanes.mjs')).planLanes(await readJson(file))},
+    'calls.review': {input:'Call receipt, resourceId, projectId and events with matching provenance',argc:1,run:async file=>(await import('./openai-call-control.mjs')).reviewCall(await readJson(file))},
+    'prewarm.plan': {input:'First creation envelope, projectId, optional latest, recovery and session envelopes',argc:1,run:async file=>(await import('./openai-resource-reviews.mjs')).reviewPrewarm(await readJson(file))},
+    'stores.review': {input:'One turn and call, source, expected facts and complete session item pages',argc:1,run:async file=>(await import('./openai-resource-reviews.mjs')).reviewStores(await readJson(file))},
+    'index.review': {input:'Batch envelope, inventory, identifiers and query control',argc:1,run:async file=>(await import('./openai-resource-reviews.mjs')).reviewIndex(await readJson(file))},
+    'result.review': {input:'Original input and result envelope, action, clientRequestId, criteria',argc:1,run:async file=>(await import('./openai-acceptance.mjs')).reviewResult(await readJson(file))},
+    'skills.review': {input:'Metadata, version detail, pinned package receipt and expectedSha256',argc:1,run:async file=>(await import('./openai-acceptance.mjs')).reviewSkill(await readJson(file))},
+    'workload.review': {input:'Sanitized identity observations, no JWTs',argc:1,run:async file=>(await import('./openai-scope-review.mjs')).workloadReview(await readJson(file))},
+    'controls.compare': {input:'Expected fields and settings receipts',argc:1,run:async file=>(await import('./openai-scope-review.mjs')).compareControls(await readJson(file))},
+    'work.plan': {input:'JSON with action, request, scope and optional observations',argc:1,run:async file=>(await import('./openai-work-plan.mjs')).planWork(await readJson(file))},
+    'cli.probe': {input:'Optional mode isolated or profile, includeCodex boolean',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).inspectClients(await readJson(file))},
+    'cli.tokens': {input:'UTF-8 text up to 1 MiB',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).countPlainText(await readJson(file))},
+    'inventory.review': {input:'Version 1 report, exitCode, projects and families',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).inspectInventory(await readJson(file))},
+    'interfaces.compare': {input:'Reviewed then candidate OpenAPI JSON files',argc:2,
+        run:async (before,after)=>(await import('./openai-interface-check.mjs')).comparePinnedFiles(await localText(before),await localText(after))},
+    'interfaces.check': {input:'Explicit online true, no project data',argc:1,run:async file=>(await import('./openai-interface-check.mjs')).inspectUpstream(await readJson(file))},
+    'mcp.review': {input:'Expected call and sanitized provider records',argc:1,run:async file=>(await import('./openai-mcp-review.mjs')).reviewMcp(await readJson(file))},
+    'codex.review': {input:'Thread and attempt labels, exitCode, events and optional readbacks',argc:1,run:async file=>(await import('./openai-client-reviews.mjs')).reviewExec(await readJson(file))},
+    'provider.review': {input:'Expected provider scope and dated observations',argc:1,run:async file=>(await import('./openai-client-reviews.mjs')).reviewProvider(await readJson(file))},
+    'webrtc.compare': {input:'Standard, variant and optional fallback measurements',argc:1,run:async file=>(await import('./openai-client-reviews.mjs')).compareWebRTC(await readJson(file))},
+    'chatkit.review': {input:'Expected scope, opened and resumed mappings, optional trace',argc:1,run:async file=>(await import('./openai-client-reviews.mjs')).reviewChatKit(await readJson(file))},
+    'retention.plan': {input:'A project ID, request, project and optional inherited retention receipts',argc:1,run:async file=>(await import('./openai-retention.mjs')).retentionPlan(await readJson(file))},
+    'session.audit': {input:'Inspect session_id, trace pages and turn evidence offline',argc:1,run:async file=>(await import('./openai-session-evidence.mjs')).traceReview(await readJson(file))},
     'cache.compare': {input:'Compare response pairs with one dynamic tool change',argc:1,run:async file=>(await import('./openai-paired.mjs')).cacheComparison(await readJson(file))},
     'remote.recover': {input:'Retrieve by project and resourceId, optional turnId, expectedModel, expectedParent or expectedConversation, acknowledge or supersedeDigest',argc:1,run:async file=>(await import('./openai-recovery.mjs')).recover(await readJson(file))},
     'webhook.reconcile': {input:'Verify a signed delivery, reconcile by API ID and deduplicate',argc:1,run:async file=>(await import('./openai-recovery.mjs')).reconcile(await readJson(file))},
@@ -381,10 +435,14 @@ function catalogueEntries() {
             ...(id==='remote.recover'?{mcp:{tool:'recover_remote',requires:'trusted server with project and allowlisted IDs'}}:{})}])),
         'live.video':{kind:'write',interface:'openai-live-video.mjs connectLiveVideo',credential:'trusted server exchange',
             usesNetwork:true,mutatesRemoteState:true,startsJob:true,input:'Authorized audio and video tracks, session and exchange callback'},
+        'interfaces.check':{kind:'read',usesNetwork:true,credential:'none',interface:'openai-workbench.mjs',input:localActions['interfaces.check'].input},
+        'review.check':{kind:'read',usesNetwork:true,credential:'GitHub read access',interface:'openai-workbench.mjs',input:localActions['review.check'].input},
         'agent.review':{kind:'write',usesNetwork:true,credential:'project and read-only vault',startsJob:true,mutatesRemoteState:true,
             interface:'openai-workbench.mjs',input:localActions['agent.review'].input},
         'costs.collect':{kind:'read',usesNetwork:true,credential:'openai-admin-api-key',interface:'openai-workbench.mjs',input:localActions['costs.collect'].input},
         'funding.scan':{kind:'read',usesNetwork:true,credential:'none',interface:'openai-workbench.mjs',input:localActions['funding.scan'].input},
+        'work.plan':{kind:'local',credential:'none',interface:'openai-workbench.mjs',input:localActions['work.plan'].input,
+            mcp:{tool:'plan_work'}},
         funding: { kind:'local', credential:'none', interface:'openai-workbench.mjs', input:localActions.funding.input,
             mcp:{tool:'review_funding'} },
         discover: { kind: 'local', credential: 'none', interface: 'openai-workbench.mjs',
@@ -409,11 +467,13 @@ export function compactCatalog() {
         const match = discover(id, 1).matches[0];
         if (match?.action !== id) throw Error('Unresolved catalog identity: ' + id);
         const {action,interface:entry,credential,mcp,usesNetwork,mutatesRemoteState,startsRemoteWork} = match;
-        return {action,interface:entry,credential,mcp:mcp?.tool ?? null,usesNetwork,mutatesRemoteState,startsRemoteWork};
+        return {action,interface:entry,credential,mcp:mcp?.tool ?? null,usesNetwork,mutatesRemoteState,startsRemoteWork,
+            ...(match.provider?{provider:match.provider}:{}),reference:match.reference,summary:match.summary,
+            ...(match.storagePolicy?{storagePolicy:match.storagePolicy}:{}),...(match.futureWork?{futureWork:match.futureWork}:{})};
     });
 }
 
-const localReads = new Set(['cli.preview','audio.verify','audio.captions','audio.estimate','daybreak.access','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
+const localReads = new Set(['cli.preview','audio.verify','audio.captions','audio.estimate','daybreak.access','automations.preview','calls.review','prewarm.plan','stores.review','index.review','result.review','skills.review','workload.review','controls.compare','work.plan','cli.probe','cli.tokens','inventory.review','interfaces.compare','mcp.review','codex.review','provider.review','webrtc.compare','chatkit.review','lanes.plan','retention.plan','session.audit','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
     'result.list','result.read','update.status','update.verify']);
 
 // Match a complete, affirmative list clause. Never infer a read by simply
@@ -457,11 +517,11 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     if (!validDiscoveryQuery(query) || !Number.isInteger(limit) || limit < 1 || limit > 12) {
         throw Error('Supply a nonempty query of at most 512 Unicode code points and a limit from 1 to 12.');
     }
-    const queryAsQuestion=/^[\w.-]+\?+$/u.test(query.trim());
-    query = query.trim().replace(/[?!.]+$/u,'').trimEnd();
+    const queryAsQuestion=/[?？]+$/u.test(query.trim());
+    query = query.trim().replace(/[?!.？。！]+$/u,'').trimEnd();
     const words = tokensOf(query);
     const catalogue = catalogueEntries();
-    const aliases = { review_funding:'funding', 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
+    const aliases = { plan_work:'work.plan', review_funding:'funding', 'work.estimate': 'estimate', find_action: 'discover', list_jobs: 'jobs',
         read_result: 'result.read', list_results: 'result.list', update_status: 'update.status',
         context_length_exceeded: 'estimate' };
     const literal = query.trim().toLowerCase();
@@ -570,8 +630,8 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     // Strip affirmative prefixes only when the entire remainder is a literal
     // catalog key. In particular, "skip" is part of the key update.skip.
     const prefixedId = literal.normalize('NFC').replace(/^(?:(?:please|prosím|prosim|akce|action|run|spust|spusť|pouzij|použij|use)\s+)+/u, '');
-    const webhookList=/^(?:webhook list|list (?:all )?webhooks|seznam webhooku)$/.test(phrase);
-    const outsideCatalog = webhookList || /^(?:list (?:all |my |the )?(?:conversations|responses)|ukonci konverzaci|end (?:a |the )?conversation)$/.test(phrase);
+    const topic = !negated && !constrainedMutation && !Object.hasOwn(catalogue,exact) ? topicFor(phrase) : null;
+    const outsideCatalog = /^(?:list (?:all |my |the )?(?:conversations|responses)|ukonci konverzaci|end (?:a |the )?conversation)$/.test(phrase);
     // Match the affirmative read and its disjoint restriction as a unit.
     // Bind a pronoun only when both the antecedent and the requested
     // operation are explicit. Do not recover a verb from a veto alone.
@@ -603,6 +663,10 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
     ].find(([re])=>re.test(phrase))?.[1];
     const videoRequest=/^(?:gpt live (?:1[ .]2 )?(?:live )?video|live video|webrtc video|zive video|video (?:via |over |pres )?webrtc)$/.test(phrase);
     const targeted = [
+        [/^(?:codex exec jsonl?|review codex exec|zkontroluj vystup codex exec)$/, 'codex.review'],
+        [/^(?:warp|webrtc comparison|compare webrtc|porovnej webrtc)$/, 'webrtc.compare'],
+        [/^(?:review provider|over poskytovatele|compare provider scope)$/, 'provider.review'],
+        [/^(?:chatkit|chatkit job binding|over vazbu chatkit)$/, 'chatkit.review'],
         [/^(?:vypis metadata souboru|ukaz metadata souboru|show uploaded file metadata|display file metadata)$/, 'files.retrieve'],
         [/^(?:search (?:the )?vector store files|vyhledej obsah ve vektorovem ulozisti)$/, 'vectorstores.search'],
         [/^(?:export (?:srt|vtt|webvtt)|(?:vytvor(?:it)?|vygeneruj) (?:ceske|cesky|slovenske|anglicke) titulky)$/, 'audio.captions'],
@@ -682,7 +746,7 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         [/^(?:zobraz stav aktualizace)$/, 'update.status'],
     ].find(([re])=>re.test(phrase))?.[1];
     const affirmativeList=listClause(normalized);
-    const choices = videoRequest ? ['live.video','live.create'] : affirmativeList ? [affirmativeList] : constrainedRead ? [constrainedRead] : targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (metadataList ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
+    const choices = videoRequest ? ['live.video','live.create'] : affirmativeList ? [affirmativeList] : constrainedRead ? [constrainedRead] : topic ? topic.choices : targeted && Object.hasOwn(catalogue,targeted) ? [targeted] : prefixedId !== literal && Object.hasOwn(catalogue, prefixedId) ? [prefixedId] : safeRead ? (metadataList ? ['files.list','files.retrieve'] : [safeRead]) : negated || constrainedMutation ? undefined : named ? [named] : [
         [/^(?:(?:list|show) (?:all |my |the )?files|(?:vypis|vypsat|zobraz|ukaz) (?:mi )?(?:vsechny )?soubory)$/, ['files.list']],
         [/^(?:(?:list|show) (?:all |my |the )?(?:existing )?batches|(?:vypis(?:te)?|vypsat|zobraz(?:te)?|ukaz(?:te)?) (?:mi )?(?:vsechny |dostupne |stavajici |existujici )?davky|vsechny (?:existujici |stavajici |dostupne )?davky)$/, ['batches.list']],
         [/^(?:compare (?:funding observations|credits)|how much (?:credit|money) (?:do i have|is left)|(?:porovnej|zkontroluj|prohledni) (?:stav kreditu|kredity|financovani)|porovnani zustatku|(?:zbyvajici )?denni (?:limit tokenu|tokeny)|mam dost kreditu)$/, ['funding']],
@@ -741,9 +805,8 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             ['jobs', 'responses.retrieve', 'batches.retrieve', 'batch.plan']],
         [/^(?:delayed processing|deferred processing|odlozene zpracovani)$/, ['estimate', 'batches.create', 'responses.create']],
     ].find(([pattern]) => pattern.test(phrase))?.[1];
-    const questionOnly = queryAsQuestion && requestedIds.length &&
-        !(catalogue[exact]?.kind==='read'||(catalogue[exact]?.kind==='local'&&localReads.has(exact)));
-    const excluded = outsideCatalog || questionOnly || !constrainedRead &&
+    const questionOnly = queryAsQuestion && Object.hasOwn(catalogue,exact);
+    const excluded = outsideCatalog || !constrainedRead &&
         (/^(?:prosim )?bez (?:(?:jakeho|jake)koli[v]? )?(?:s?mazani|odstraneni) (?:souboru|davek)$/.test(phrase)||
         /\b(?:list|show|display) nothing\b/.test(phrase)||
         /^(?:ignore |bez (?:mazani|nahravani|volani) |bez [\w.-]+$|nemaz [\w.-]+$)/u.test(phrase));
@@ -780,7 +843,9 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         const score = choices ? 100 - choices.indexOf(action) : (exactMatch ? 100 : 0) + (sameResource ? 24 : 0) + (sameIntent && subject ? 12 : 0) +
             (specificRead || listRequested && sameResource && action.endsWith('.list') ? 8 : 0) + words.reduce(
             (sum, word) => sum + (actionWords.includes(word) ? 4 : 0) + (recipeWords.includes(word) ? 3 : 0), 0);
-        return { action, score, matchReason: literal === action ? 'id' : safeRead ? 'restricted-read' : exactMatch ? 'intent' : 'related', summary, example: examples[action], interface: 'openai-agents.ps1',
+        return { action, score, matchReason: questionOnly ? 'documentation' : literal === action ? 'id' : safeRead ? 'restricted-read' : exactMatch ? 'intent' : 'related',
+            summary:summary??describeAction(action,meta),reference:topic?.reference??guideFor(action),
+            ...(questionOnly?{documentationOnly:true}:{example:examples[action]}), interface: 'openai-agents.ps1',
             ...meta, credential: meta.credential ?? 'openai-project-api-key',
             ...(meta.mcp && mcpTools ? { mcp: { ...meta.mcp, available: mcpTools.includes(meta.mcp.tool) } } : {}),
             usesNetwork: meta.usesNetwork ?? false, mutatesRemoteState: meta.mutatesRemoteState ?? false,
@@ -791,8 +856,8 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         'Start live.video in the host with authorized tracks. Its trusted exchange calls live.create for the SDP answer. Negotiation alone does not send video.' :
         choices?.[0]==='update.status' ?
         'Use update status (MCP update_status) for this process, the installed and selected release and the last observed upstream version. A cached check need not be current.' :
-        webhookList ?
-        'No endpoint listing in Legatus. Use an authorized Admin client. webhook.review checks a supplied delivery locally.' :
+        questionOnly ? 'This is an identifier question. Check the linked reference, not permission to run it.' :
+        topic?.guidance ? topic.guidance :
         outsideCatalog ?
         'No matching collection or end action. Specify an individual ID or the intended operation.' :
         choices?.[0] === 'jobs' ?
@@ -811,13 +876,13 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
         matches[0]?.mcp?.available === false ? 'This MCP server did not register the matched tool. Check its configured directories and the management setup.' : undefined);
     return { query, matches: matches.slice(0, limit).map(({ score, ...match }) => match),
         ...(readOnly ? { readOnly: true } : {}),
-        otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog',
+        otherMatches: Math.max(0, matches.length - limit), scope: 'local_catalog', dispatch:false, authorized:false,
         version: legatusVersion, catalogueRevision: operationCatalogueRevision(),
         ...(videoRequest && matches.length===2 ? { workflow:{actions:['live.video','live.create'],
             reason:'The host owns the media tracks. Its server exchange negotiates SDP, not a second media stream.'} } : {}),
         ...(combined && matches.length === 2 ? { workflow: { actions: [subjects[0] + '.retrieve', combined],
             reason: 'Metadata and original bytes require separate reads with the same resource identity.' } } : {}),
-        ...(!matches.length && /\b(?:wif|workload identity(?: federation)?|federovan\w* identit\w*)\b/.test(normalized) ?
+        ...((!matches.length || matches.some(x=>x.action==='workload.review')) && /\b(?:wif|workload identity(?: federation)?|federovan\w* identit\w*)\b/.test(normalized) ?
             {guidance:'Configure workload identity before dispatch. See references/continuity.md#choose-a-project-credential.'} :
             explanation && !matches.length ? {guidance:'This is a request for information. Look up the exact operation in the local catalog without executing it.'} :
             readOnly && !matches.length ? {guidance:'No matching read-only operation. Check the exact catalog key and the intended scope.'} :
@@ -825,353 +890,6 @@ export function discover(query, limit = 5, { mcpTools, readOnly = false } = {}) 
             ? 'Check the requested operation and preservation constraints separately in the provider contract.'
             : ambiguous ? 'Use one affirmative intent and one subject or an exact action name.'
             : 'No action matched this intent and subject. Try an exact action name, the full catalog or openai explore.' } : {}) };
-}
-
-function validCount(value) { return Number.isSafeInteger(value) && value >= 0; }
-function validMoney(value) { return Number.isFinite(value) && value >= 0; }
-function pricingDate(value) {
-    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return zonedTime(value + 'T00:00:00Z');
-    return zonedTime(value);
-}
-
-function remaining(limit, used) {
-    return validCount(limit) && validCount(used) ? limit - used : null;
-}
-
-function cacheWriteCharges(total, split, requireSplit = false) {
-    if (split) {
-        const [short, long] = split;
-        if (![short, long, short + long].every(validCount) || (total !== undefined && total !== short + long)) return null;
-        return [[short, 'cacheWrite30m'], [long, 'cacheWrite12h']];
-    }
-    if (!validCount(total) || (requireSplit && total !== 0)) return null;
-    return [[total, 'cacheWrite']];
-}
-
-function estimateContext(context, forecast) {
-    if (!context || !Number.isSafeInteger(context.windowTokens) || context.windowTokens <= 0) {
-        return { state: 'unverified', reason: 'context-window-unavailable-or-invalid' };
-    }
-    const { windowTokens } = context;
-    const multiRound = forecast.multiStep === true || forecast.singleRequest === false || context.usesTools === true;
-    const defaultFraction = multiRound ? 0.15 : 0.08;
-    const additionalInputTokens = context.additionalInputTokens ?? 0;
-    const outputAllowance = context.outputAllowanceTokens ?? forecast.outputTokens;
-    const headroomTokens = context.headroomTokens ?? Math.ceil(windowTokens * defaultFraction);
-    const partitioning = context.partitioning ?? 'undecided';
-    const overBudgetState = {
-        'independent-parts': 'split-or-replan',
-        'single-context': 'replan-single-context',
-        undecided: 'replan-required',
-    };
-    if (![additionalInputTokens, outputAllowance, headroomTokens].every(validCount) ||
-        typeof partitioning !== 'string' || !Object.hasOwn(overBudgetState, partitioning) ||
-        (context.usesTools != null && typeof context.usesTools !== 'boolean') ||
-        (forecast.multiStep !== undefined && typeof forecast.multiStep !== 'boolean')) {
-        return { state: 'unverified', reason: 'invalid-context-forecast', windowTokens };
-    }
-    const plannedOutputTokens = Math.max(forecast.outputTokens, outputAllowance);
-    const reservedTokens = plannedOutputTokens + additionalInputTokens + headroomTokens;
-    const plannedTokens = forecast.inputTokens + reservedTokens;
-    if (![reservedTokens, plannedTokens].every(validCount)) {
-        return { state: 'unverified', reason: 'context-forecast-out-of-range', windowTokens };
-    }
-    const fitsEstimate = plannedTokens <= windowTokens;
-    return { state: fitsEstimate ? 'within-estimate' : overBudgetState[partitioning], windowTokens, partitioning,
-        inputTokens: forecast.inputTokens, additionalInputTokens, plannedOutputTokens, headroomTokens,
-        headroomBasis: context.headroomTokens == null ?
-            (multiRound ? 'tool-or-multi-round-default' : 'single-round-default') : 'caller-supplied',
-        reservedTokens, plannedTokens, remainingTokens: windowTokens - plannedTokens,
-        suggestedInitialInputTokens: Math.max(0, windowTokens - reservedTokens), fitsEstimate,
-        advisoryOnly: true };
-}
-
-export function estimateWork(input) {
-    if (Object.hasOwn(input,'requests')) {
-        const {requests}=input;
-        if (Object.keys(input).length!==1 || !Array.isArray(requests) || !requests.length || requests.length>10000 ||
-            requests.some(r=>!r?.forecast || typeof r.forecast!=='object' || Array.isArray(r.forecast) ||
-                ['multiStep','multi_step'].some(k=>Object.hasOwn(r.forecast,k)&&r.forecast[k]!==false) ||
-                ['singleRequest','single_request'].some(k=>Object.hasOwn(r.forecast,k)&&r.forecast[k]!==true) ||
-                Object.hasOwn(r,'requests')))
-            throw Error('Supply only requests, each a complete single-request plan (1–10000).');
-        const items=requests.map(r=>estimateWork({...r,forecast:{...r.forecast,singleRequest:true}}));
-        const currency=items[0].currency;
-        const total=items.every(i=>i.currency===currency && i.estimatedTokenCost!=null && i.planValidation==='valid')
-            ? decimalSum(items.map(row=>row.estimatedTokenCost)):null;
-        return {items,currency:items.every(i=>i.currency===currency)?currency:null,
-            estimatedTokenCost:validMoney(total)?total:null,scope:'individual-requests',advisoryOnly:true};
-    }
-    const {model,mode,pricing,background,background_options,service_tier,stream}=input;
-    let {scope,capacity={},forecast,usage,context}=input;
-    const unusedFields=[];
-    function normalize(section,obj,fields) {
-        if (!obj || typeof obj!=='object' || Array.isArray(obj)) return obj;
-        const out=Object.create(null), allowed=fields.split(' ');
-        for(const [key,value] of Object.entries(obj)){
-            const camel=key.replace(/_([a-z])/g,(_,ch)=>ch.toUpperCase());
-            const dest=allowed.includes(camel)?camel:key;
-            if(!allowed.includes(dest)) unusedFields.push(section+'.'+key);
-            if(Object.hasOwn(out,dest) && JSON.stringify(value)!==JSON.stringify(out[dest]))
-                throw Error('Conflicting planning aliases for '+section+'.'+dest);
-            out[dest]=value;
-        }
-        return out;
-    }
-    forecast=normalize('forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep singleRequest queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens cachedInputTokens cacheWriteTokens cacheWriteTokensDetails');
-    if(Array.isArray(forecast?.minuteWindows)) forecast.minuteWindows=forecast.minuteWindows.map((v,i)=>normalize('forecast.minuteWindows['+i+']',v,'modelInputTokens modelOutputTokens'));
-    capacity=normalize('capacity',capacity,'tpm rpm tpmUsed rpmUsed sharedQueueInputTokens sharedQueueUsed source sourceAction sourceMethod checkedAt validUntil organization project model limitGroup mode scopeConfirmed');
-    scope=normalize('scope',scope,'organization project limitGroup');
-    context=normalize('context',context,'windowTokens partitioning additionalInputTokens outputAllowanceTokens headroomTokens usesTools');
-    const evidence=planningDates(input);
-    const observation=input.modelObservation??(evidence.effectiveDate?{id:model,shutdown_date:evidence.effectiveDate}:undefined);
-    const lifetime=observation?.id===model && typeof model==='string' ? lifecycle(observation) :
-        {model,state:observation==null?'unknown':'different-model'};
-    const horizon=zonedTime(input.expectedFinish);
-    if(lifetime.shutdownDate && horizon!=null)
-        lifetime.overlapsShutdownDate=horizon >= zonedTime(lifetime.shutdownDate+'T00:00:00Z');
-    if(evidence.publicDate||evidence.bundledDate){
-        const conflict=Boolean(evidence.effectiveDate&&
-            (lifetime.state==='no-date-announced'||lifetime.shutdownDate&&lifetime.shutdownDate!==evidence.effectiveDate));
-        lifetime.retirementEvidence={...evidence,observationConflict:conflict};
-        if(evidence.warningDate && horizon!=null){
-            lifetime.overlapsWarningDate=horizon>=zonedTime(evidence.warningDate+'T00:00:00Z');
-        }
-    }
-    const window=background_options?.completion_window;
-    const deferred=window==='2h' || window==='8h';
-    const queued=deferred || mode==='batch';
-    const inherited=service_tier==null || service_tier==='auto';
-    const tier=t=>['standard','default','background'].includes(t)?'standard':
-        t==='priority' && /^gpt-(?:[1-4]|5(?:\.[0-6])?)(?:-|$)/.test(model)?'fast':t;
-    const inconsistentTier=!inherited && tier(service_tier)!==tier(mode);
-    const {threshold,splitRate,invalid:invalidBands}=rateBands(model,pricing);
-    const multiple=forecast?.multiStep===true || forecast?.singleRequest===false;
-    const ambiguous=multiple || mode==='batch' && forecast?.singleRequest!==true;
-    const promoEnd=zonedTime('2027-03-01T00:00:00-08:00');
-    const transition=mode==='ultrafast' && /^gpt-6\.2-(astra|sol)(-|$)/.test(model) &&
-        (zonedTime(pricing?.checkedAt)??0n)<promoEnd && (BigInt(Date.now())*1000000n>=promoEnd || horizon!=null && horizon>=promoEnd);
-    const cardInvalid=invalidBands ||
-        pricing?.discountIncluded!=null && typeof pricing.discountIncluded!=='boolean';
-    const discountKnown=/^gpt-(?:6\.3-astra|6\.2-(?:astra|sol)|6\.1-terra|6-luna)(?:-\d{4}-\d\d-\d\d)?$/.test(model);
-    const windowValid=background_options===undefined || background===true && mode!=='batch' &&
-        (window==='soonest' || deferred && discountKnown && ['standard','default','background'].includes(mode) &&
-            (inherited || service_tier==='default') && (stream==null || stream===false));
-    const astra63=/^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$/.test(model);
-    const discount=windowValid && deferred && !inherited && !pricing?.discountIncluded ?
-        ({'2h':0.7,'8h':0.6}[window]??1):1;
-
-    // Preserve extension metadata. Misspelt planning fields must not produce a positive fit.
-    for (const [section,data,known] of [
-        ['forecast',forecast,'inputTokens outputTokens rpm tpm minuteWindows minuteWindowsCoverPeak multiStep queueScope queuedInputTokens tpmHeadroomTokens sameMinuteAdditionalInputTokens singleRequest'],
-        ['capacity',capacity,'tpm rpm tpmUsed rpmUsed sharedQueueInputTokens sharedQueueUsed'],
-        ['context',context,'windowTokens partitioning additionalInputTokens outputAllowanceTokens headroomTokens usesTools']
-    ]) {
-        const fields = known.split(' ');
-        for (const key of Object.keys(data ?? {})) {
-            if (fields.includes(key) || /^cache/i.test(key)) continue;
-            const candidate = fields.find(f => {
-                const a=f.toLowerCase(), b=key.toLowerCase();
-                if (Math.abs(a.length-b.length)>1 || b.length<3) return false;
-                for(let i=0;i<Math.max(a.length,b.length);i++)
-                    if (a[i]!==b[i]) return a.slice(i+Number(a.length>=b.length))===b.slice(i+Number(b.length>=a.length)) ||
-                        a[i]===b[i+1] && a[i+1]===b[i] && a.slice(i+2)===b.slice(i+2);
-                return true;
-            });
-            if (candidate) throw Error('Unknown planning field '+section+'.'+key+'. Check '+section+'.'+candidate+'.');
-        }
-    }
-    const usageIssue = responseUsageIssue(usage, { partial: true });
-    if (usageIssue) usage = undefined;
-    if (typeof model !== 'string' || !model.trim() || typeof mode !== 'string' || !mode.trim() || !forecast ||
-        !validCount(forecast.inputTokens) || !validCount(forecast.outputTokens)) {
-        throw Error('Supply model, mode and estimated input/output token counts. Include reasoning in output.');
-    }
-    const matchingPrice = pricing?.model === model && tier(pricing?.mode) === tier(mode) && typeof pricing.currency === 'string' &&
-        /^[A-Z]{3}$/.test(pricing.currency) && typeof pricing.source === 'string' && Boolean(pricing.source.trim()) &&
-        pricingDate(pricing.checkedAt) !== null;
-    const modeKnown = ['standard','default','fast','priority','flex','ultrafast','batch','background'].includes(mode) &&
-        !(astra63 && mode==='ultrafast' || /^gpt-6\.[23]-/.test(model) && mode==='flex');
-    function tokenCost(input, output, cached, writes) {
-        if (!writes || ![input, output, cached].every(validCount)) return null;
-        const ordinary = input - cached - writes.reduce((sum, [count]) => sum + count, 0);
-        if (ordinary < 0) return null;
-        const bill = [[ordinary, 'input'], [cached, 'cachedInput'], ...writes, [output, 'output']];
-        if (!matchingPrice || !windowValid || !modeKnown || deferred && inherited || inconsistentTier || transition || cardInvalid) return null;
-        let rates=pricing.perMillion;
-        if (splitRate && input>threshold) {
-            if (ambiguous) return null;
-            rates=pricing.longPerMillion;
-        }
-        return tokenCharge(bill,rates,discount);
-    }
-    const badCapacity = !capacity || typeof capacity !== 'object' || Array.isArray(capacity) ||
-        ['tpm','rpm','tpmUsed','rpmUsed','sharedQueueInputTokens','sharedQueueUsed'].some(k =>
-            capacity[k] != null && !validCount(capacity[k]));
-    if (badCapacity) capacity = {};
-    const forecastSplit = forecast.cacheWriteTokensDetails;
-    const cacheIssues = Object.keys(forecast).filter(key => /cache/i.test(key) &&
-        !['cachedInputTokens','cacheWriteTokens','cacheWriteTokensDetails'].includes(key));
-    for (const key of ['cachedInputTokens','cacheWriteTokens']) {
-        if (key in forecast && !validCount(forecast[key])) cacheIssues.push(key);
-    }
-    if (forecastSplit !== undefined && (!forecastSplit ||
-        Object.keys(forecastSplit).some(k => !['ttl30mTokens','ttl12hTokens'].includes(k))))
-        cacheIssues.push('cacheWriteTokensDetails');
-    const forecastWrites = forecastSplit == null ? cacheWriteCharges(forecast.cacheWriteTokens ?? 0) :
-        cacheWriteCharges(forecast.cacheWriteTokens, [forecastSplit.ttl30mTokens, forecastSplit.ttl12hTokens]);
-    if (!forecastWrites) cacheIssues.push('cacheWriteTokensDetails');
-    else if (!cacheIssues.length && (forecast.cachedInputTokens ?? 0) +
-        forecastWrites.reduce((sum,[n]) => sum+n,0) > forecast.inputTokens) cacheIssues.push('cache-total');
-    const estimatedAmount = cacheIssues.length ? null : tokenCost(forecast.inputTokens, forecast.outputTokens,
-        forecast.cachedInputTokens ?? 0, forecastWrites);
-    const usageDetails = usage?.input_tokens_details;
-    const nativeWrites = usageDetails?.cache_write_tokens;
-    const nativeSplit = usageDetails?.cache_write_tokens_details;
-    const observedWrites = nativeWrites !== undefined || nativeSplit != null
-        ? cacheWriteCharges(nativeWrites, nativeSplit == null ? undefined : [nativeSplit.ttl_30m_tokens, nativeSplit.ttl_12h_tokens], true)
-        : cacheWriteCharges(usage?.cacheWriteTokens ?? 0);
-    const observedAmount = usage ? tokenCost(usage.input_tokens, usage.output_tokens,
-        usageDetails?.cached_tokens ?? usage.cachedInputTokens, observedWrites) : null;
-    const estimate = validMoney(estimatedAmount) ? estimatedAmount : null;
-    const observed = validMoney(observedAmount) ? observedAmount : null;
-    const outOfRange = [estimatedAmount !== null && estimate === null && 'estimatedTokenCost',
-        observedAmount !== null && observed === null && 'observedTokenCostAtGivenRates'].filter(Boolean);
-    const windows = forecast.minuteWindows;
-    const validWindows = Array.isArray(windows) && windows.length > 0 && windows.every(window =>
-        validCount(window?.modelInputTokens) && validCount(window.modelOutputTokens) &&
-        validCount(window.modelInputTokens + window.modelOutputTokens));
-    const windowPeak = validWindows ? windows.reduce(
-        (peak, window) => Math.max(peak, window.modelInputTokens + window.modelOutputTokens), 0) : null;
-    const explicit = validCount(forecast.tpm) ? forecast.tpm : null;
-
-    const hasWork = forecast.inputTokens > 0 || forecast.outputTokens > 0;
-    const partialRequest=queued && forecast.singleRequest===true && forecast.queueScope==='partition' &&
-        forecast.queuedInputTokens<forecast.inputTokens;
-    const validMeasures = !partialRequest && ['rpm','tpm','queuedInputTokens','tpmHeadroomTokens'].every(key =>
-        forecast[key] === undefined || validCount(forecast[key])) &&
-        (windows === undefined || validWindows) && (!forecast.minuteWindowsCoverPeak || validWindows) &&
-        (!hasWork || forecast.rpm !== 0 && forecast.tpm !== 0 &&
-            !(queued && forecast.inputTokens > 0 && forecast.queuedInputTokens === 0) &&
-            !(forecast.minuteWindowsCoverPeak && windowPeak === 0)) &&
-        (forecast.queueScope === undefined || queued && forecast.queueScope === 'partition' &&
-            validCount(forecast.queuedInputTokens) && forecast.queuedInputTokens > 0);
-    const validPlan = windowValid && !inconsistentTier && !cardInvalid &&
-        (forecast.singleRequest===undefined || typeof forecast.singleRequest==='boolean' && !(forecast.singleRequest && forecast.multiStep)) && !unusedFields.length && !cacheIssues.length && !badCapacity && modeKnown && validMeasures && (forecast.multiStep === undefined || typeof forecast.multiStep === 'boolean') &&
-        (forecast.minuteWindowsCoverPeak === undefined || typeof forecast.minuteWindowsCoverPeak === 'boolean') &&
-        (forecast.sameMinuteAdditionalInputTokens === undefined || validCount(forecast.sameMinuteAdditionalInputTokens));
-    const singleRequest = !queued && !multiple
-        ? forecast.inputTokens + forecast.outputTokens : 0;
-    let baseTpm = null;
-    if ((forecast.tpm == null || explicit !== null) && (windows === undefined || validWindows)) {
-        if (explicit !== null || windowPeak !== null || singleRequest) {
-            baseTpm = Math.max(explicit ?? 0, windowPeak ?? 0, singleRequest);
-        }
-    }
-    const peakScope = !validCount(baseTpm) ? 'unknown' :
-        windowPeak !== null && windowPeak > Math.max(explicit ?? 0, singleRequest) &&
-            forecast.minuteWindowsCoverPeak !== true ? 'window-sample' : singleRequest ? 'single-request' :
-        explicit !== null && (windowPeak ?? 0) <= explicit ? 'explicit-estimate' :
-            validWindows && forecast.minuteWindowsCoverPeak === true ? 'asserted-window-coverage' : 'window-sample';
-    const tpmHeadroom = forecast.tpmHeadroomTokens ?? 0;
-    // Context growth may span minutes. Count only additions outside the supplied peak estimate.
-    const extra = forecast.sameMinuteAdditionalInputTokens ?? 0;
-    const tpmNeeded = validCount(baseTpm) && validCount(tpmHeadroom) && validCount(extra)
-        ? baseTpm + tpmHeadroom + extra : null;
-    const label = value => typeof value === 'string' && Boolean(value.trim());
-    const projectMatches = (scope?.project === null || label(scope?.project)) && capacity.project === scope.project;
-    const modelMatches = scope?.limitGroup == null ? capacity.limitGroup == null && capacity.model === model :
-        label(scope.limitGroup) && scope.limitGroup === capacity.limitGroup;
-    const scopeMatches = label(scope?.organization) && scope.organization === capacity.organization &&
-        projectMatches && modelMatches && mode === capacity.mode;
-    const now = BigInt(Date.now()) * 1000000n;
-    const checkedAt = zonedTime(capacity.checkedAt);
-    const validUntil = zonedTime(capacity.validUntil);
-    const capacityExpired = validUntil !== null && validUntil < now;
-    const method = typeof capacity.sourceMethod === 'string' ? capacity.sourceMethod.trim().toUpperCase() : undefined;
-    const sourceAction = typeof capacity.sourceAction === 'string' ? capacity.sourceAction.trim().toLowerCase() : '';
-    const actions = operationCatalog();
-    const sourceMetadata = Object.hasOwn(actions, sourceAction) ? actions[sourceAction] : undefined;
-    const unknownSource = capacity.sourceAction != null && !sourceMetadata &&
-        !['retrieveresponse', 'inputtokens', 'models', 'responses', 'batch', 'security'].includes(sourceAction);
-    const billingRead = sourceMetadata?.credential === 'openai-admin-api-key';
-    const direct = (capacity.sourceAction == null && capacity.sourceMethod == null) ||
-        (['responses', 'responses.create'].includes(sourceAction) && mode !== 'batch' &&
-            (capacity.sourceMethod == null || method === 'POST'));
-    // Check internal consistency separately from shared model or project scope.
-    const expectedMethod = ({ responses:'POST',retrieveresponse:'GET',models:'GET',inputtokens:'POST',
-        'responses.inputtokens':'POST','vectorstores.search':'POST' })[sourceAction] ??
-        (sourceAction.endsWith('.delete') ? 'DELETE' :
-        ['read','wait','watch','download'].includes(sourceMetadata?.kind) ? 'GET' :
-        ['write','transfer','render','voice'].includes(sourceMetadata?.kind) ? 'POST' : undefined);
-    const methodConflict = Boolean(capacity.sourceMethod != null && (!sourceAction || !method || method !== expectedMethod));
-    const sourceApplies = !['batch','security'].includes(sourceAction) && !billingRead && !unknownSource && !methodConflict &&
-        (capacity.sourceMethod == null || ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) &&
-        (direct || capacity.scopeConfirmed === true);
-    const fresh = Boolean(sourceApplies && label(capacity.source) && checkedAt !== null && validUntil !== null &&
-        checkedAt <= now && validUntil >= now && validUntil >= checkedAt);
-    const priceCheckedAt = zonedTime(pricing?.checkedAt);
-    const priceValidUntil = zonedTime(pricing?.validUntil);
-    const queueNeed = queued && (forecast.queueScope !== 'partition' || partialRequest)
-        ? Math.max(forecast.inputTokens, forecast.queuedInputTokens ?? 0) : forecast.queuedInputTokens;
-    const checks = [
-        ['tpm', remaining(capacity.tpm, capacity.tpmUsed), tpmNeeded],
-        ['rpm', remaining(capacity.rpm, capacity.rpmUsed), forecast.rpm],
-        ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), queueNeed],
-    ].map(([kind, free, need]) => {
-        const numericalFit = free !== null && validCount(need) ? need <= free : null;
-        const canConfirmFit = validPlan && (!deferred || kind==='sharedQueueInputTokens') && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
-        return { kind, free, need: validCount(need) ? need : null, numericalFit,
-            fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
-    });
-    return { model, mode, modelLifecycle:lifetime, ...(cacheIssues.length ? { invalidCacheFields:cacheIssues } : {}),
-        ...(badCapacity ? { capacityIssue:'invalid-capacity' } : {}),
-        planValidation: badCapacity ? 'invalid-capacity' : validPlan ? 'valid' : modeKnown ? 'invalid-forecast' : 'unknown-mode',
-        sameMinuteAdditionalInputTokens: validCount(extra) ? extra : null,
-        currency: matchingPrice ? pricing.currency : null,
-        estimatedTokenCost: estimate, observedTokenCostAtGivenRates: observed,
-        estimateDelta: estimate !== null && observed !== null ? observed - estimate : null,
-        ...(outOfRange.length ? { outOfRange } : {}),
-        ...(usageIssue ? { observedUsageVerification: { state: 'unverified', reason: usageIssue } } : {}),
-        observedTokens: usage ? { input: usage.input_tokens, output: usage.output_tokens,
-            reasoning: usage.output_tokens_details?.reasoning_tokens } : null,
-        ...(unusedFields.length?{unusedFields}:{}),
-        ...(window?{completionWindow:window,tokenDiscountFactor:windowValid && !(deferred && inherited) && !inconsistentTier ? discount:null}:{}),
-        planningWarnings: [
-            ...(partialRequest?['partition-smaller-than-request']:[]),
-            ...(['invalid-date','different-model','date-reached'].includes(lifetime.state) || lifetime.overlapsShutdownDate || lifetime.overlapsWarningDate ||
-                evidence.conflict || lifetime.retirementEvidence?.observationConflict
-                ? ['review-model-lifecycle']:[]),
-            ...(input.expectedFinish!=null && horizon==null ? ['invalid-finish-time']:[]),
-            ...(!windowValid?['unsupported-background-window']:[]),
-            ...(deferred && inherited?['confirm-actual-tier']:[]),
-            ...(inconsistentTier?['service-tier-conflict']:[]),
-            ...(cardInvalid?['invalid-price-card']:[]),
-            ...(transition?['ultrafast-price-transition']:[]),
-            ...(unusedFields.length?['unused-planning-fields']:[]),
-            ...(splitRate && forecast.inputTokens>threshold && estimate==null?[ambiguous?'price-per-request-required':'long-context-rate-required']:[]),
-            ...(['batch','security'].includes(sourceAction)?['specify-source-operation']:[]),
-            ...(!matchingPrice || !(priceCheckedAt !== null && priceValidUntil !== null && priceCheckedAt <= now &&
-                priceValidUntil >= now) ? ['price-unconfirmed'] : []),
-            ...(badCapacity || !scopeMatches || !fresh ? ['capacity-unconfirmed'] : []),
-            ...(methodConflict ? ['source-method-conflict'] : [])
-        ],
-        pricingEvidence: matchingPrice ? { source: pricing.source, checkedAt: pricing.checkedAt, validUntil: pricing.validUntil,
-            fresh: priceCheckedAt !== null && priceValidUntil !== null &&
-                priceCheckedAt <= now && priceValidUntil >= now && priceValidUntil >= priceCheckedAt } : null,
-        peakTpm: { explicit, windowPeak, base: validCount(baseTpm) ? baseTpm : null, scope: peakScope,
-            inputsDisagree: explicit !== null && windowPeak !== null && explicit !== windowPeak ||
-                 (explicit !== null || windowPeak !== null) && singleRequest > Math.max(explicit ?? 0, windowPeak ?? 0),
-            headroom: validCount(tpmHeadroom) ? tpmHeadroom : null },
-        capacityEvidence: Object.keys(capacity).length ? { source: capacity.source, sourceAction: capacity.sourceAction,
-            sourceMethod: capacity.sourceMethod, ...(methodConflict ? { methodConflict, expectedMethod } : {}),
-            checkedAt: capacity.checkedAt, validUntil: capacity.validUntil, organization: capacity.organization,
-            project: capacity.project, model: capacity.model, limitGroup: capacity.limitGroup, mode: capacity.mode,
-            scopeMatches, fresh, expired: capacityExpired,
-            ...(billingRead ? { sourceApplicability: 'billing-only' } :
-                unknownSource ? { sourceApplicability: 'unknown-action' } : {}) } : null,
-        checks, ...(context !== undefined ? { context: estimateContext(context, forecast) } : {}), advisoryOnly: true,
-        note: 'Plan for later model rounds and shared capacity. Scoped fit uses the supplied source and its validity window. Both comparisons are advisory. Token cost excludes separate tool charges.' };
 }
 
 export function benchmark({ cases, runs }) {

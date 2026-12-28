@@ -164,6 +164,14 @@ async function privatePackage(from, cache, opts) {
     from, ...await packageCache(from, cache), ...opts, ci, run
   }));
 }
+export async function portableVerifier(cache) {
+  const pkg =
+    process.platform === 'darwin' && process.arch === 'arm64'
+      ? 'node-bin-darwin-arm64'
+      : 'node-' + (process.platform === 'win32' ? 'win' : process.platform) + '-' + process.arch;
+  const dir = await privatePackage(path.join(codeDir, 'portable-node'), cache, { portable: pkg });
+  return path.join(dir, 'node_modules', pkg, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
+}
 export async function verifier(state) {
   const cache = path.join(state, 'libraries');
   let node = process.execPath;
@@ -173,12 +181,7 @@ export async function verifier(state) {
       if (!path.isAbsolute(override)) throw Error('Verifier Node must be an absolute path');
       node = override;
     } else {
-      const pkg =
-        process.platform === 'darwin' && process.arch === 'arm64'
-          ? 'node-bin-darwin-arm64'
-          : 'node-' + (process.platform === 'win32' ? 'win' : process.platform) + '-' + process.arch;
-      const dir = await privatePackage(path.join(codeDir, 'portable-node'), cache, { portable: pkg });
-      node = path.join(dir, 'node_modules', pkg, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
+      node = await portableVerifier(cache);
     }
     const ver = (await run(node, ['-p', 'process.versions.node'])).trim();
     if (!isCurrentVerifier(ver))

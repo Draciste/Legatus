@@ -39,7 +39,7 @@ execution, delivery and verification visible as separate steps.
 [Background](https://developers.openai.com/api/docs/guides/background) ·
 [Hosted Shell](https://developers.openai.com/api/docs/guides/tools-shell) ·
 [Code Interpreter](https://developers.openai.com/api/docs/guides/tools-code-interpreter) ·
-[Agents API](https://developers.openai.com/api/docs/guides/agents-api)
+[Agents API](https://developers.openai.com/api/docs/guides/agents-api/overview)
 
 Use the historical runs below to practice planning, submitting, monitoring and
 recovering work. The model choices, timings and costs describe those runs.

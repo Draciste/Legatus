@@ -38,11 +38,14 @@ test('scoped pages reject wrong or absent owners throughout the page and preserv
         ['vectorstores.files.list', 'vector_store.file', 'vector_store_id', 'vs_known'],
     ]) {
         const row = { id: 'row_valid', [type === 'message' ? 'type' : 'object']: type, [owner]: id, ...ownerFields };
+        const evidencePage=type==='agent.session.artifact'||type==='agent.session.trace';
+        if(type==='agent.session.artifact')Object.assign(row,{path:'/w/f',created_at:100,turn_id:'turn_known',size_bytes:5});
+        if(type==='agent.session.trace')Object.assign(row,{otlp:{},created_at:100});
         for (const bad of [undefined, { ...row, [owner]: undefined }, { ...row, [owner]: 'wrong_owner' },
             { ...row, [type === 'message' ? 'type' : 'object']: null },
             ...(type === 'message' ? [] : [{ ...row, id: undefined }, { ...row, id: 24 }])]) {
             const before = calls;
-            page = { object: 'list', data: bad ? [row, bad] : [row], last_id: 'row_valid', has_more: true };
+            page = { object: 'list', data: bad ? [row, {...bad,id:bad.id==='row_valid'?'row_bad':bad.id}] : [row], first_id:'row_valid',last_id: bad?'row_bad':'row_valid', has_more: true };
             const result = await invoke(client, { action, id, request });
             assert.equal(calls, before + 1, action);
             assert.equal(result.exit, bad ? 1 : 0, action);
@@ -52,7 +55,7 @@ test('scoped pages reject wrong or absent owners throughout the page and preserv
             } else assert.deepEqual(result.last.data, page);
         }
         for (const field of Object.keys(ownerFields)) {
-            page = { data: [row, { ...row, id: 'other', [field]: 'wrong_scope' }], has_more: true };
+            page = { object:'list',data: [row, { ...row, id: 'other', [field]: 'wrong_scope' }],first_id:'row_valid',last_id:'other', has_more: true };
             assert.equal((await invoke(client, { action, id, request })).exit, 1);
         }
         if (type !== 'message') for (const invalidPage of [
@@ -61,7 +64,7 @@ test('scoped pages reject wrong or absent owners throughout the page and preserv
             page = { ...invalidPage, has_more: true };
             assert.equal((await invoke(client, { action, id, request })).exit, 1);
         }
-        page = { data: [], has_more: false };
+        page = evidencePage?{object:'list',first_id:null,last_id:null,data:[],has_more:false}:{ data: [], has_more: false };
         assert.equal((await invoke(client, { action, id, request })).exit, 0);
     }
 });

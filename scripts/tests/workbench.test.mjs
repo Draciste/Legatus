@@ -322,6 +322,58 @@ test('Workspace keeps admitted runs and distinguishes status and link evidence t
     }
 }));
 
+test('Workspace status consumes original link evidence across restart and never promotes a swapped destination', {skip:pwshTest.skip}, () => fixture(async dir => {
+    const id='agtch_winter', run='apirun_winter', link='https://chatgpt.com/c/winter';
+    const state={object:'workspace_agent.trigger_run',id:run,api_trigger_id:id,status:'completed',error:null,
+        agent_id:'agt_winter',created_at:1760000100,conversation_url:link};
+    let posts=0;
+    async function call(name,data,request,exit=0){
+        const previous=process.exitCode, responses=[],post=!!request.input;
+        try {
+            process.exitCode=0;
+            await runWorkspace('synthetic_workspace_token',{action:post?'workspace.trigger':'workspace.status',
+                id,request,checkpointPath:path.join(dir,name+'.jsonl')},x=>responses.push(x),async(u,opts)=>{
+                    if(opts.method==='POST')posts++;
+                    if(!post)assert.equal(opts.body,undefined);
+                    return Response.json(data,{status:post?202:200});
+                });
+            assert.equal(process.exitCode,exit,name);
+            return responses.at(-1);
+        } finally {process.exitCode=previous;}
+    }
+    const first=await call('one',{agent_trigger_run_id:run,conversation_url:link},{input:'日本'});
+    const second=await call('two',{agent_trigger_run_id:'apirun_second',conversation_url:link+'2'},{input:'druhá'});
+    const find=name=>inventoryJobs(dir,{limit:30}).find(j=>path.basename(j.checkpoint)===name+'.jsonl');
+    const original=find('one').next.request;
+    assert.deepEqual(original.expected,first.receipt.expected);
+    const bound=await call('good',state,original);
+    assert.equal(bound.receipt.conversationLinkVerification,'matched');
+    assert.equal(bound.data.conversation_url,link);
+    assert.equal(bound.receipt.workspaceAnswer,'unavailable-through-status');
+    const req=find('good').next.request;
+    assert.equal(req.expected.created_at,state.created_at);
+    assert.equal(req.expected.agent_id,state.agent_id);
+    for (const [which,patch] of Object.entries({
+        switched:{conversation_url:second.data.conversation_url},changed:{agent_id:'agt_second'},
+        wrong:{created_at:state.created_at+1},missing:{conversation_url:undefined},time:{created_at:-1},
+        dot:{conversation_url:'https://chatgpt.com/a/../c/winter'},bad:{conversation_url:'https://example.org/c/winter'}
+    })) {
+        const received=await call(which,{...state,...patch},req,1);
+        assert.equal(received.data.conversation_url,undefined);
+        assert.equal(received.receipt.resourceStatus,'completed');
+        assert.deepEqual(received.receipt.expected,req.expected);
+    }
+    const retry=find('switched');
+    assert.equal(retry.conversationLinkVerification,'mismatch');
+    assert.deepEqual(retry.next.request,req);
+    assert.equal((await call('recovered',state,retry.next.request)).data.conversation_url,link);
+    const unknown=await call('unknown',state,{run_id:run});
+    assert.equal(unknown.data.conversation_url,undefined);
+    assert.equal(find('unknown').next.request.expected.conversation_sha256,undefined);
+    await call('invalid',state,{...req,expected:second.receipt.expected},1);
+    assert.equal(posts,2);
+}));
+
 test('MCP distinguishes rejected envelopes, missing tools, tool input errors and version fallback', () => fixture(dir => {
     const malformedIds = [null, true, 1.25, 9007199254740992].map(id => ({ jsonrpc: '2.0', id, method: 'ping' }));
     const [, unknown, unnamed, invalidArgs, toolError, unsupportedVersion, ...last] = mcpReplies(dir, [
@@ -329,7 +381,7 @@ test('MCP distinguishes rejected envelopes, missing tools, tool input errors and
         ['tools/call', {}],
         ['tools/call', { name: 'find_action', arguments: [] }],
         ['tools/call', { name: 'find_action', arguments: { query: 'files.list', limit: 0 } }],
-        ['tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } }],
+        ['tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2099-07-28' } }],
         ...malformedIds,
         { jsonrpc: '2.0', id: 'valid', method: 'ping' },
     ], { envelopes: true });
@@ -409,6 +461,15 @@ test('MCP discovery agrees with Czech and English intent and declines incompatib
         assert.equal(actual.matches[0]?.action, expected, query);
         if (!expected) assert.match(actual.guidance, /exact action name/);
     }
+    const [,pilot,schedule]=mcpReplies(dir,[
+        ['tools/call',{name:'find_action',arguments:{query:'responses.pilot',limit:1}}],
+        ['tools/call',{name:'find_action',arguments:{query:'automations.resume',limit:1}}]
+    ]);
+    const first=x=>JSON.parse(x.content[0].text).matches[0];
+    assert.equal(first(pilot).storagePolicy.condition,'request.recoveryProject');
+    assert.equal(first(pilot).mutatesRemoteState,true);
+    assert.equal(first(schedule).startsRemoteWork,false);
+    assert.equal(first(schedule).futureWork.mayRepeat,true);
     const [, denied, allowed, invalid] = mcpReplies(dir, [
         ['tools/call', {name:'find_action',arguments:{query:'delete file',readOnly:true}}],
         ['tools/call', {name:'find_action',arguments:{query:'files.list',readOnly:true}}],
@@ -863,7 +924,7 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     ]);
     assert.equal(replies[0].protocolVersion, '2025-11-25');
     assert.equal(replies[0].serverInfo.name, 'legatus-mcp');
-    assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'list_results', 'update_status', 'review_funding']);
+    assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'list_results', 'update_status', 'review_funding', 'plan_work']);
     const jobs = inventoryJobs(dir,{limit:20},replies[2]);
     const job = jobs.find(job => path.basename(job.checkpoint) === path.basename(checkpoint));
     assert.equal(path.basename(job.checkpoint), path.basename(checkpoint));
@@ -1469,5 +1530,26 @@ test('list_jobs distinguishes an abnormal shell exit, a timeout and a malformed 
             if(reply===more)continuation=got.nextCursor;
         }
         assert.doesNotMatch(p.stdout,/local-only detail/);
+    }
+}));
+
+test('The planner exposes the same local-only evidence through the library, executable and MCP',()=>fixture(async dir=>{
+    const {planWork}=await import('../openai-work-plan.mjs');
+    const plan={action:'responses.create',request:{model:'gpt-6.3-astra',input:'test ě🦉',max_output_tokens:140,service_tier:'default'},
+        scope:{organization:'org-1',project:'proj_example'},forecast:{inputTokens:50,outputTokens:20},freeOnly:true};
+    const filename=path.join(dir,'plán 🦉.json');
+    await writeFile(filename,JSON.stringify(plan,null,2).replaceAll('\n','\r\n'));
+    const direct=await planWork(plan);
+    const child=spawnSync(process.execPath,[fileURLToPath(new URL('../openai-workbench.mjs',import.meta.url)),'work.plan',filename],
+        {env:mcpTestEnv,encoding:'utf8',timeout:15000});
+    assert.equal(child.status,0,child.stderr);
+    const [,reply,bad]=mcpReplies(dir,[plan,{...plan,requestPath:'other.json'}].map(args=>
+        ['tools/call',{name:'plan_work',arguments:args}]));
+    assert.equal(bad.isError,true);
+    assert.equal(direct.state,'blocked');assert.equal(direct.dispatch,false);
+    assert.equal(discover('plan_work',1,{readOnly:true}).matches[0]?.action,'work.plan');
+    for(const result of [JSON.parse(child.stdout),JSON.parse(reply.content[0].text)]){
+        assert.ok(Number.isFinite(Date.parse(result.checkedAt)));
+        assert.deepEqual({...result,checkedAt:null},{...JSON.parse(JSON.stringify(direct)),checkedAt:null});
     }
 }));

@@ -9,6 +9,47 @@ token allowance and an explicit estimate are all needed. Check again
 after 00:00 UTC. An estimated fit cannot guarantee free execution.
 Use [recorded costs](operations.md) separately from credit evidence.
 
+## Test the intended request against a daily allowance
+
+This synthetic example is for a clock at 10:01 UTC on 28 December.
+Save the selected request with a conservative input bound and **one**
+output limit. Use `funding` or the funding input of [work.plan](planning.md)
+before committing funds.
+
+<!-- legatus-example daily -->
+```json
+{
+  "workload":"platform","scope":{"organization":"org-test","project":"proj-test"},
+  "freeOnly":true,"request":{"model":"gpt-6-luna","input":"Hello","max_output_tokens":30},
+  "inputTokens":50,"expectedFinish":"2026-12-28T10:03:00Z",
+  "sharing":{"organization":"org-test","project":"proj-test","tier":"Build",
+    "eligible":true,"enabled":true,"checkedAt":"2026-12-28T10:00:00Z","validUntil":"2026-12-28T10:05:00Z"},
+  "panel":{"organization":"org-test","organizationAfter":"org-test","loaded":true,
+    "label":"Remaining credit","value":"$4.00","currency":"USD","checkedAt":"2026-12-28T10:00:00Z"},
+  "observations":[{"kind":"daily-sharing","source":"panel","modelGroup":"first","unit":"tokens",
+    "available":true,"evidence":"observed","remaining":80,"scopeId":"proj-test",
+    "checkedAt":"2026-12-28T10:00:00Z","validUntil":"2026-12-28T10:05:00Z"}]
+}
+```
+
+An estimate of 80 against 80 gives `estimated-fit`. Add one input token
+and the request exceeds the allowance. An uncertain group, an unlisted
+model, a fine-tune, a tool or a rollover can invalidate the comparison.
+An overrun can make the entire request billable. Use current public terms
+and separate balances for each group. The calculator requires a terms
+refresh after 30 days. It does not enable sharing or reserve funds.
+`freeOnly` returns `blocked` or `review-required` with
+`dispatchAuthorized: false`. Do not copy this local option into an API body.
+
+The host can also supply `preview.organization`, `preview.checkedAt` and
+the optional `offer.claimable_credit_amount_usd` or
+`benefit.period_credit_amount_usd` objects under `preview` from a
+sanitized `preview_api_credit_promo` observation. The `promotion` section
+shows offers and periodic benefits separately from remaining credit.
+A claim or account link requires a separate decision.
+
+## Match work and account
+
 Match the task to the account that will pay for it. Inspect the provider's
 status and the corresponding balance on demand. A grant amount, remaining
 balance, model entitlement, rate limit and permission to launch work are
@@ -41,11 +82,12 @@ incidental API probe only when that endpoint tests the required behavior.
 
 ## Review a Developers panel
 
-As of 16 December 2026 the reliable route to the current API balance is
-OpenAI's signed-in [Billing overview](https://platform.openai.com/settings/organization/billing/overview).
-For an AI, the only partial alternative we have verified is the signed-in
-OpenAI Developers plugin in Codex. We hope OpenAI will offer a supported
-direct read. Check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
+For a current API balance use OpenAI's signed-in
+[Billing overview](https://platform.openai.com/settings/organization/billing/overview).
+As of 28 December 2026 we found no documented public API or CLI balance
+command. The signed-in OpenAI Developers panel in Codex can sometimes
+show a total. We hope OpenAI will add a supported direct check.
+Check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)
 separately for promotional amounts and expiry. Purchased credits can cover
 usage after promotional credit runs out. See [OpenAI's credit terms](https://developers.openai.com/api/docs/guides/chatgpt-api-credits).
 
@@ -55,6 +97,7 @@ Send the following shape to `review_funding` or save it as `funding.json`
 for `node scripts/openai-workbench.mjs funding funding.json`. These are
 synthetic values. The example becomes stale five minutes after the timestamp.
 
+<!-- legatus-example panel -->
 ```json
 {
   "workload": "platform",
@@ -68,6 +111,10 @@ synthetic values. The example becomes stale five minutes after the timestamp.
   }
 }
 ```
+At 10:01 UTC on the example date, the result is `observed` with USD 12.50
+and `freePortion: null`. At 10:06 UTC, the result is `unknown`, with a stale
+panel issue. Run the file as written for a historical check. Replacing just
+its timestamp would make old evidence misleading.
 
 Use stable organization IDs and the real observation time with a zone.
 Include optional `dataAsOf` only when the panel shows its data time. Keep

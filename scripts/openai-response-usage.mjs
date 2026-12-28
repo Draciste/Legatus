@@ -11,7 +11,7 @@ export function rateBands(model, pricing) {
 
 // Sum decimal prices before rounding once. A missing rate for a nonzero
 // component leaves the full price unknown, including for cache writes.
-export function tokenCharge(bill, rates, discount = 1) {
+export function tokenCharge(bill, rates, discount = 1, premium = 0) {
     let sum = 0n, scale = 0;
     for (const [tokens, unit] of bill) {
         if (!count(tokens)) return null;
@@ -26,7 +26,8 @@ export function tokenCharge(bill, rates, discount = 1) {
         if (!Number(String(value)+'e'+(-places))) return NaN;
         sum += value * 10n ** BigInt(scale - places);
     }
-    return Number(String(sum*BigInt(Math.round(discount*10)))+'e-'+(scale+1));
+    if (![0,10,40].includes(premium)) return null;
+    return Number(String(sum*BigInt(Math.round(discount*10))*BigInt(100+premium))+'e-'+(scale+3));
 }
 
 // A raw Responses object reports all three base counts when usage is present.

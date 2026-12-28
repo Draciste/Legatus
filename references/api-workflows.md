@@ -500,7 +500,7 @@ actual media and intended content separately.
   Ask for
   `include = @('file_search_call.results')` when the audit needs retrieved
   passages. Keep a way to consult the original, especially for completeness.
-  [File inputs](https://developers.openai.com/api/docs/guides/pdf-files) · [File Search](https://developers.openai.com/api/docs/guides/tools-file-search)
+  [File inputs](https://developers.openai.com/api/docs/guides/file-inputs) · [File Search](https://developers.openai.com/api/docs/guides/tools-file-search)
 - Treat the SDK download path as ready after the successful publication
   receipt. It includes the transferred SHA-256 and publication evidence.
   Choose an output directory whose path components stay under trusted write
@@ -621,12 +621,14 @@ output without a `call_id` remains available with partial verification.
 
 Use Conversations or compaction for sustained context. Before reusing a
 `responses.compact` result, check `responseOutputVerification` and retain its
-output items in order. The compacted list ends with a single compaction item.
-Keep its `encrypted_content` as opaque provider data. Previous response IDs
+output items in order. Preserve `encrypted_content` as opaque provider
+data. For standalone, triggered and automatic paths use the distinct
+[continuation plans](planning.md). Check any configuration update against
+the requested settings and prior tool set. Previous response IDs
 save transmission, and prior input can still be billable. Consider WebSocket,
 approved tool adapters, or Responses Multi-agent when the work needs their
 specific latency or orchestration features. Use [Agents API](agents-api.md) for
-managed sessions or the [Agents SDK](https://developers.openai.com/api/docs/guides/agents-sdk)
+managed sessions or the [Agents SDK](https://openai.github.io/openai-agents-js/)
 for a custom runtime. The [bundled local MCP](workbench.md#read-only-mcp)
 offers action discovery, checkpoint inventory and saved-result reads.
 A Secure MCP Tunnel serves a different purpose:
@@ -647,10 +649,24 @@ when migrating workflows that still use legacy Evals, prompts or Assistants.
 
 ## Read the evidence behind completion
 
+Offset rules are specific to the provider, annotation type and part.
+Keep historical numbers as recorded. Without the original schema and
+raw data, the source range stays unverified. For JavaScript, slice
+`Array.from(part.text)` to preserve code points. Do not normalize text or
+join parts before checking. File identity, page and other indices follow
+their own contract. A local validation problem does not justify another
+paid request.
+
+For multi-agent work, compare ordered event identities, author, recipient,
+call and result with the terminal record. Preserve output from other agents,
+commentary and refusals separately from the main agent's `final_answer`.
+A captured event alone does not establish a completed synthesis. Check the
+original model, phase and actual result against the user request.
+
 | Observation | What to check next |
 | --- | --- |
 | A stream reached its first terminal event | Check sequence coverage, model, storage, phase, initial prefixes, completed parts and tool results. The reader does not wait for later events. A partial observation cannot prove the whole history. |
-| A message contains text and a suspect citation | Keep the text for inspection. Check the title or filename, file identity, and range against the original text. Legatus checks UTF-16 boundaries and flags ambiguous splits within a surrogate pair. |
+| A message contains text and a suspect citation | Keep text, identifiers and usage. For a Responses `url_citation` count Unicode code points within the original text part, with a zero-based start and an exclusive end. In `a🚀` the full interval is [0,2). Check the URL and read the actual source before crediting the claim. |
 | A tool returned a result | Check its identity, link and typed payload. A nonzero shell exit signals failure. Missing optional patch logs do not establish failure. A call awaiting output still needs attention. |
 | A clock, deadline or video item appears | Time reminders and deadlines are context. Clock calls, video metadata and video reads have separate call and return records. Review unsupported or incomplete payloads before using them. |
 | Several observations disagree about one attempt | Reconcile the original project, resource and terminal result before replay. A later text row cannot clear an earlier failure. |
@@ -663,7 +679,7 @@ It cannot measure recognition quality against the original recording.
 
 ## Model and media transitions
 
-Reviewed 18 December 2026. Recheck [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
+Guide reviewed 28 December 2026. Recheck [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
 and the exact model snapshot when planning. Hosted prompt objects retired
 on 30 November. Replace `prompt.id` with explicit versioned instructions,
 model and input, including in regenerated Batch rows. Keep historical receipts.
@@ -674,7 +690,7 @@ tool. For a fine-tuned model check the base model's lifecycle as well.
 ### Text to speech
 
 The [legacy TTS models](https://developers.openai.com/api/docs/guides/text-to-speech)
-listed in [the migration schedule](https://developers.openai.com/api/docs/deprecations/)
+listed in [the migration schedule](https://developers.openai.com/api/docs/deprecations)
 are scheduled to close on 6 January 2027. Treat the two `1106` snapshots
 as at risk with unconfirmed individual dates. Use `audio.speech.create` only with
 a still available model for that endpoint. Changing its model to a Realtime
@@ -707,11 +723,24 @@ cannot confirm live model access or verbatim reproduction.
 
 For `audio.transcriptions.create` supply `-InputFile` with `model = 'gpt-transcribe'`
 and, for known languages, for example `languages = @('cs','en')`. Omit the
-hint for unknown languages. Avoid sending both `language` and `languages`.
-Keep the distinction between an empty reported list and a missing field.
+hint for unknown languages. For this model use `json` and `languages`.
+Use `language` only with compatible older models. The upload type is inferred
+from the extension. You may set a matching `-InputMediaType` such as
+`audio/wav` for a WAV. In `receipt.transcriptEvidence` an empty language list
+means `unknown` and a missing list means `unreported`. Check the original
+audio for names, numbers and omissions. Rounded duration usage can differ
+from sample duration. Neither proves transcription accuracy.
+For legacy `whisper-1` timestamps use `verbose_json` with
+`timestamp_granularities`. For speaker labels use `gpt-4o-transcribe-diarize`
+with `diarized_json`, including `chunking_strategy = 'auto'` for recordings
+over 30 seconds. The client can precheck this limit for measurable WAV inputs.
+If you send references, match each of up to four speaker names with one
+authorized 2–10 second clip encoded as a data URL.
 Recheck the [transcription guide](https://developers.openai.com/api/docs/guides/speech-to-text)
 before depending on timing or diarization. Check older Whisper and 4o
 transcription snapshots before the January and February 2027 retirements.
+See the [migration calendar](operations.md#check-migrations) and run
+the [media checks](media-sessions.md) before relying on replacements.
 
 For reasoning over [audio](https://developers.openai.com/api/docs/guides/audio-understanding)
 or video in Responses, use a supported user input part, for example

@@ -1,3 +1,4 @@
+import {agentTag, hostedAgentIssue, configurationIssue, userAnswer} from './openai-response-dialogue.mjs';
 import {wellFormed,visibleText,dictionary,urlTarget,encodedData,mediaUrl,videoShape} from './openai-media-values.mjs';
 export {visibleText,urlTarget,mediaUrl};
 import { rasterFormat, verifyImageStructure } from './openai-image-structure.mjs';
@@ -111,7 +112,7 @@ const typed = value => value !== null && typeof value === 'object' && !Array.isA
 export function trackResponseContent({ resumed = false } = {}) {
     const summaries = new Map();
     const parts = new Map();
-    const itemIdentities = new Map();
+    const itemIdentities = new Map(), actors = new Map();
     const finishedItems = new Map();
     const metadata = new Map(), begun = new Set(), prefixes = [];
     function recordPrefix(out, part, p) {
@@ -141,7 +142,7 @@ export function trackResponseContent({ resumed = false } = {}) {
         return digest(normalized);
     }
     function bindItem(output, item) {
-        const fields = ['id', 'type', ...(item.type === 'message' ? ['role', ...(item.phase != null ? ['phase'] : [])] :
+        const fields = ['id', 'type', ...(['agent_message','multi_agent_call','multi_agent_call_output'].includes(item.type) ? ['author','recipient','call_id','action'] : []), ...(item.type === 'message' ? ['role', ...(item.phase != null ? ['phase'] : [])] :
             Object.hasOwn(itemStreamKinds, item.type) ? ['name', 'call_id'] : [])];
         if (!itemIdentities.has(output) && itemIdentities.size >= 4096) { incomplete = true; return; }
         const witness = itemIdentities.get(output) ?? {};
@@ -210,6 +211,15 @@ export function trackResponseContent({ resumed = false } = {}) {
     }
     return {
         observe(event) {
+            for (const tag of [event.agent,event.item?.agent]) {
+                if (tag == null) continue;
+                if (!agentTag(tag)) { issue ??= 'stream-agent-tag'; continue; }
+                const out=event.output_index;
+                if (out==null && event.response) continue; // envelope, not an item
+                if (!index(out) || actors.has(out) && actors.get(out)!==tag.agent_name) issue ??= 'stream-agent-identity';
+                else if (actors.size<4096 || actors.has(out)) actors.set(out,tag.agent_name);
+                else incomplete=true;
+            }
             if (event.type === 'response.created') {
                 if (created) issue ??= 'stream-reopened';
                 created = true;
@@ -328,6 +338,7 @@ export function trackResponseContent({ resumed = false } = {}) {
         },
         verify(response, contiguous = true) {
             if (response.status !== 'completed' || !Array.isArray(response.output)) return { state: 'not-assessed' };
+            for (const [out,name] of actors) if (response.output[out]?.agent?.agent_name!==name) issue ??= 'stream-agent-identity';
             for (const [k,v] of metadata) if (response[k] != null && response[k] !== v)
                 issue ??= 'stream-response-' + k + '-mismatch';
             for(const {o,i,id,proof} of summaries.values()){
@@ -425,7 +436,7 @@ export function hasInvalidCompactionInput(input) {
 const knownOutputs = new Set([
     'current_time_reminder','reasoning_deadline','clock_call','clock_call_output',
     'video_metadata_call','video_metadata_call_output','video_read_call','video_read_call_output',
-    'multi_agent_call', // responses_multi_agent beta, in addition to the SDK union
+    'configuration_update','multi_agent_call','multi_agent_call_output','agent_message',
     'message', 'file_search_call', 'function_call', 'function_call_output',
     'web_search_call', 'computer_call', 'computer_call_output', 'reasoning',
     'program', 'program_output', 'tool_search_call', 'tool_search_output',
@@ -435,7 +446,7 @@ const knownOutputs = new Set([
     'mcp_approval_request', 'mcp_approval_response', 'custom_tool_call', 'custom_tool_call_output'
 ]);
 
-export function responseOutputIssue(response, { allowReplayMessages = false } = {}) {
+export function responseOutputIssue(response, { allowReplayMessages = false, multiAgent = false, request = {} } = {}) {
     if (!response || (response.status !== 'completed' && response.output === undefined)) return;
     if (response.status === 'completed' && response.error != null) return 'output-error-conflict';
     if (response.status === 'completed' && response.incomplete_details != null) return 'output-incomplete-conflict';
@@ -485,8 +496,7 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
         if (item.type === 'message' && (!Array.isArray(item.content) || item.content.some(part => !typed(part) ||
             (!allowReplayMessages && response.status === 'completed' && !['output_text', 'refusal'].includes(part.type)) ||
             (part.type === 'output_text' && (typeof part.text !== 'string' || !wellFormed(part.text) ||
-                (!allowReplayMessages && response.status === 'completed' && part.annotations !== undefined &&
-                (!Array.isArray(part.annotations) || part.annotations.some(a => !citation(a,part.text)))))) ||
+                (response.status === 'completed' && part.annotations !== undefined && !validAnnotations(part)))) ||
             (part.type === 'refusal' && !visibleText(part.refusal))))) return 'output-message-content';
         if (item.type === 'function_call' || item.type === 'custom_tool_call') {
             const custom = item.type === 'custom_tool_call';
@@ -504,6 +514,8 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
             } catch { return 'output-function-call-arguments'; }
         }
     }
+    if (response.status==='completed') return hostedAgentIssue(response.output,multiAgent) ||
+        configurationIssue(response.output,request,allowReplayMessages);
 }
 
 
@@ -554,12 +566,25 @@ export function replayTool(t) {
             'computer','computer_use_preview','programmatic_tool_calling','image_generation','local_shell','shell','tool_search','apply_patch'].includes(t.type);
     }
 }
-function citation(a,text) {
+// Responses URL offsets are zero-based, end-exclusive Unicode code points
+// within this part. Other annotations retain their own index contract.
+export function pointCount(text) {
+    let count = 0;
+    for (const _ of text) count++;
+    return count;
+}
+export function validAnnotations({text,annotations}) {
+    if (!Array.isArray(annotations) || !wellFormed(text)) return false;
+    const points = annotations.some(a => a?.type === 'url_citation') ? pointCount(text) : 0;
+    return annotations.every(a => citation(a,text,points));
+}
+function citation(a,text,points) {
     if (!typed(a)) return false;
     const boundary = n => index(n) && n <= text.length && !/[\uDC00-\uDFFF]/u.test(text[n] ?? '');
     const span = boundary(a.start_index) && boundary(a.end_index) && a.start_index < a.end_index;
     switch(a.type) {
-        case 'url_citation': return span && urlTarget(a.url) && visibleText(a.title);
+        case 'url_citation': return index(a.start_index) && index(a.end_index) &&
+            a.start_index < a.end_index && a.end_index <= points && urlTarget(a.url) && visibleText(a.title);
         case 'container_file_citation': return span && identified(a.container_id) && identified(a.file_id) && visibleText(a.filename);
         case 'file_citation': return visibleText(a.filename) && identified(a.file_id) && boundary(a.index);
         case 'file_path': return identified(a.file_id) && boundary(a.index);
@@ -727,7 +752,7 @@ export function responseHandoffIssue(response) {
 
 // Compare the final answer only, consistently on the stream and on a later GET.
 export function matchesResponseText(output,expected){
-    const answer=output.filter(item=>item.type==='message'&&item.phase!=='commentary').flatMap(item=>item.content);
+    const answer=output.filter(userAnswer).flatMap(item=>item.content);
     return answer.length>0&&answer.every(c=>c.type==='output_text')&&answer.map(c=>c.text).join('').trim()===expected;
 }
 
@@ -747,6 +772,7 @@ export function responseOutputKinds(response,{requireHostedCalls=false}={}) {
             if (item.error != null || ['failed','cancelled','incomplete'].includes(status)) kinds.add('tool-failed');
             else if (item.type === 'mcp_approval_request') kinds.add('approval-required');
             else if (['queued','in_progress','searching','interpreting','generating','calling'].includes(status)) kinds.add('tool-pending');
+            else if (['multi_agent_call','multi_agent_call_output','agent_message'].includes(item.type)) kinds.add('structured');
             else if (hosted?.has(item)) kinds.add(hosted.get(item));
             else if (item.type === 'current_time_reminder' || item.type === 'reasoning_deadline') {
                 if (!identified(item.id) || !(item.type === 'current_time_reminder' ? visibleText(item.current_time) :
@@ -769,7 +795,7 @@ export function responseOutputKinds(response,{requireHostedCalls=false}={}) {
             continue;
         }
         for (const part of item.content) {
-            if (item.phase==='commentary' && part.type==='output_text') continue;
+            if (!userAnswer(item)) continue;
             if (part.type === 'refusal') kinds.add('refusal');
             else if (part.type === 'output_text' && visibleText(part.text)) kinds.add('text');
             else if (part.type !== 'output_text') kinds.add('structured');

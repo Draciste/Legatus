@@ -152,7 +152,8 @@ into the checkpoint. Recheck the file's current availability before using it.
 
 **Upload compatibility.** Our earlier test of a matching MD5 returned HTTP 500
 `complete_upload_failed`. [OpenAI OpenAPI #597](https://github.com/openai/openai-openapi/issues/597)
-was still open on 11 December 2026. That status check did not repeat the upload.
+remained open without comments on 28 December 2026. We checked the tracker
+only. A fresh service test is needed to tell whether this error still occurs.
 Keep `verify_md5` off for `uploads.transfer` and omit `md5` for `uploads.complete`
 until a controlled live test succeeds with an independently computed digest
 and the returned file matches the original bytes. Compare a separate upload
@@ -163,10 +164,11 @@ without MD5 and reconcile uncertain completion before retrying.
 & $jobs $receiptDirectory
 ```
 
-Choose the purpose for the target workflow. The sample uses `assistants`
-because the Uploads API lists it. The Files endpoint has a broader
-documented purpose list. `user_data` completed in a prior live multipart test,
-but does not appear in the published Uploads purpose list.
+The example follows the published Uploads purpose list. `assistants` remains
+a file-purpose value after retirement of the Assistants API. Check the target
+workflow separately. Files supports a broader set of purposes. A prior live
+multipart test completed with `user_data`. That observation does not add
+this value to the documented Uploads contract.
 
 Basic operations `uploads.create`, `uploads.parts.create`, `uploads.complete`
 and `uploads.cancel` remain available. If a transfer stops, check the saved

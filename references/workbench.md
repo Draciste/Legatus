@@ -2,6 +2,8 @@
 
 These helpers operate beside the normal API launcher. Discovery, job hints,
 Batch planning, audit validation, benchmarking and estimation run locally.
+Start with [the action index](action-index.md) and [request planning](planning.md)
+for credentials, pending work and timing.
 Run `node scripts/openai-workbench.mjs catalog` for a compact action list
 generated from the same contracts used by discovery. Each row gives the
 entry point, credential, MCP tool if defined and remote effects. Check the
@@ -139,7 +141,7 @@ bytes must still match the receipt. Legacy receipts without SHA-256
 need a fresh download. Check each returned response for application-level
 quality even when its HTTP status is successful.
 
-For [MCP decisions](https://developers.openai.com/api/docs/guides/tools-connectors-mcp/)
+For [MCP decisions](https://developers.openai.com/api/docs/guides/tools-connectors-mcp)
 supply a single boolean decision for each approval request ID in one input.
 A repeated ID needs review even when the decisions agree. This local check
 cannot certify that a remote approval is current or authorized.
@@ -183,8 +185,8 @@ the proposed retries. The local export stops above 50,000 embedding
 inputs or 200,000,000 bytes. A `vectorNotice` asks you to verify array
 limits with the provider. Token counts for text, currently available
 models and project quotas still need separate checks.
-[OpenAI Batch limits](https://developers.openai.com/api/docs/guides/batch/) ·
-[Embedding inputs](https://developers.openai.com/api/reference/resources/embeddings/methods/create/)
+[OpenAI Batch limits](https://developers.openai.com/api/docs/guides/batch) ·
+[Embedding inputs](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
 
 For a fully completed Responses Batch, [check answers](evaluation.md#batch-answers)
 using `batch.check` with an independent plan. `batches.wait` reports
@@ -507,13 +509,57 @@ Use CLI or file tools when the entire file is needed in one read. The default to
 [Opt-in recovery](continuity.md#recover-by-id) adds a project-scoped API read
 and saves terminal results on disk. Use the launchers to submit API work.
 
-The stdio server supports the `initialize` handshake for MCP `2024-11-05`,
-`2025-03-26`, `2025-06-18` and `2025-11-25`. Supply `clientInfo` and the
-`capabilities` object. The two older versions support batches of up to 32
-entries. `tools/list` returns one page, so start without a continuation cursor.
-A request that explicitly
-declares a newer per-request version gets an unsupported-version response
-with this list. Use a compatible handshake for the local tools.
+### Select an MCP protocol
+
+The local `legatus-mcp` server is independent of the OpenAI Docs MCP
+reference service and remote MCP servers exposed to a model. Local reads
+are the default. The opt-in recovery tool can read selected remote IDs and
+write a private local file. It cannot start a job. A client reading a file
+or checking an ID still needs to verify that the result belongs to its task.
+
+**Per request.** For MCP `2026-07-28` send metadata on each request,
+including the first call. For instance, send the following JSON as **one
+line** on stdio. The result carries `resultType: "complete"` and server
+identity in `_meta`. Inspect `supportedVersions` and `capabilities`, then
+call `tools/list` with the same per-request metadata. You can also start
+directly with `tools/list`. No `initialize` step is needed on this route.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+**Legacy connections.** Use `initialize` with `protocolVersion`,
+`clientInfo` and `capabilities` for `2024-11-05`, `2025-03-26`,
+`2025-06-18` or `2025-11-25`. Read the selected version before sending
+`notifications/initialized`. A newer requested version on this path can
+select `2025-11-25`. The two oldest versions accept batches of up to 32
+entries. The tool list is a single page. Unsupported per-request versions
+return `-32022` with the requested and supported values. Missing required
+capabilities return `-32021`. Do not rely on a client automatically falling
+back to legacy initialization.
+
+**Optional persistent Tasks.** Configure checkpoints and point
+`LEGATUS_MCP_TASK_DIR` to an existing absolute private directory, separate
+from both the checkpoint and result trees. Use its physical path. Use mode
+0700 on Unix or an equivalent private ACL on Windows. Dedicate the directory
+to one trust boundary. A client's declared name cannot authenticate it.
+
+When advertised by `server/discover`, include
+`{"extensions":{"io.modelcontextprotocol/tasks":{}}}` in the client
+capabilities on each participating request. `list_jobs` can now yield
+`resultType: "task"`. Poll `tasks/get` with its `taskId`, observing
+`pollIntervalMs`. The terminal response includes the tool result or task
+error. Check the tool's `isError` too. `tasks/cancel` applies to a local
+read. The server requests no further input. Omit the extension for an
+inline read. The legacy `task` parameter and `tasks/result` belong to the
+older protocol.
+
+The modern server allows two active reads per process. A task is readable
+for two minutes from creation across restarts with the same directories.
+Expired records are collected by the running server or on next startup.
+Store accepted provider IDs independently. A cursor from a prior process
+can expire before the next page. Start a new inventory if necessary.
+[Connection and recovery tests](../scripts/tests/mcp-modern.test.mjs)
 
 When capturing a direct PowerShell child as UTF-8 on Windows, set its console
 encoding before running a launcher or inventory. The default follows the
@@ -659,7 +705,7 @@ request above 272,000 input tokens uses the long rate for the entire call.
 Count cache hits toward the threshold. Include matching rates for cached
 reads, cache writes and output. Supply `pricing.longPerMillion` alongside
 `pricing.perMillion`. Missing rates for a used component leave the cost
-unknown. Check [current prices](https://developers.openai.com/api/docs/pricing/).
+unknown. Check [current prices](https://developers.openai.com/api/docs/pricing).
 For an additional model with two schedules supply `pricing.longThresholdTokens`
 and both rate cards. The threshold is fixed for the built-in families.
 
