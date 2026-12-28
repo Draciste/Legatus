@@ -219,6 +219,7 @@ async function recordAttempt(home, operation, version, action) {
   try {
     await save(result.state, {
       version: result.version,
+      ...(result.direction?{from:result.from,to:result.to,direction:result.direction,rollbackHold:result.rollbackHold,selectionId:result.selectionId}:{}),
       health: result.health,
       selection: await selected(home)
     });
@@ -370,8 +371,14 @@ async function stageSigned(version, dir, state) {
     })
   );
 }
-export async function rollback(home, { smoke = qualify, probe = probeEntries } = {}) {
+export async function rollback(home, { smoke = qualify, probe = probeEntries, expect, selection } = {}) {
   const stored = await at('read-selection', () => marker(home));
+  // Check under the caller's installation lock, before even changing the journal.
+  if ((expect!==undefined && expect!==stored.active) ||
+      (selection!==undefined && selection!==stored.selectionId))
+    throw fault('SELECTION_CHANGED','The selected installation has changed. Check update status before retrying rollback.');
+  if(stored.previous && (!stored.active || stored.previous===stored.active))
+    throw Error('A rollback needs two distinct qualified releases.');
   return recordAttempt(home, 'rollback', stored.previous, async (save, id) => {
     if (!stored.previous) throw Error('No qualified previous release is recorded');
     const target = path.join(home, 'releases', stored.previous);
@@ -394,6 +401,9 @@ export async function rollback(home, { smoke = qualify, probe = probeEntries } =
     );
     return {
       state: 'rolled-back',
+      from:stored.active, to:stored.previous,
+      direction:compare(stored.previous,stored.active)<0?'downgrade':'upgrade',
+      selectionId:id, rollbackHold:true,
       version: stored.previous,
       previous: stored.active,
       autoPaused: true,
@@ -401,6 +411,30 @@ export async function rollback(home, { smoke = qualify, probe = probeEntries } =
     };
   });
 }
+export const bootstrapFiles = Object.freeze([
+  'cli.mjs',
+  'core.mjs',
+  'diagnostics.mjs',
+  'inventory.mjs',
+  ...(product.name === 'DevAiAye' ? ['native-inventory.mjs'] : []),
+  'managed.mjs',
+  'process.mjs',
+  'verifier-cache.mjs',
+  'verifier-files.json',
+  'product.mjs',
+  'schedule.mjs',
+  'stage.mjs',
+  'verify.mjs',
+  'launch.mjs',
+  'notice.mjs',
+  'decisions.mjs',
+  'github-root.json',
+  'package.json',
+  'package-lock.json',
+  'portable-node/package.json',
+  'portable-node/package-lock.json',
+  'contract.json'
+]);
 export async function bootstrap(to, requested) {
   if (!to || !path.isAbsolute(to)) throw Error('Use install --to with an absolute, new user-owned directory');
   const parent = await at('locate-installation-parent', () => realpath(path.dirname(to))),
@@ -446,28 +480,7 @@ export async function bootstrap(to, requested) {
       const folder = path.join(home, 'bootstrap');
       await at('install-stable-launcher', async () => {
         await mkdir(path.join(folder, 'portable-node'), { recursive: true, mode: 0o700 });
-        for (const name of [
-          'cli.mjs',
-          'core.mjs',
-          'diagnostics.mjs',
-          'inventory.mjs',
-          ...(product.name === 'DevAiAye' ? ['native-inventory.mjs'] : []),
-          'managed.mjs',
-          'process.mjs',
-          'product.mjs',
-          'schedule.mjs',
-          'stage.mjs',
-          'verify.mjs',
-          'launch.mjs',
-          'notice.mjs',
-          'decisions.mjs',
-          'github-root.json',
-          'package.json',
-          'package-lock.json',
-          'portable-node/package.json',
-          'portable-node/package-lock.json',
-          'contract.json'
-        ]) {
+        for (const name of bootstrapFiles) {
           await atomicBytes(path.join(folder, name), await readFile(path.join(codeDir, name)));
         }
         await atomicBytes(path.join(home, 'launch.mjs'), await readFile(path.join(codeDir, 'launch.mjs')));

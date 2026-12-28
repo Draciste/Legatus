@@ -45,6 +45,50 @@ function ConvertTo-OpenAiDelegationRequest([Collections.IDictionary]$Request, [r
     $wire
 }
 
+# Retain a digest, never the submitted prompt, field names or schema body.
+function Get-OpenAiStrictSchemaDigest([Text.Json.JsonElement]$Root) {
+    $text = [Text.Json.JsonElement]::new()
+    $format = [Text.Json.JsonElement]::new()
+    $field = [Text.Json.JsonElement]::new()
+    if ($Root.TryGetProperty('text',[ref]$text) -and $text.ValueKind -eq 'Object' -and
+        $text.TryGetProperty('format',[ref]$format) -and $format.ValueKind -eq 'Object' -and
+        $format.TryGetProperty('type',[ref]$field) -and $field.ValueKind -eq 'String' -and $field.GetString() -ceq 'json_schema' -and
+        $format.TryGetProperty('strict',[ref]$field) -and $field.ValueKind -eq 'True') {
+        if (!$format.TryGetProperty('schema',[ref]$field) -or $field.ValueKind -ne 'Object') { return 'invalid' }
+        Assert-OpenAiJsonMembers $field
+        return Get-OpenAiDelegationRequestFingerprint $field.GetRawText() 'json_schema' 'strict'
+    }
+}
+
+function Get-OpenAiQueueChecks([Collections.IDictionary]$Current, [Collections.IDictionary]$Result) {
+    $receipt = $Result.receipt
+    $expected = $Current['strictSchemaSha256']
+    $observed = $Result['strictSchemaSha256']
+    $claim = $receipt['schemaVerification']
+    $reasons = [Collections.Generic.List[string]]::new()
+    $schema = if ($expected -or $observed -or $null -ne $claim) {
+        $state = if ($expected -and ($expected -cnotmatch '\A[0-9A-F]{64}\z' -or ($observed -and $expected -cne $observed))) {
+            'schema-conflict'
+        } elseif (!$expected -or ($receipt.action -ceq 'responses.retrieve' -and !$observed)) {
+            'unbound'
+        } elseif ($claim -is [Collections.IDictionary] -and $claim['state'] -cin
+            'matches-checked-subset','mismatch','invalid-or-unverified-json','unsupported','refused','incomplete','unverified') {
+            $claim['state']
+        } else { 'not-reported' }
+        if ($state -ceq 'schema-conflict') { $reasons.Add($state) }
+        elseif ($state -cne 'matches-checked-subset') { $reasons.Add('schema-'+$state) }
+        $source = if ($receipt.action -ceq 'responses.create' -and $expected) { 'request' }
+                  elseif ($observed) { 'provider-echo' }
+                  else { 'unavailable' }
+        @{state=$state; scope='local-structural-subset'; source=$source}
+    }
+    if ($receipt['nextStep'] -in 'review','blocked' -or $receipt['responseCompletion'] -eq 'review-required') { $reasons.Add('receipt-review') }
+    if ($receipt['toolEvidence'] -is [Collections.IDictionary] -and $receipt.toolEvidence['state'] -eq 'review') { $reasons.Add('tool-evidence') }
+    if ($receipt['responseOutputKinds'] -ccontains 'empty') { $reasons.Add('empty-output') }
+    if ($receipt['responseOutputKinds'] -ccontains 'refusal') { $reasons.Add('refusal') }
+    @{schema=$schema; reasons=$reasons.ToArray()}
+}
+
 function Get-OpenAiResponseVerification([Collections.IDictionary]$Receipt, [string]$Facet) {
     $verification = $Receipt['response' + $Facet + 'Verification']
     $legacyIssue = $Receipt['response' + $Facet + 'Issue']
@@ -102,7 +146,8 @@ function Get-OpenAiResponseObservation([string]$Wire) {
         } else { 'not-reported' }
         if ($receipt['storeVerification'] -ceq 'conflicting') { $storage = 'conflicting' }
         @{ id=$id; status=$status; storage=$storage; terminal=$status -cin 'completed','failed','incomplete','cancelled'
-           receipt=$receipt; error=$failure; executionSettings=(Get-OpenAiExecutionSettings $data) }
+           receipt=$receipt; error=$failure; executionSettings=(Get-OpenAiExecutionSettings $data)
+           strictSchemaSha256=(Get-OpenAiStrictSchemaDigest $data) }
     } finally { $document.Dispose() }
 }
 

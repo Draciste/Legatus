@@ -101,6 +101,10 @@ test('Timed captions preserve lexical boundaries and validate across segments in
             assert.throws(()=>render(source,...parts),/differs|boundary/);
         assert.match(render('Město   Praha','Město  Praha').content,/Město Praha/);
         assert.equal(render('東京','東','京').cues,2);
+        assert.throws(()=>render('😍','\ud83d','\ude0d'),/caption/);
+        assert.throws(()=>render('\ud83d','\ud83d'),/caption/);
+        assert.throws(()=>captions({format,transcript:{text:'yes',duration:1,segments:[{start:0,end:1,text:'yes',speaker:'\ud83d'}]}}),/caption/);
+        assert.match(Buffer.from(render('Řeč 😍','Řeč','😍').content).toString('utf8'),/😍/);
         assert.equal(render('Ahoj!','Ahoj','!').cues,2);
         assert.equal(render('now here','now','here').cues,2);
     }
@@ -148,4 +152,62 @@ test('discovery separates denied writes, positive reads and workload setup in bo
         }
     }
     assert.equal(discover('smazat soubor').matches[0].action,'files.delete');
+});
+
+test('strict audio replay stays local, pins actual input and cannot pass on a missing decoder',async t=>{
+    const {verifyAudio}=await import('../openai-audio-check.mjs');
+    const {createHash}=await import('node:crypto');
+    const dir=await mkdtemp(join(tmpdir(),'legatus-řeč-'));
+    const file=join(dir,'東京.wav');
+    const payload=Buffer.from('00110023','hex');
+    const sha256=createHash('sha256').update(payload).digest('hex');
+    const prior=process.env.LEGATUS_FFMPEG_EXECUTABLE;
+    t.after(async()=>{
+        if(prior===undefined)delete process.env.LEGATUS_FFMPEG_EXECUTABLE;
+        else process.env.LEGATUS_FFMPEG_EXECUTABLE=prior;
+        await rm(dir,{recursive:true,force:true});
+    });
+    process.env.LEGATUS_FFMPEG_EXECUTABLE=join(dir,'not-installed.exe');
+    await writeFile(file,payload);
+    const plan={file,format:'pcm',sha256};
+    const x=await verifyAudio(plan);
+    assert.deepEqual([x.bytes,x.sha256,x.playback.state,x.state,x.contentVerified],[4,sha256,'not-requested','structure-only',false]);
+    const y=await verifyAudio({...plan,decode:true});
+    assert.equal(y.state,'review');
+    assert.equal(y.playback.state,'unavailable');
+    await assert.rejects(verifyAudio({...plan,command:'arbitrary'}));
+    await writeFile(file,Buffer.from('00110024','hex'));
+    await assert.rejects(verifyAudio(plan),/digest/);
+    await writeFile(file,Buffer.from([1]));
+    await assert.rejects(verifyAudio({file,format:'pcm'}));
+});
+
+test('server frames and audio are compared with metadata for the exact source even after the displayed limit',async()=>{
+    const {observeResponse}=await import('../openai-observations.mjs');
+    const common={call_id:'read',execution:'server',status:'completed'};
+    const read={...common,id:'video',type:'video_read_call',file_id:'file_01',start_seconds:0,end_seconds:90,modalities:['frames']};
+    const frames=Array.from({length:129},(_,i)=>({timestamp_seconds:i===128?45:i/10}));
+    const output={...common,id:'observed',type:'video_read_call_output',output:{frames}};
+    const meta={type:'video_metadata_call',execution:'server',call_id:'meta',id:'meta_01',file_id:'file_01'};
+    const reply={type:'video_metadata_call_output',execution:'server',call_id:'meta',id:'meta_02',
+        output:{duration_seconds:20,has_audio:false,width:160,height:90}};
+    const check=(...output)=>{const r={};observeResponse(r,{output},{});return r.toolEvidence;};
+    const past=check(read,output,meta,reply);
+    assert.equal(past.state,'review');
+    assert.equal(past.ranges[0].frameTimesTruncated,true);
+    assert.deepEqual(past.videoCalls[0].issues,['video-frame-past-duration']);
+    assert.equal(past.videoCalls[1].state,'observed');
+    for(const result of [check(read,output),check(read,output,{...meta,file_id:'file_02'},reply),
+        check(meta,{...reply,output:{...reply.output,duration_seconds:45}},read,output)]){
+        assert.equal(result.state,'observed');
+        assert.equal(result.fullVideoCoverage,false);
+    }
+    for(const [a,b,reason] of [[{...read,file_id:undefined,video_id:'vid_01'},output,'video-source'],
+        [read,{...output,error:{code:'broken'}},'video-error'],[read,{...output,execution:'client'},'video-execution'],
+        [{...read,modalities:['audio']},{...output,output:{audio:{start_seconds:10}}},'video-audio-absent']]){
+        const v=check(a,b,meta,reply);
+        assert.equal(v.state,'review');
+        assert.equal(v.videoCalls[0].resultObserved,true);
+        assert.ok(v.videoCalls[0].issues.includes(reason));
+    }
 });

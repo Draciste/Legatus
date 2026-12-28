@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import {metadataBytes, json, atomic, context, lock, day} from './update/core.mjs';
 import {balanceCapabilities} from './openai-funding.mjs';
-import {reviewRecipes} from './openai-review.mjs';
+import {reviewRecipes,bundledShutdown,retirementSnapshot} from './openai-review.mjs';
 import {exactZonedTime} from './openai-json.mjs';
 
 const valid=s=>typeof s==='string' && /^[a-zA-Z0-9][\w.-]{0,126}$/.test(s);
@@ -94,9 +94,32 @@ export async function watchRecipes({recipes,defer},dir,now=Date.now()) {
 }
 
 const noticeKey=(r,code,date)=>JSON.stringify([r.id,r.model,r.endpoint,r.service_tier,r.projectTier,r.region,code,date]);
+// Keep the newest usable observation distinct from a conservative planning
+// date. A failed refresh or future clock cannot erase a bundled warning.
+const retirementSource=Symbol('Legatus retirement source');
+function datesFor(model,cache,now){
+    const bundledDate=bundledShutdown(model);
+    const observed=Object.hasOwn(cache?.dates??{},model)?cache.dates[model]:null;
+    const publicDate=iso(observed)?observed:null;
+    const observedAt=Number.isSafeInteger(cache?.at)&&cache.at>0?cache.at:null;
+    const freshness=!publicDate?(observed==null?'missing':'invalid') :
+        !observedAt?'undated':observedAt>now?'future':cache.error?'refresh-failed':
+        !current(observedAt,now,2*day)||bundledDate&&observedAt<Date.parse(retirementSnapshot)?'stale':'fresh';
+    const fresh=freshness==='fresh';
+    const effectiveDate=fresh?publicDate:bundledDate;
+    const warningDate=effectiveDate&&bundledDate?([effectiveDate,bundledDate].sort()[0]):effectiveDate;
+    return {snapshot:retirementSnapshot,bundledDate,publicDate,observedAt,
+        freshness,conflict:!!(publicDate&&bundledDate&&publicDate!==bundledDate),
+        source:fresh?'public':bundledDate?'bundled':publicDate?'last-known':'unknown',effectiveDate,warningDate};
+}
+
+export function planningDates(plan) {
+    return plan[retirementSource]??datesFor(plan.model,null,Date.now());
+}
+
 export async function modelWarnings(dir,cache,now=Date.now()) {
     const watch=await json(path.join(dir,noticeFile),{recipes:[]});
-    const fresh=current(cache?.at,now,2*day)&&!cache.error;
+    const fresh=current(cache?.at,now,2*day)&&cache.at>0&&!cache.error;
     if(!Array.isArray(watch.recipes)||watch.recipes.length>512||![undefined,2].includes(watch.version))
         throw Error('Bad watchlist.');
     const checked=watch.recipes.length?reviewRecipes({recipes:watch.recipes,asOf:new Date(now).toISOString()}).recipes:[];
@@ -104,11 +127,12 @@ export async function modelWarnings(dir,cache,now=Date.now()) {
         const {id,model}=recipe;
         if(!valid(model)||!valid(id))throw Error('Bad watchlist.');
         const issues=checked[index].issues.slice();
-        const date=Object.hasOwn(cache?.dates??{},model)?cache.dates[model]:null;
-        if(iso(date)){
+        const evidence=datesFor(model,cache,now);
+        const date=evidence.effectiveDate??evidence.publicDate;
+        if(date){
             const at=issues.findIndex(x=>x.code==='model');
-            const change={code:'model',date,zone:'Z',source:fresh?'public':'last-known',
-                timing:now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'};
+            const change={...issues[at],code:'model',date,zone:'Z',source:evidence.source,retirementEvidence:evidence,
+                timing:!evidence.effectiveDate?'unknown':now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'};
             if(at>=0)issues[at]=change;else issues.unshift(change);
         }
         const notices=issues.map(issue=>{
@@ -128,11 +152,14 @@ export async function withLifecycle(input,dir,now=Date.now()) {
     dir??=(await context()).stateDir;
     const data=await json(path.join(dir,'cache.json'),{}).catch(()=>({}));
     const watch=data.platform;
-    if(!current(watch?.at,now,2*day)||watch.error)return input;
     function enrich(plan){
-        if(plan?.modelObservation!=null||!valid(plan?.model))return plan;
-        const date=watch.dates?.[plan.model];
-        return iso(date)?{...plan,modelObservation:{id:plan.model,shutdown_date:date}}:plan;
+        if(!valid(plan?.model))return plan;
+        const evidence=datesFor(plan.model,watch,now);
+        // Keep explicit observations (including a reported null) intact.
+        // Never promote untrusted JSON to evidence from a local cache refresh.
+        return {...plan,[retirementSource]:evidence,
+            ...(!Object.hasOwn(plan,'modelObservation')&&evidence.source==='public'?
+                {modelObservation:{id:plan.model,shutdown_date:evidence.effectiveDate}}:{})};
     }
     return Array.isArray(input?.requests)&&input.requests.length<=10000?
         {...input,requests:input.requests.map(enrich)}:enrich(input);

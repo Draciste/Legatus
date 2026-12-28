@@ -251,10 +251,16 @@ function Read-Checkpoint([IO.FileInfo]$File) {
                 @('artifactVerification', 'artifactVerification'),
                 @('containerId', 'containerId'), @('containerFileId', 'containerFileId'),
                 @('uploadId', 'uploadId'), @('partId', 'partId'), @('fileId', 'fileId'),
+                @('fileStatus', 'fileStatus'), @('uploadClockWarning','uploadClockWarning'),
+                @('fileClockWarning','fileClockWarning'), @('fileStatusNotice','fileStatusNotice'),
                 @('localSourceSha256', 'sourceSha256'),
                 @('workspaceTriggerId', 'workspaceTriggerId'), @('workspaceRunId', 'workspaceRunId'),
                 @('workspaceStatusIssue', 'workspaceStatusIssue'), @('workspaceErrorCode', 'workspaceErrorCode'),
                 @('conversationLinkVerification', 'conversationLinkVerification'),
+                @('modelVerification','modelVerification'), @('historyVerification','historyVerification'),
+                @('historyIssue','historyIssue'), @('previousResponseRequested','previousResponseRequested'),
+                @('previousResponseObserved','previousResponseObserved'), @('conversationRequested','conversationRequested'),
+                @('conversationObserved','conversationObserved'),
                 @('idempotencyKey', 'idempotencyKey'), @('liveSessionId', 'liveSessionId'),
                 @('liveCloseReason', 'liveCloseReason', 'closeReason'),
                 @('originalResponseId','originalResponseId'), @('continuationResponseId','continuationResponseId'),
@@ -426,6 +432,16 @@ function Read-Checkpoint([IO.FileInfo]$File) {
             if (($sequence -is [int] -or $sequence -is [long]) -and $sequence -ge 0) {
                 $snapshot.sequenceNumber = $sequence
             }
+            if ($row['reviewConfiguration'] -is [bool] -and $row['reviewConfiguration'] -and
+                $row['agentConfiguration'] -is [Collections.IDictionary]) {
+                $snapshot.configurationReview = $true
+            }
+            if ($row['sessionBudgetReview'] -is [Collections.IDictionary] -or
+                ($row['sessionBudget'] -is [Collections.IDictionary] -and (
+                    $row.sessionBudget['consumptionState'] -cin 'invalid','over-limit' -or
+                    $row.sessionBudget['verification'] -cin 'mismatch','not-reported'))) {
+                $snapshot.sessionBudgetReview = $true
+            }
             foreach ($key in 'evaluation','schemaVerification','messageVerification','searchQueryVerification','toolEvidence') {
                 if ($row[$key] -is [Collections.IDictionary]) {
                     $observation = Get-ReceiptField $row[$key] @('state')
@@ -567,6 +583,11 @@ if ($IsWindows) {
     throw 'Cannot identify the checkpoint directory for paging. Use a local filesystem with stable device and inode values.'
 }
 $binding = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($scope)))
+function Stop-StaleJobPage([string]$Message) {
+    $errorObject = [IO.InvalidDataException]::new($Message)
+    $errorObject.Data['LegatusSourceChanged'] = $true
+    throw $errorObject
+}
 $afterTicks = 0L
 $afterName = ''
 if ($Cursor) {
@@ -575,14 +596,14 @@ if ($Cursor) {
     $cut = $decoded.IndexOf([char]10)
     if ($cut -le 0 -or ![long]::TryParse($decoded.Substring(0,$cut),[ref]$afterTicks)) { throw 'Invalid job cursor.' }
     $rest = $decoded.Substring($cut+1)
-    if (!$rest.StartsWith("$binding`n",[StringComparison]::Ordinal)) { throw 'Invalid job cursor. Restart pagination for this directory.' }
+    if (!$rest.StartsWith("$binding`n",[StringComparison]::Ordinal)) { Stop-StaleJobPage 'Invalid job cursor. Restart pagination for this directory.' }
     $afterName = $rest.Substring($binding.Length+1)
     if (!$afterName -or $afterTicks -lt 0 -or $afterTicks -gt [datetime]::MaxValue.Ticks) { throw 'Invalid job cursor.' }
 }
 [IO.FileInfo[]]$files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Force |
     Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
 if ($Cursor -and !($files | Where-Object { [string]::Equals($_.Name,$afterName,[StringComparison]::Ordinal) -and $_.LastWriteTimeUtc.Ticks -eq $afterTicks })) {
-    throw 'Invalid job cursor. The boundary changed. Restart pagination.'
+    Stop-StaleJobPage 'Invalid job cursor. The boundary changed. Restart pagination.'
 }
 [Array]::Sort($files,[Comparison[IO.FileInfo]]{
     param($left,$right)
@@ -621,6 +642,7 @@ $jobs = @(foreach ($file in $files) {
 })
 if ($WithNext) {
     foreach ($job in $jobs) {
+        $accepted = $null
         $remoteId = $null
         $operation = $null
         $parameters = $null
@@ -648,6 +670,7 @@ if ($WithNext) {
                     else { 'verify_remote' }
                 $hint = 'Confirm current Batch status, then use batches.wait to collect output and error files.'
             } elseif ($response) {
+                $accepted = $response
                 $remoteId = $response
                 if (($job.PSObject.Properties['storeRequested'] -and $job.storeRequested -eq $false) -or
                     ($job.PSObject.Properties['storeObserved'] -and $job.storeObserved -eq $false)) {
@@ -674,6 +697,7 @@ if ($WithNext) {
                     $hint = 'Inspect steering and response IDs. The original connection cannot be resumed. Do not automatically replay.'
                 }
             } elseif ($session) {
+                $accepted = $session
                 $remoteId = $session
                 $operation = 'sessions.retrieve'
                 $hint = 'Verify the original session and check for required actions.'
@@ -687,7 +711,11 @@ if ($WithNext) {
                 $operation = 'sessions.list'
                 $parameters = @{ metadata = @{ job_ref = $job.daybreak.jobRef } }
                 $hint = 'Look for the original session in the same project using this job reference.'
-            } elseif ($job.operation -clike 'workspace.*' -and $job.PSObject.Properties['workspaceTriggerId'] -and $job.PSObject.Properties['workspaceRunId']) {
+            } elseif ($job.operation -cin 'workspace.trigger','workspace.status' -and
+                $job.PSObject.Properties['workspaceTriggerId'] -and $job.PSObject.Properties['workspaceRunId'] -and
+                $job.workspaceTriggerId -is [string] -and $job.workspaceTriggerId -cmatch '\Aagtch_[A-Za-z0-9_-]{1,240}\z' -and
+                $job.workspaceRunId -is [string] -and $job.workspaceRunId -cmatch '\Aapirun_[A-Za-z0-9_-]{1,235}\z') {
+                $accepted = $job.workspaceRunId
                 $remoteId = $job.workspaceTriggerId
                 $operation = 'workspace.status'
                 $parameters = @{ run_id = $job.workspaceRunId }
@@ -708,9 +736,13 @@ if ($WithNext) {
             $field = $job.PSObject.Properties[$_]
             $field -and $field.Value.state -eq 'unverified'
         }).Count -gt 0
+        $unverifiedResponse = $unverifiedResponse -or
+            ($job.PSObject.Properties['responseOutputKinds'] -and @($job.responseOutputKinds | Where-Object { $_ -cin 'empty','refusal' }).Count -gt 0) -or
+            ($job.PSObject.Properties['schemaVerificationState'] -and $job.schemaVerificationState -cne 'matches-checked-subset') -or
+            ($job.PSObject.Properties['toolEvidenceState'] -and $job.toolEvidenceState -ceq 'review')
         $reviewTools = $job.PSObject.Properties['responseOutputKinds'] -and
             @($job.responseOutputKinds | Where-Object { $_ -cin 'approval-required','tool-failed','tool-pending','tool-unverified','tool-call' }).Count -gt 0
-        $executionReview = $job.PSObject.Properties['operation'] -and $job.operation -cin 'responses.create','responses.multiagent.create','sessions.create' -and (
+        $executionReview = $job.PSObject.Properties['operation'] -and $job.operation -cin 'Responses','responses.create','responses.multiagent.create','sessions.create' -and (
             ($job.PSObject.Properties['requestedModel'] -and
                 (!$job.PSObject.Properties['reportedModel'] -or $job.reportedModel -cne $job.requestedModel)) -or
             ($job.PSObject.Properties['requestedEffort'] -and
@@ -718,6 +750,10 @@ if ($WithNext) {
         if ($job.PSObject.Properties['storageVerification'] -and $job.storageVerification -eq 'conflicting') {
             $category = 'review_storage'
             $hint = 'Storage evidence conflicts with the original request. Inspect the same Response ID before considering any new work.'
+        } elseif ($job.PSObject.Properties['historyIssue'] -or
+            ($job.PSObject.Properties['historyVerification'] -and $job.historyVerification -eq 'conflicting')) {
+            $category = 'review_history'
+            $hint = 'Reconcile the parent or conversation of the original Response. Do not retry automatically.'
         } elseif ($reviewTools -and $job.state -ceq 'conflicting_recovery_evidence') {
             $category = 'reconcile'
             $hint = 'Conflicting checkpoint evidence includes unresolved tool observations. Reconcile the original attempt before any new request.'
@@ -732,11 +768,31 @@ if ($WithNext) {
             $category = 'review_action_effect'
             $hint = 'Check the recorded resource again if needed. The observed state did not confirm the requested effect.'
         }
-        if ($operation -and $category -eq 'reconcile' -and $executionReview) {
+        if ($operation -and $job.PSObject.Properties['sessionBudgetReview']) {
+            $category = 'review_budget'
+            $hint = 'Check the reported spending and limit before further paid work. A verdict cannot clear this warning.'
+        } elseif ($operation -and $job.PSObject.Properties['configurationReview']) {
+            $category = 'review_configuration'
+            $hint = 'Check the session configuration against the original request before using this result.'
+        } elseif ($operation -and $category -eq 'reconcile' -and $job.PSObject.Properties['evaluationState'] -and $job.evaluationState -cne 'pass') {
+            $category = 'review_evaluation'
+            $hint = 'Reconcile the current turn and its evaluation before using a result.'
+        }
+        if ($executionReview) { $job | Add-Member -NotePropertyName executionReview -NotePropertyValue $true }
+        if ($executionReview -and (($operation -and $category -eq 'reconcile') -or
+            ($remoteId -and !$operation -and $category -eq 'review_response' -and !$unverifiedResponse))) {
             $category = 'review_execution'
             $hint = 'Model or effort was different or unreported. Check the original ID and any model alias before relying on this result. Do not resubmit on that basis.'
+            if (!$operation) {
+                $accepted = $remoteId
+                $hint += ' Storage was disabled. Use the local evidence.'
+            }
         }
         if ($operation -and $category -eq 'reconcile') { $category = 'verify_remote' }
+        if (!$accepted -and ($category -ceq 'review_response' -or
+            $operation -cin 'responses.retrieve','responses.multiagent.retrieve','batches.retrieve') -and
+            $remoteId -cmatch '\A(?:resp|batch)_[A-Za-z0-9_-]+\z') { $accepted = $remoteId }
+        if ($accepted) { $job | Add-Member -NotePropertyName acceptedResourceId -NotePropertyValue $accepted }
         $job | Add-Member -NotePropertyName next -NotePropertyValue @{
             action = $operation; id = $remoteId; request = $parameters; hint = $hint
             category = $category; source = 'local_checkpoint'

@@ -143,3 +143,77 @@ function Read-OpenAiStableInstructions([string]$Path) {
     }
     Read-OpenAiLocalText $item.FullName 1MB
 }
+
+# Keep the absence of an optional echo distinct from an explicit null.
+function Get-OpenAiResponseHistory([System.Text.Json.JsonElement]$Root) {
+    $out = @{}
+    foreach ($pair in @(@('previous_response_id','previousResponse','resp'), @('conversation','conversation','conv'))) {
+        $raw = [System.Text.Json.JsonElement]::new()
+        if (!$Root.TryGetProperty($pair[0],[ref]$raw)) { continue }
+        if ($raw.ValueKind -eq 'Null') { $out[$pair[1]] = $null; continue }
+        if ($raw.ValueKind -eq 'Object' -and $pair[1] -eq 'conversation') {
+            Assert-OpenAiJsonMembers $raw
+            $raw = $raw.GetProperty('id')
+        }
+        if ($raw.ValueKind -ne 'String' -or $raw.GetString() -cnotmatch ('\A' + $pair[2] + '_[A-Za-z0-9_-]{1,235}\z')) {
+            throw 'Invalid response history ID.'
+        }
+        $out[$pair[1]] = $raw.GetString()
+    }
+    if ($out['previousResponse'] -and $out['conversation']) { throw 'Ambiguous response history.' }
+    return $out
+}
+
+function Set-OpenAiResponseScope($Receipt, [System.Text.Json.JsonElement]$Root, $RequestHistory, $DesiredStore, $DesiredModel, [bool]$NewRequest = $false) {
+    $value = [System.Text.Json.JsonElement]::new()
+    if ($DesiredStore -is [bool]) {
+        $Receipt.storeRequested = $DesiredStore
+        $Receipt.storeVerification = 'not-reported'
+    }
+    if ($Root.TryGetProperty('store',[ref]$value) -and $value.ValueKind -ne 'Null') {
+        if ($value.ValueKind -notin 'True','False') { $Receipt.storeVerification = 'conflicting' }
+        else {
+            $Receipt.storeObserved = $value.GetBoolean()
+            if ($DesiredStore -is [bool]) {
+                $Receipt.storeVerification = if ($DesiredStore -eq $Receipt.storeObserved) { 'matching' } else { 'conflicting' }
+            }
+        }
+    }
+    $identifier = '\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}\z'
+    if ($DesiredModel -cmatch $identifier) { $Receipt.requestedModel = $DesiredModel }
+    if ($Root.TryGetProperty('model',[ref]$value) -and $value.ValueKind -ne 'Null') {
+        if ($value.ValueKind -ne 'String' -or $value.GetString() -cnotmatch $identifier) {
+            $Receipt.modelVerification = 'invalid-report'
+        } else { $Receipt.reportedModel = $value.GetString() }
+    }
+    if ($Receipt['requestedModel'] -and !$Receipt['modelVerification']) {
+        $Receipt.modelVerification = if (!$Receipt['reportedModel']) { 'not-reported' }
+            elseif ($Receipt.requestedModel -cne $Receipt.reportedModel) { 'different-identifier' }
+            else { 'exact' }
+    }
+    if ($null -eq $RequestHistory) { $RequestHistory = @{} }
+    try { $reported = Get-OpenAiResponseHistory $Root }
+    catch {
+        $Receipt.historyIssue = 'invalid-report'
+        $Receipt.historyVerification = 'conflicting'
+        return
+    }
+    foreach ($name in 'previousResponse','conversation') {
+        if ($reported.ContainsKey($name)) { $Receipt[$name+'Observed'] = $reported[$name] }
+        if ($RequestHistory.ContainsKey($name)) {
+            $Receipt[$name+'Requested'] = $RequestHistory[$name]
+            if ($reported.ContainsKey($name) -and $reported[$name] -cne $RequestHistory[$name]) {
+                $Receipt.historyIssue = $name+'-mismatch'
+            }
+        } elseif ($NewRequest -and $reported[$name]) {
+            $Receipt.historyIssue = $name+'-not-requested'
+        }
+    }
+    if (($RequestHistory['conversation'] -and $reported['previousResponse']) -or
+        ($RequestHistory['previousResponse'] -and $reported['conversation'])) { $Receipt.historyIssue = 'ambiguous-history' }
+    if ($Receipt['historyIssue']) { $Receipt.historyVerification = 'conflicting' }
+    elseif (($RequestHistory['conversation'] -and !$reported.ContainsKey('conversation')) -or
+        ($RequestHistory['previousResponse'] -and !$reported.ContainsKey('previousResponse'))) { $Receipt.historyVerification = 'not-reported' }
+    elseif ($RequestHistory.Count -and $reported.Count) { $Receipt.historyVerification = 'matching' }
+    elseif ($reported.Count) { $Receipt.historyVerification = 'observed' }
+}

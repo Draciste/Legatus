@@ -109,6 +109,28 @@ export function moderationIssue(result, { count, model, inputModes }) {
     }
 }
 
+// Inputs and token IDs are different units. A flat numeric vector counts
+// once. Text token counts are unknown until separately tokenized.
+export const embeddingLimits=Object.freeze({inputsPerRequest:2048,inputsPerBatch:50000,tokensPerInput:8192,tokensPerRequest:300000});
+export function embeddingInputIssue(input){
+    const text=x=>typeof x==='string' && x.trim().length>0;
+    if(typeof input==='string')return text(input)?undefined:'input';
+    if(!Array.isArray(input)||!input.length)return 'input';
+    const flat=typeof input[0]==='number';
+    if(!flat&&input.length>embeddingLimits.inputsPerRequest)return 'input-count';
+    if(typeof input[0]==='string'){
+        const bad=input.findIndex(s=>!text(s));
+        return bad<0?undefined:'input['+bad+']';
+    }
+    let tokens=0;
+    for(const [index,vector] of (flat?[input]:input).entries()){
+        if(!Array.isArray(vector)||!vector.length||vector.length>embeddingLimits.tokensPerInput||
+            !vector.every(t=>Number.isSafeInteger(t)&&t>=0))return flat?'input':'input['+index+']';
+        tokens+=vector.length;
+    }
+    if(tokens>embeddingLimits.tokensPerRequest)return 'input-token-total';
+}
+
 export function embeddingProfileFor(params) {
     const input = params.input;
     const dimensions = params.dimensions;

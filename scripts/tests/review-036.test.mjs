@@ -24,7 +24,7 @@ async function fixture(t,plan=pr,wif=false){
     t.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
     const dir=join(root,'state'),file=join(root,'subject');
     const state={dir,files:[{filename:'a.txt',patch},{filename:'b.bin'}],attempt:run,latest:run,
-        history:[success],posts:[],calls:[],auth:[],atSend:[],reads:0};
+        history:[success],posts:[],replies:[],calls:[],auth:[],atSend:[],reads:0};
     state.records=async()=>{
         const names=await readdir(dir).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
         return Promise.all(names.filter(n=>n.endsWith('.json')).map(async n=>JSON.parse(await readFile(join(dir,n),'utf8'))));
@@ -64,12 +64,18 @@ async function fixture(t,plan=pr,wif=false){
                 environment:body.environment,metadata:body.metadata,spend_control:body.spend_control,vault_ids:body.vault_ids};
             if(state.lost)throw Error('Connection lost after request');
             if(state.unauthorized)return Response.json({error:'denied'},{status:401});
-            return Response.json({...state.session,...state.echo},{headers:state.headers});
+            const first=Response.json({...state.session,...state.echo},{headers:state.headers,status:state.createCode??200});
+            state.replies.push(await first.clone().json());
+            return first;
         }
         const turn={object:'agent.session.turn',session_id:'sess_a',agent_id:state.session.agent.id,id:'turn_a',status:'completed',subagent_id:null};
         if(u.pathname.endsWith('/sessions/sess_a'))return Response.json({...state.session,...state.change?.(++state.reads)});
-        if(u.pathname.endsWith('/turns'))return Response.json({data:[{...turn,...state.listed}],has_more:false});
-        if(u.pathname.endsWith('/turns/turn_a'))return Response.json(turn);
+        if(u.pathname.endsWith('/turns')){
+            state.pages=(state.pages??0)+1;
+            const page={data:[{...turn,...state.listed}],has_more:false};
+            return state.page?.(page,state.pages)??Response.json(page);
+        }
+        if(u.pathname.endsWith('/turns/turn_a'))return Response.json({...turn,...state.detail});
         assert.ok(u.pathname.endsWith('/turns/turn_a/items'));
         const user={type:'message',role:'user',status:'completed',turn_id:turn.id,id:'msg_in',phase:null,
             content:[{type:'input_text',text:state.posts[0].input}]};
@@ -333,4 +339,146 @@ test('newer CI success, duplicate steps, PR retarget and a contradictory turn st
     g.ref='trunk';g.listed={status:'failed'};
     const result=await g.call({approve:preview.digest});
     assert.deepEqual([result.turnConflict,result.handoff],[true,undefined]);
+});
+
+test('CI and PR approval remembers contradictory scope without an initial ID, while a lost ID remains recoverable',async t=>{
+    for(const plan of [pr,ci])for(const extra of [{vault_ids:['vault_other']},{spend_control:{limit:99}},{metadata:{}},{agent_id:'other'},{}]){
+        const f=await fixture(t,plan);
+        f.echo={id:extra.metadata?'bad':undefined,object:extra.agent_id?'other':'agent.session',...extra};
+        await assert.rejects(f.approve(),Object.keys(extra).length?/conflicts/:/No verified session ID/);
+        const recover=()=>f.resume({sessionId:'sess_a'});
+        if(Object.keys(extra).length){
+            for(let i=0;i<2;i++)await assert.rejects(recover(),/scope conflict/);
+            assert.equal(f.calls.length,1);
+            assert.equal((await f.records()).some(x=>x.report),false);
+        }else assert.equal((await recover()).state,'scope-and-citations-matched');
+        assert.equal(f.posts.length,1);
+    }
+});
+test('review verifies raw cursor evidence on both reads, before SDK pagination defaults',async t=>{
+    for(const plan of [pr,ci])for(const late of [false,true]){
+        const f=await fixture(t,plan);
+        f.echo={status:'in_progress'};
+        f.change=n=>n===1?{status:'in_progress'}:{};
+        assert.equal((await f.approve()).state,'check-session');
+        for(const flaw of ['missing','null','range','partial','first','last','error','type','drift']){
+            f.pages=0;
+            f.page=(p,n)=>{
+                p.data[0].started_at=123;
+                if(late===(n===2)){
+                    if(flaw==='missing')delete p.has_more;
+                    if(flaw==='null')p.has_more=null;
+                    if(flaw==='range')return Response.json(p,{headers:{'content-range':'bytes 0-5/99'}});
+                    if(flaw==='partial')return Response.json(p,{status:206});
+                    if(flaw==='error')p.error={code:'bad'};
+                    if(flaw==='first'||flaw==='last')p[flaw+'_id']='turn_other';
+                    if(flaw==='type')p.object='foreign';
+                    if(flaw==='drift')p.data[0].started_at=124;
+                }
+                return Response.json(p);
+            };
+            await assert.rejects(f.resume(),/page|partial|timestamps/);
+            assert.equal(f.pages,late||flaw==='drift'?2:1,flaw);
+            assert.equal((await f.records()).some(x=>x.report),false);
+        }
+        f.page=undefined;
+        f.listed={created_at:10,started_at:20,completed_at:30};
+        for(const detail of [{created_at:1},{completed_at:300},{started_at:19}]){
+            f.detail=detail;
+            await assert.rejects(f.resume(),/timestamps/);
+        }
+        f.detail={...f.listed};
+        assert.equal((await f.resume()).state,'scope-and-citations-matched');
+        assert.equal(f.posts.length,1);
+    }
+});
+test('CI and review retain the report and distinguish invalid, above-limit and exact-limit spending across resume',async t=>{
+    for(const plan of [ci,pr])for(const [consumed,expected] of [[-1,'invalid'],[19,'over-limit'],[18,null]])for(const phase of [0,1,2]){
+        const f=await fixture(t,plan);
+        const spending={spend_control:{limit:18,consumed}};
+        if(!phase)f.echo=spending;
+        else f.change=n=>n===phase?spending:{};
+        for(const step of [f.approve,f.resume]){
+            const out=await step();
+            assert.equal(out.sessionId,'sess_a');
+            assert.equal(out.report.assessment,'Evidence');
+            if(expected){
+                assert.ok(Array.isArray(out.sessionBudgetReview) && out.sessionBudgetReview.length > 0,'missing session budget review');
+                assert.equal(out.sessionBudgetReview[0].consumptionState,expected);
+                assert.equal(out.nextStep,'review');
+                assert.equal(out.state,'review-budget');
+                assert.equal(out.handoff,undefined);
+                assert.equal((await f.records()).some(x=>x.report),false);
+            }else{
+                assert.equal(out.state,'scope-and-citations-matched');
+                assert.equal(out.handoff.first,step===f.approve);
+            }
+        }
+        assert.equal(f.posts.length,1);
+    }
+});
+
+test('failed or partial creation evidence cannot turn into a successful CI or PR read',async t=>{
+    for(const plan of [pr,ci]){
+        for(const patch of [{echo:{status:'failed'}},{echo:{error:{message:'failure'}}},
+            {echo:{status:'failed',id:undefined}},{createCode:206},{headers:{'Content-Range':'bytes 0-5/99'}}]){
+            const f=Object.assign(await fixture(t,plan),patch);
+            await assert.rejects(f.approve(),/failed|partial/i);
+            await assert.rejects(f.resume({sessionId:'sess_a'}),/conflict|failed|partial/i);
+            assert.deepEqual([f.calls.length,f.posts.length],[1,1]);
+            assert.equal((await f.records()).some(x=>x.report),false);
+        }
+        for(const code of [200,201,202]){
+            const f=await fixture(t,plan);
+            f.createCode=code;
+            f.echo={status:'in_progress',error:null};
+            assert.equal((await f.approve()).state,'scope-and-citations-matched');
+            assert.equal(f.posts.length,1);
+        }
+    }
+});
+
+test('explicit foreign attribution on review messages invalidates delivery, unknown extensions do not',async t=>{
+    for(const plan of [pr,ci])for(const pos of [0,1]){
+        const f=await fixture(t,plan);
+        f.change=n=>n===1?{status:'in_progress'}:{};
+        assert.equal((await f.approve()).state,'check-session');
+        for(const patch of [{agent_id:'another'},{session_id:'sess_other'},{subagent_id:'sub_other'}]){
+            f.messages=(...items)=>items.map((v,i)=>i===pos?{...v,...patch}:v);
+            await assert.rejects(f.resume(),/foreign/);
+            assert.equal((await f.records()).some(x=>x.report),false);
+        }
+        f.messages=(...items)=>items.map(v=>({...v,future_field:{id:'other'},session_id:'sess_a',subagent_id:null,agent_id:f.session.agent.id}));
+        assert.equal((await f.resume()).state,'scope-and-citations-matched');
+        assert.equal(f.posts.length,1);
+    }
+});
+
+test('raw approval and first receipt both bind vault, limit and digest on every review route',async t=>{
+    for(const plan of [pr,ci])for(const changed of [false,true]){
+        const f=await fixture(t,plan);
+        if(changed)f.echo={vault_ids:['vault_other'],spend_control:{limit:99}};
+        if(changed){
+            await assert.rejects(f.approve(),/conflict/i);
+            await assert.rejects(f.resume({sessionId:'sess_a'}),/conflict/i);
+            assert.equal(f.reads,0);
+        }else assert.equal((await f.approve()).state,'scope-and-citations-matched');
+        assert.equal(f.posts.length,1);
+        assert.equal(f.replies.length,1);
+        const [request]=f.posts,[reply]=f.replies;
+        const authorized=body=>body.metadata.job_ref===f.preview.digest&&
+            body.spend_control.limit===18&&body.vault_ids.length===1&&body.vault_ids[0]==='vault_read';
+        assert.equal(request.agent_id,plan===pr?'openai-code-review-v1':'openai-ci-v1');
+        assert.equal(reply.agent.id,request.agent_id);
+        assert.equal(authorized(request),true);
+        assert.deepEqual(reply.vault_ids,changed?['vault_other']:['vault_read']);
+        assert.equal(reply.spend_control.limit,changed?99:18);
+        assert.equal(authorized(reply),!changed);
+        for(const row of [request,reply]){
+            const good={...row,spend_control:{limit:18},vault_ids:['vault_read']};
+            assert.equal(authorized(good),true);
+            for(const patch of [{vault_ids:['vault_other']},{spend_control:{limit:99}},{metadata:{job_ref:'other'}}])
+                assert.equal(authorized({...good,...patch}),false);
+        }
+    }
 });

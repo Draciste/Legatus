@@ -1,3 +1,4 @@
+import {crc32} from './openai-crc.mjs';
 import { inflateSync } from 'node:zlib';
 
 const pngMagic = '89504e470d0a1a0a';
@@ -6,12 +7,6 @@ const pngChannels = new Map([[0, 1], [2, 3], [3, 1], [4, 2], [6, 4]]);
 const pngScanBudget = 16 * 1024 * 1024;
 const adam7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
 const svgNamespace = 'http://www.w3.org/2000/svg';
-const crcTable = Uint32Array.from({ length: 256 }, (_, seed) => {
-    let crc = seed;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    return crc;
-});
-
 function paeth(left, above, upperLeft) {
     const prediction = left + above - upperLeft;
     const a = Math.abs(prediction - left), b = Math.abs(prediction - above), c = Math.abs(prediction - upperLeft);
@@ -76,9 +71,7 @@ function pngStructure(bytes) {
         const type = bytes.toString('latin1', at + 4, at + 8);
         const data = at + 8, end = data + size;
         if (size > 0x7fffffff || end + 4 > bytes.length || !/^[A-Za-z]{4}$/.test(type)) return false;
-        let crc = 0xffffffff;
-        for (let offset = at + 4; offset < end; offset++) crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[offset]) & 255];
-        if (((crc ^ 0xffffffff) >>> 0) !== bytes.readUInt32BE(end)) return false;
+        if (crc32(bytes.subarray(at + 4, end)) !== bytes.readUInt32BE(end)) return false;
         if (at === 8) {
             if (type !== 'IHDR' || size !== 13) return false;
             const width = bytes.readUInt32BE(data), height = bytes.readUInt32BE(data + 4);
@@ -306,7 +299,8 @@ export function imageSizeEvidence(details, requested, reported) {
     // Encoded canvas only. EXIF display orientation is not a size conversion.
     const expected = [requested, reported].filter(v => typeof v === 'string' && /^[1-9]\d*x[1-9]\d*$/.test(v));
     const observedSize = details?.width && details.height ? details.width + 'x' + details.height : null;
-    const state = new Set(expected).size > 1 || observedSize && expected.some(v => v !== observedSize)
+    const invalid = [requested,reported].some(s=>s!=null&&s!=='auto'&&(typeof s!=='string'||!/^[1-9]\d{0,8}x[1-9]\d{0,8}$/.test(s)));
+    const state = invalid || new Set(expected).size > 1 || observedSize && expected.some(v => v !== observedSize)
         ? 'mismatch' : !observedSize ? 'unverified' : expected.length ? 'matched' : 'observed';
     return { observedSize, state };
 }

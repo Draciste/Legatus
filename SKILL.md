@@ -180,8 +180,11 @@ recover uncertain jobs by their original IDs.
 For GitHub CI and PR work use [agent.prepare](references/operations.md).
 Validate the repository, revision, attempt, vault permissions and budget
 before submission. Reconcile any `reviewConfiguration` with the accepted ID
-before proceeding. An MCP task for a checkpoint read finishes locally.
-Confirm remote progress separately.
+before proceeding. Preserve the first creation reply. A conflicting scope or a
+failed or partial receipt cannot be cleared with a manual session ID.
+Inspect any `sessionBudgetReview` before continuing, even after a successful
+turn. An MCP task for a checkpoint read finishes locally. Confirm remote
+progress separately using the original API ID.
 
 ## Check changing API contracts
 
@@ -195,7 +198,10 @@ Confirm remote progress separately.
   before sending new work. Treat a reused environment as potentially shared.
 - Use explicit input and instructions in place of retired hosted prompts.
   Before choosing an audio route read the [model and media notes](references/api-workflows.md#model-and-media-transitions).
-  Realtime speech is experimental. Keep generated audio private until checked.
+  Realtime speech is experimental. Check the requested and returned voice,
+  `mediaDeadline` and publication state before using output or retrying.
+  Keep generated audio private until checked. For optional local decoding
+  use [audio.verify](references/continuity.md#verify-a-local-audio-file).
 - Read `receipt.delivery` together with tool, schema and usage evidence.
   Reconcile mismatches before continuing. For Batch use JSON `preview: true`
   without an output path. Never append a guessed preview flag.
@@ -339,7 +345,10 @@ usable text separately from questionable citations or tool evidence. The first
 terminal stream event ends observation. Check the stored result if the prefix
 or any observed field disagrees. Review the affected index and field in
 `outputReview` for inconclusive tools. Treat commentary as progress. Compare
-citations, caller identity and prior response IDs before continuing a chain.
+citations, caller identity, conversation and prior response IDs before
+continuing a chain. A missing echo leaves that check open. For recovered
+results, keep any `responseUsageVerification` and `usageReviewKey` with the
+handoff. A usable answer can lack verified token totals.
 Use `eligibleEstimateFits` only for the corresponding funding row. Refresh
 uncertain balances, limits and
 update timestamps before using them to decide what to do next.
@@ -472,29 +481,18 @@ checks examine the environment used for counting.
 Set `$encoding` to the matching cached encoding (`o200k_base`, `cl100k_base`,
 or `o200k_harmony`) and `$textPath` to an absolute path to a UTF-8 file. This
 offline recipe isolates Python imports, bounds the whole-file input and counts
-exact line endings and any leading BOM
-as text. API framing, tool schemas, images, and cache pricing are separate.
+exact line endings and any leading BOM as text. It verifies and copies just
+the requested BPE dictionary into temporary storage. A failed readiness probe
+or count leaves the original intact. Missing and corrupt caches need separate
+repair. API framing, tool schemas, images and cache pricing are separate.
+Run from the Legatus root. Adjust `$tok` and `$cache` for your installation.
 
 ```powershell
-$tok = Join-Path $env:LOCALAPPDATA 'Programs/OpenAI-Tiktoken'
+$tok = if ($IsWindows) { Join-Path $env:LOCALAPPDATA 'Programs/OpenAI-Tiktoken' } else { Join-Path $HOME 'OpenAI-Tiktoken' }
 $cache = Join-Path $tok 'encodings'
-$maxBytes = 32MB
-$countScript = @'
-import os, pathlib, sys
-from unittest.mock import patch
-import tiktoken
-
-os.environ["TIKTOKEN_CACHE_DIR"] = sys.argv[1]
-with patch("tiktoken.load.read_file", side_effect=RuntimeError("Offline tokenizer cache is missing or invalid")):
-    encoder = tiktoken.get_encoding(sys.argv[2])
-limit = int(sys.argv[4])
-with pathlib.Path(sys.argv[3]).open("rb") as source:
-    data = source.read(limit + 1)
-if len(data) > limit:
-    raise SystemExit("Tokenizer input exceeds the selected byte limit.")
-print(len(encoder.encode_ordinary(data.decode("utf-8"))))
-'@
-$count = $countScript | & (Join-Path $tok '.venv/Scripts/python.exe') -I - $cache $encoding $textPath $maxBytes
+$python = if ($env:LEGATUS_UPDATE_PYTHON) { $env:LEGATUS_UPDATE_PYTHON }
+    elseif ($IsWindows) { Join-Path $tok '.venv/Scripts/python.exe' } else { Join-Path $tok '.venv/bin/python' }
+$count = & $python -I -B -X utf8 ./scripts/offline_tokens.py $cache $encoding $textPath
 if ($LASTEXITCODE -ne 0) { throw 'Offline token counting failed.' }
 $count
 ```

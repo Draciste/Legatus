@@ -68,14 +68,17 @@ directly to the OpenAI API, where OpenAI's usage charges may apply.
 pull request review against the precise run or diff. Approve a bounded
 session explicitly and check its citations against GitHub again. Retrieve
 stored results by API ID through the CLI or opt in to remote reads in MCP.
-Existing webhook receivers can verify a delivery and reconcile it with
-current service state. Recover an interrupted delivery and acknowledge
-the result after the receiving application has processed it.
+Use MCP Tasks to follow an individual read without blocking status requests.
+A completed read can describe remote work still in progress. Existing webhook
+receivers can reconcile signed deliveries with current service state. A
+repeat notification can yield the first usable result. Acknowledge it after
+the receiving application has processed it.
 [Review and recovery guide](references/continuity.md)
 
 **Measure what reached the other end.** The browser module sends authorized
 audio and H.264 video for GPT-Live 1.2 after checking the requested session
-settings. File-based Live audio checks the effective configuration before
+settings. Pause video independently of audio or end the session.
+File-based Live audio checks the effective configuration before
 the first PCM frame and stops on a conflicting update. Check received
 markers separately. Create [SRT or WebVTT subtitles
 locally](references/continuity.md#render-local-captions) from timed transcripts.
@@ -163,8 +166,10 @@ for generated reports or records that follow a supplied JSON schema.
 **Images, audio, and live voice.** Generate or edit images, synthesize speech,
 transcribe multilingual recordings, and run supported GPT-Live sessions.
 The experimental Realtime speech adapter takes text and writes raw PCM
-without opening a microphone. [Migration and limitations](references/api-workflows.md#model-and-media-transitions) Legatus can save
-media locally and check supported file formats and evidence of completeness.
+without opening a microphone. Check the returned voice and output format.
+Inspect a local audio file by structure and, optionally, [decode the same
+bytes with FFmpeg](references/continuity.md#verify-a-local-audio-file).
+See [migration and limitations](references/api-workflows.md#model-and-media-transitions).
 [Files, tools, and media](references/api-workflows.md#files-tools-and-media) ·
 [GPT-Live and recording](references/extended-workflows.md#gpt-live-and-recording)
 
@@ -364,6 +369,9 @@ for updates, offline installation and separate state roots, and
 - [OpenAI tiktoken](SKILL.md#token-counts) counts tokens in local text offline
   when the matching encoding is cached. Legatus uses the API input-count
   operation to count complete request framing.
+- [FFmpeg](https://ffmpeg.org/) supplies the optional local decoding step in
+  `audio.verify`. It is not required for normal recording or synthesis.
+
 ## Test
 
 For incidental live API checks the AI initiates for its own workflow, consider
@@ -383,7 +391,9 @@ or an npm cache. Python release tests require Git and Node.js. No project key
 or billable OpenAI work is needed.
 
 For hands-on checks use the [four offline examples](references/evaluation.md)
-and [forty review exercises](references/battlegrounds.md). The exercises
+and [review exercises](references/battlegrounds.md), including
+[operational checks](references/battlegrounds.md#release-challenges-for-operational-checks).
+The exercises
 include human judgments and optional live work outside the automated suite.
 
 `node scripts/run-tests.mjs --list` shows the files selected by discovery.
@@ -400,6 +410,9 @@ The [CI matrix](.github/workflows/portability.yml) tests one ZIP on Windows,
 macOS and Linux at the minimum supported Node.js version and on Linux with
 the current LTS. It requires PowerShell for checkpoint recovery. The wrappers
 above check Python case identities and PowerShell check counts and milestones.
+A development run without `--qualify` can skip PowerShell cases when the
+shell is absent. Treat that integration as untested. A startup error, old
+version or timeout needs separate diagnosis.
 The [publisher](references/releases.md) verifies all eight required stages
 on each platform before accepting the archive.
 

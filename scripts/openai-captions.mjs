@@ -2,7 +2,7 @@
 // by the source. Never guess speaker identity or promote it to a transcript check.
 const check=(value,message)=>{if(!value)throw Error(message);};
 function text(s){
-    check(typeof s==='string'&&s.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|-->/u.test(s),
+    check(typeof s==='string'&&s.isWellFormed()&&s.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|-->/u.test(s),
         'Expected plain caption text.');
     return s.trim().replace(/\s+/gu,' ');
 }

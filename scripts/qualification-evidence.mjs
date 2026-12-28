@@ -9,7 +9,8 @@ const root=new URL('../',import.meta.url);
 const read=name=>new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(new URL(name,root))).replace(/\r\n/g,'\n');
 const digest=text=>createHash('sha256').update(text).digest('hex');
 export function inventory(load=read){
-    const files=['scripts/update/maintenance-tests.mjs','scripts/qualification-cases.json',
+    const files=['.github/scripts/qualify-release.py','.github/scripts/test-release.py',
+        'scripts/update/maintenance-tests.mjs','scripts/qualification-cases.json',
         'scripts/test-qualification.mjs','scripts/run-tests.mjs','scripts/qualification-recovery.mjs',
         'scripts/qualification-interfaces.mjs','scripts/openai-runtime-qualification.mjs','scripts/qualification-evidence.mjs',
         ...readdirSync(new URL('scripts/tests/',root),{recursive:true}).map(s=>'scripts/tests/'+s.replaceAll('\\','/'))
@@ -25,7 +26,7 @@ export function inventory(load=read){
     }
     const ids=(prefix,count)=>Array.from({length:count},(_,i)=>prefix+String(i+1).padStart(2,'0'));
     const variants='04a 07a 08a 10a 13a 16a 17a 18a 19a 20a 21a 22a 25a 27a 32a 33a 34a 35a 38a 38b 39a'.split(' ').map(s=>'S'+s);
-    const expected=[...ids('S',40),...variants,...ids('O',41)];
+    const expected=[...ids('S',40),...variants,...ids('O',69)];
     if(!isDeepStrictEqual(Object.keys(scenarios).sort(),expected.sort()))throw Error('Scenario inventory changed.');
     return {scenarios,sources:Object.fromEntries(files.map(name=>[name,digest(load(name))]))};
 }

@@ -1,3 +1,4 @@
+import { requireProcess } from '../test-qualification.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rmdir, unlink, writeFile} from 'node:fs/promises';
@@ -104,9 +105,9 @@ test('event file carries raw withheld observations and checkpoint advances after
         assert.equal(saved.streamIntegrity.lastDurableContiguousSequence,1);
         assert.equal(final.observedEventsSaved,true);
         const jobs=fileURLToPath(new URL('../openai-jobs.ps1',import.meta.url));
-        const list=()=>{
+        const list=phase=>{
             const result=spawnSync('pwsh',['-NoProfile','-File',jobs,'-Directory',dir],{encoding:'utf8',timeout:30000});
-            assert.equal(result.status,0,result.stderr);
+            requireProcess(result,'PowerShell journal ' + phase);
             const rows=JSON.parse(result.stdout);
             const checkpoint=[rows].flat().find(row=>basename(row.checkpoint)==='checkpoint.jsonl');
             assert.ok(checkpoint,'Expected the fixture checkpoint in the isolated inventory');
@@ -117,32 +118,31 @@ test('event file carries raw withheld observations and checkpoint advances after
             t.skip('PowerShell unavailable for journal verification');
             return;
         }
-        assert.ifError(probe.error);
-        assert.equal(probe.status, 0);
+        requireProcess(probe,'PowerShell journal startup');
         {
-            assert.equal(list().lastDurableContiguousSequence,1);
+            assert.equal(list('original').lastDurableContiguousSequence,1);
             const journal=await readFile(eventFile);
             const original=await readFile(checkpointPath,'utf8');
             const records=original.trim().split('\n').map(JSON.parse);
             for(const position of [0,99]){
                 records.at(-1).streamIntegrity.lastDurableContiguousSequence=position;
                 await writeFile(checkpointPath,records.map(x=>JSON.stringify(x)).join('\n')+'\n');
-                const altered=list();
+                const altered=list('recorded sequence ' + position);
                 assert.equal(altered.lastDurableContiguousSequence,undefined);
                 assert.equal(altered.recordedDurableSequence,position);
             }
             await writeFile(checkpointPath,original);
             await writeFile(eventFile,Buffer.concat([journal,Buffer.from('pending')]));
-            assert.equal(list().lastDurableContiguousSequence,1);
+            assert.equal(list('appended tail').lastDurableContiguousSequence,1);
 
             await writeFile(eventFile,journal.subarray(0,journal.length-1));
-            const shortened=list();
+            const shortened=list('shortened prefix');
             assert.equal(shortened.cursorVerification,'journal-prefix-missing');
             assert.equal(shortened.recordedDurableSequence,1);
             assert.equal(shortened.lastDurableContiguousSequence,undefined);
             journal[0]^=1;
             await writeFile(eventFile,journal);
-            assert.equal(list().cursorVerification,'journal-prefix-changed');
+            assert.equal(list('changed prefix').cursorVerification,'journal-prefix-changed');
         }
     } finally {
         await unlink(eventFile).catch(()=>{});

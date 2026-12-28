@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 
 test('ordinary Legatus runner includes nested suites and propagates a nested failure', async t => {
+    const {integrationSkip} = await import('../test-qualification.mjs');
+    const withoutShell = integrationSkip();
     const root = await mkdtemp(path.join(tmpdir(), 'legatus test selection '));
     t.after(() => rm(root, { force: true, recursive: true }));
     const tests = path.join(root, 'scripts', 'tests');
@@ -43,7 +45,7 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
     assert.equal(run().status, 0, 'ordinary development runs can use a filter');
     const prerequisites=run('--qualify');
     assert.notEqual(prerequisites.status,0,'empty pin file');
-    if (spawnSync('pwsh',['-NoProfile','-Command','exit 0'],{timeout:15000}).error?.code==='ENOENT') {
+    if (withoutShell) {
         assert.match(prerequisites.stderr,/Qualification requires PowerShell 7/);
         t.diagnostic('Remaining qualification checks require pwsh. Ordinary runner tested.');
         return;
@@ -144,4 +146,57 @@ test('ordinary Legatus runner includes nested suites and propagates a nested fai
     const substitute = run('--qualify');
     assert.equal(substitute.status, 1);
     assert.match(substitute.stderr, /passing required case.*maintenance witness/);
+});
+
+test('PowerShell diagnostics separate missing, access, timeout, signal, version and abnormal exit', async () => {
+    const {checkPowerShell, requireProcess, collectJobRows, requireJobPage} = await import('../test-qualification.mjs');
+    for (const [result,issue] of [
+        [{error:{code:'ENOENT'}},'missing'], [{error:{code:'EPERM'}},'start'],
+        [{error:{code:'ETIMEDOUT'},signal:'SIGTERM'},'timeout'], [{signal:'SIGTERM'},'signal'],
+        [{status:1},'exit'],[{status:2,stdout:'7.6.1'},'exit'],[{status:0,stdout:'ok'},'unrecognized'],
+        [{status:0,stdout:'6.2.0'},'version'], [{status:0,stdout:'7.3.8'},'version'],
+    ]) {
+        const observed=checkPowerShell((exe,args,opts)=>{
+            assert.equal(exe,'pwsh');
+            assert.ok(args.includes('-NoProfile'));
+            assert.equal(opts.timeout,15000);
+            return result;
+        },'linux');
+        assert.equal(observed.issue,issue);
+        if(issue!=='missing')assert.doesNotMatch(observed.detail,/missing from PATH/);
+    }
+    const version='7.2.24';
+    assert.deepEqual(checkPowerShell(()=>({status:0,stdout:version}),'win32'),{version});
+    assert.equal(checkPowerShell(()=>({status:0,stdout:version}),'linux').issue,'version');
+    assert.equal(checkPowerShell(()=>({status:0,stdout:'7.4.0\n'}),'darwin').version,'7.4.0');
+    // A plausible page cannot turn a failed transport or tool into a successful read.
+    const wrap = (jobs,nextCursor=null)=>({content:[{type:'text',text:JSON.stringify({jobs,hasMore:nextCursor!==null,nextCursor})}]});
+    const done=wrap([{checkpoint:'日本.jsonl'}]);
+    for(const [result,reason] of [
+        [{error:{code:'ETIMEDOUT'}},/ETIMEDOUT/], [{error:{code:'ENOENT'}},/ENOENT/],
+        [{signal:'SIGTERM'},/SIGTERM/], [{status:3221225477},/0xC0000005/], [{status:1},/exit 1/],
+    ]) assert.throws(()=>requireProcess({status:0,stdout:'plausible',...result},'journal prefix'),reason);
+    assert.doesNotThrow(()=>requireProcess({status:0,stdout:'[]'},'journal prefix'));
+    assert.throws(()=>requireJobPage({...done,isError:true,structuredContent:{code:'checkpoint_scan_timeout'}}),/checkpoint_scan_timeout/);
+    assert.throws(()=>requireJobPage({content:[{type:'text',text:'not JSON'}]}),/JSON/);
+    assert.throws(()=>requireJobPage(wrap([null])),/jobs/);
+    const conflict=data=>({content:[{type:'text',text:JSON.stringify({jobs:[],hasMore:false,...data})}]});
+    assert.throws(()=>requireJobPage(conflict({error:{code:75}})),/error/);
+    assert.throws(()=>requireJobPage(conflict({isError:true})),/error/);
+    assert.throws(()=>requireJobPage(conflict({scan:{state:'budget-limited'}})),/cursor/);
+    assert.throws(()=>requireJobPage(wrap([{checkpoint:'j'},{checkpoint:'j'}])),/duplicate checkpoint/);
+    assert.throws(()=>requireJobPage(wrap([{checkpoint:'n\0x'}])),/jobs/);
+    assert.throws(()=>requireJobPage(wrap([],'')),/cursor/);
+    assert.throws(()=>requireJobPage(wrap([{checkpoint:'x'}, {checkpoint:'y'}]),1),/limit/);
+    const calls=[];
+    const rows=collectJobRows(cursor=>{
+        calls.push(cursor);
+        return cursor==='b'?done:wrap([],cursor?'b':'a');
+    },1);
+    assert.deepEqual(calls,[undefined,'a','b']);
+    assert.deepEqual(rows,[{checkpoint:'日本.jsonl'}]);
+    assert.throws(()=>collectJobRows(cursor=>wrap([],cursor==='a'?'b':'a'),1),/repeated cursor/);
+    assert.throws(()=>collectJobRows(cursor=>cursor?done:wrap([{checkpoint:'日本.jsonl'}],'a'),1),/duplicate checkpoint/);
+    assert.throws(()=>collectJobRows(cursor=>cursor?{...done,isError:true,structuredContent:{code:'checkpoint_source_changed'}}:wrap([],'a'),1),/checkpoint_source_changed/);
+    assert.throws(()=>collectJobRows(cursor=>wrap([],String(Number(cursor??0)+1)),1,4),/without a terminal page/);
 });

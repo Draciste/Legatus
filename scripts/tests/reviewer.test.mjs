@@ -102,3 +102,20 @@ test('valid media structure or cosmetic transcript alignment cannot attest to co
         assert.equal(transcriptMatches(a, b), false, a);
     }
 });
+
+test('false rejections are expanded by the population of each stratum before aggregation',()=>{
+    for(const [one,two] of [[6,0],[6,9],[7,4]]) {
+        const rows=[];
+        for(let i=0;i<one;i++)rows.push({id:'f'+i,left:'fail',right:'pass',...(i===0?{reference:'pass'}:{})});
+        for(let i=0;i<two;i++)rows.push({id:'g'+i,left:'fail',right:'fail',...(i<2?{reference:i===0?'pass':'fail'}:{})});
+        const judged=reviewJudges({rows});
+        assert.equal(judged.population,one+two);
+        assert.equal(judged.allStrataSampled,true);
+        assert.equal(judged.left.falseFail,two ? 2 : 1);
+        assert.equal(judged.left.estimatedFalseFailShare,(one+two/2)/(one+two));
+        assert.equal(judged.right.estimatedFalseFailShare,(two/2)/(one+two));
+        assert.deepEqual(reviewJudges({rows:rows.reverse()}).left,judged.left);
+        delete rows.find(row=>row.id==='f0').reference;
+        assert.equal(reviewJudges({rows}).left.estimatedFalseFailShare,null);
+    }
+});

@@ -132,3 +132,87 @@ export default async function* qualify(events) {
     yield 'Qualification lacks an executed passing required case: ' + JSON.stringify(missing) + '\n';
   }
 }
+
+import { spawnSync } from 'node:child_process';
+export function checkPowerShell(invoke = spawnSync, platform = process.platform) {
+  const minimum = platform === 'win32' ? 2 : 4;
+  const need = 'PowerShell 7.' + minimum + '+';
+  const p = invoke('pwsh', ['-NoLogo','-NoProfile','-NonInteractive','-Command',
+    '[Console]::Write($PSVersionTable.PSVersion.ToString())'], {timeout:15000,windowsHide:true,encoding:'utf8'});
+  if (p.error?.code === 'ENOENT')
+    return { issue: 'missing', detail: 'Qualification requires ' + need + '. pwsh is missing from PATH.' };
+  if (p.error?.code === 'ETIMEDOUT')
+    return { issue: 'timeout', detail: 'PowerShell version probe timed out after 15 seconds.' };
+  if (p.error) return { issue:'start', detail: 'Could not start pwsh: ' + (p.error.code || 'unknown error') };
+  if (p.signal) return { issue:'signal', detail: 'PowerShell version probe stopped by ' + p.signal };
+  if (p.status !== 0) return { issue:'exit', detail: 'PowerShell version probe exited ' + p.status };
+  const version = String(p.stdout ?? '').trim();
+  const match = /^(\d+)\.(\d+)\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$/.exec(version);
+  if (!match) return { issue:'unrecognized', detail: 'PowerShell did not report a recognizable version.' };
+  if (+match[1] < 7 || (+match[1] === 7 && +match[2] < minimum))
+    return { issue:'version', detail: 'PowerShell ' + version + ' is too old. Use ' + need + '.' };
+  return {version};
+}
+export function integrationSkip() {
+  const result = checkPowerShell();
+  if (!result.issue) return false;
+  if (result.issue === 'missing' && process.env.LEGATUS_TEST_REQUIRE_POWERSHELL !== '1')
+    return result.detail + ' PowerShell integration is unverified.';
+  throw Error(result.detail);
+}
+
+// Check transport before interpreting its payload. The phase identifies the
+// last operation under test even when the child cannot report an exception.
+export function requireProcess(result, phase) {
+  const {error, signal, status} = result;
+  if (!error && !signal && status === 0) return;
+  const exit = Number.isInteger(status)
+    ? 'exit ' + status + ' (0x' + (status >>> 0).toString(16).padStart(8, '0').toUpperCase() + ')'
+    : 'no exit status';
+  const reason = error?.code || error?.message || signal || exit;
+  const stderr = typeof result.stderr === 'string' ? result.stderr.trim().slice(-800) : '';
+  throw Error(phase + ' failed with ' + reason + (stderr ? '\n' + stderr : ''));
+}
+
+export function requireJobPage(result, limit = 100) {
+  const failure = result?.structuredContent?.code;
+  if (!result || result.isError || failure) {
+    throw Error('list_jobs failed with ' + (failure || 'missing or unsuccessful result'));
+  }
+  const message = result.content?.[0];
+  if (message?.type !== 'text' || typeof message.text !== 'string') throw Error('list_jobs missing text');
+  let page;
+  try { page = JSON.parse(message.text); }
+  catch { throw Error('list_jobs invalid JSON'); }
+  if (page?.error != null || page?.isError) throw Error('list_jobs contradictory error');
+  if (!Array.isArray(page?.jobs) || !page.jobs.every(row => typeof row?.checkpoint === 'string'
+      && row.checkpoint && !row.checkpoint.includes('\0')))
+    throw Error('list_jobs invalid jobs');
+  if (page.jobs.length > limit) throw Error('list_jobs exceeded page limit');
+  if (new Set(page.jobs.map(j=>j.checkpoint)).size !== page.jobs.length) throw Error('list_jobs duplicate checkpoint');
+  if (typeof page.hasMore !== 'boolean' || (page.hasMore
+      ? typeof page.nextCursor !== 'string' || !page.nextCursor.trim()
+      : page.nextCursor != null || page.scan?.state === 'budget-limited'))
+    throw Error('list_jobs inconsistent cursor');
+  return page;
+}
+
+// Inventory fixtures need the complete result. Page-boundary tests still
+// assert each individual page, its exact size and cursor explicitly.
+export function collectJobRows(read, limit, maxPages = 128) {
+  const seen = new Set(), paths = new Set(), jobs = [];
+  let cursor;
+  for (let i = 0; i < maxPages; i++) {
+    const page = requireJobPage(read(cursor), limit);
+    for (const job of page.jobs) {
+      if (paths.has(job.checkpoint)) throw Error('list_jobs duplicate checkpoint');
+      paths.add(job.checkpoint);
+      jobs.push(job);
+    }
+    if (!page.hasMore) return jobs;
+    cursor = page.nextCursor;
+    if (seen.has(cursor)) throw Error('list_jobs repeated cursor');
+    seen.add(cursor);
+  }
+  throw Error('list_jobs stopped without a terminal page');
+}

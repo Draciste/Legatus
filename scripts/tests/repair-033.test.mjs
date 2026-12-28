@@ -1,10 +1,11 @@
+import { integrationSkip, requireJobPage } from '../test-qualification.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { buildClient, runInvocation } from '../openai-agents.mjs';
@@ -254,9 +255,9 @@ test('discovery identifies tools by model, field and multilingual intent',()=>{
     assert.deepEqual(discover('run remote session',5,{readOnly:true}).matches,[]);
 });
 
-const noPwsh=spawnSync('pwsh',['-NoProfile','-NonInteractive','-Command','exit 0'],{windowsHide:true,timeout:15000}).error?.code==='ENOENT' && 'PowerShell unavailable';
+
 test('MCP task result reports local checkpoint scope and loses only the ephemeral ID on restart',
-    {timeout:60000,skip:noPwsh},
+    {timeout:60000,skip:integrationSkip()},
     async()=>{
         const folder=await mkdtemp(join(tmpdir(),'legatus-úloha-'));
         const task={name:'list_jobs',arguments:{resourceId:'resp_job'},task:{}};
@@ -287,9 +288,12 @@ test('MCP task result reports local checkpoint scope and loses only the ephemera
                 const job=(await send('tools/call',task)).result.task;
                 taskId=job.taskId;
                 assert.equal(job.status,'working');
-                const result=(await send('tasks/result',{taskId})).result;
+                const reply=await send('tasks/result',{taskId});
+                assert.ok(reply.result && !reply.error, JSON.stringify(reply.error));
+                const result=reply.result;
                 assert.equal(result._meta['io.modelcontextprotocol/related-task'].taskId,taskId);
-                const page=JSON.parse(result.content[0].text);
+                const page=requireJobPage(result);
+                assert.equal(page.jobs.length,1);
                 assert.equal(page.jobs[0].next.id,'resp_job');
                 assert.equal(page.remoteStatusVerified,false);
                 assert.equal((await send('tasks/get',{taskId})).result.status,'completed');
@@ -297,7 +301,7 @@ test('MCP task result reports local checkpoint scope and loses only the ephemera
             await session('2025-11-25',async send=>{
                 assert.equal((await send('tasks/get',{taskId})).error.code,-32602);
                 const result=(await send('tools/call',{name:task.name,arguments:task.arguments})).result;
-                assert.equal(JSON.parse(result.content[0].text).match,'checkpoint-found');
+                assert.equal(requireJobPage(result).match,'checkpoint-found');
             });
             await session('2025-06-18',async(send,caps)=>{
                 assert.equal(caps.tasks,undefined);
@@ -380,4 +384,31 @@ test('configuration changes distinguish a whole MCP server from two separate met
     const server={...ref,server_url:'https://example.org'};
     const row=await wire('responses.create',{...sample,tools:[server,{...server,server_url:'https://example.com'}]},ack);
     assert.equal(row.sent.length,0);
+});
+
+test('trace review keeps the original open when another activity claims its ID',()=>{
+    const start=(type,id='a',extra={})=>({type:'item.started',item:{type,id,...extra}});
+    const finish=e=>({...e,type:'item.completed',item:{...e.item,status:'completed',exit_code:0}});
+    const cmd=start('command_execution','a',{command:'example',status:'in_progress'});
+    const web=start('web_search','b',{call_id:'step1'});
+    const note=start('agent_message','a',{text:''});
+    const trace=(...events)=>reviewEvents({events});
+    for (const [a,b] of [[cmd,start('web_search')],[note,cmd],[cmd,note],
+        [cmd,start('command_execution','a',{command:'different'})],[web,start('web_search','b',{call_id:'other'})]]) {
+        const swapped=trace(a,finish(b));
+        assert.equal(swapped.state,'review');
+        assert.equal(swapped.pending,1);
+        assert.equal(swapped.commands+swapped.webSearches,0);
+        assert.ok(swapped.issues.includes('activity-identity-conflict'));
+        const restored=trace(a,finish(b),finish(a));
+        assert.equal(restored.state,'review');
+        assert.equal(restored.pending,0);
+    }
+    const progress=e=>({...e,type:'item.updated',item:{...e.item,aggregated_output:'一'}});
+    const normal=trace(cmd,web,progress(cmd),finish(web),{...finish(cmd),item:{...finish(cmd).item,status:'failed',exit_code:3}});
+    assert.deepEqual([normal.state,normal.commands,normal.failed,normal.webSearches,normal.pending],['counted',1,1,1,0]);
+    assert.equal(trace(progress(cmd),finish(cmd)).state,'review');
+    assert.equal(trace(cmd,progress(start('web_search')),finish(cmd)).state,'review');
+    assert.equal(trace(note,{...finish(note),item:{...note.item,text:'done'}}).state,'counted');
+    assert.equal(trace(cmd,progress(cmd)).pending,1);
 });

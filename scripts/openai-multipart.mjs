@@ -5,13 +5,15 @@ export const uploadPartBytes = 64_000_000;
 const maxMultipartBytes = 8_000_000_000;
 const chunkBytes = 16 * 1024 * 1024;
 
-export function checkUpload(value, id, expectedBytes, status) {
-    if (!value || (value.object !== undefined && value.object !== 'upload') ||
+export function checkUpload(value, id, expectedBytes, status, receipt) {
+    if (!value || value.error != null || (value.object !== undefined && value.object !== 'upload') ||
         typeof value.id !== 'string' || !/^upload_[A-Za-z0-9_-]{1,249}$/.test(value.id) ||
         (id && value.id !== id) || !Number.isSafeInteger(value.bytes) || value.bytes < 0 ||
         (expectedBytes !== undefined && value.bytes !== expectedBytes) || value.status !== status) {
         throw Error('Upload response did not match the expected identity, size, or state.');
     }
+    if (receipt && status === 'pending' && Number.isSafeInteger(value.expires_at) && value.expires_at <= Date.now()/1000)
+        receipt.uploadClockWarning = 'expiry-in-past';
 }
 
 export function checkUploadMetadata(value, expected = {}) {
@@ -42,6 +44,12 @@ export function checkUploadedFile(file, receipt, bytes, ...expectedMetadata) {
     }
     receipt.observedFileId = file.id;
     checkFileMetadata(file);
+    if (file.status) receipt.fileStatus = file.status;
+    if (file.expires_at!=null && file.expires_at<=Date.now()/1000) receipt.fileClockWarning='expiry-in-past';
+    if (file.status_details?.trim()) receipt.fileStatusNotice='details-reported';
+    if (file.error != null || file.status === 'error') {
+        throw Error('The transfer returned a File with an error. Reconcile the observed File ID before use.');
+    }
     if (file.bytes !== null && file.bytes !== bytes) {
         throw Error('Completed upload and its File disagree on the byte count.');
     }
@@ -72,7 +80,7 @@ export async function transferUpload(client, handle, filename, params, options, 
         bytes: original.size, ...requestedMetadata, mime_type,
         ...(expires_after ? { expires_after } : {}),
     }, options));
-    checkUpload(upload, undefined, original.size, 'pending');
+    checkUpload(upload, undefined, original.size, 'pending', receipt);
     receipt.uploadId = upload.id;
     checkUploadMetadata(upload, requestedMetadata);
     receipt.confirmedStep = 'upload_created';
@@ -105,7 +113,7 @@ export async function transferUpload(client, handle, filename, params, options, 
         const part = await call('upload_part', client.uploads.parts.create(upload.id, {
             data: new File([data], 'part.bin'),
         }, options));
-        if (part?.object !== 'upload.part' || part.upload_id !== upload.id || typeof part.id !== 'string' ||
+        if (part?.object !== 'upload.part' || part.error != null || part.upload_id !== upload.id || typeof part.id !== 'string' ||
             part.id.length > 256 || !/^(?:part|uploadpart)_[A-Za-z0-9_-]+$/.test(part.id) || partIds.includes(part.id)) {
             throw Error('Upload part response did not match the requested upload.');
         }
@@ -121,8 +129,8 @@ export async function transferUpload(client, handle, filename, params, options, 
         part_ids: partIds, ...(optionalMd5 ? { md5: optionalMd5.digest('hex') } : {}),
     }, options));
     checkUpload(result, upload.id, original.size, 'completed');
-    receipt.fileId = checkCompletedFile(result, receipt, requestedMetadata);
     receipt.resourceStatus = result.status;
+    receipt.fileId = checkCompletedFile(result, receipt, requestedMetadata);
     receipt.confirmedStep = 'upload_completed';
     await record('upload_completed', { partCount: partIds.length });
     return result;

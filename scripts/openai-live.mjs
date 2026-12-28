@@ -19,7 +19,7 @@ function wellFormedTranscript(text, truncated) {
 
 import { liveEvidence } from './openai-contracts.mjs';
 import { checkMediaOptions, liveChoices, liveIdentity } from './openai-live-video.mjs';
-export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target) {
+export async function runLiveAudio(WebSocketTransport, apiKey, handle, destination, params, signal, receipt, record, target, mediaTiming) {
     const { session, listen_seconds: listenSeconds = 5, retain_partial: retainPartial = false } = params;
     checkMediaOptions(session??{});
     const effective=structuredClone(session??{});
@@ -106,12 +106,16 @@ export async function runLiveAudio(WebSocketTransport, apiKey, handle, destinati
         const partial = !(closedNormally && inputComplete && bytes > 0 && bytes === receivedBytes);
         try {
             if (!formatRejected && bytes && (!partial || retainPartial)) {
+                // Keep a complete authorised result even on a slow disk. Record
+                // local overruns separately from interrupted network input.
+                const started = performance.now(), interrupted = signal.aborted;
                 const pcm = outputAudio.subarray(0, bytes);
                 await output.writeFile(pcm);
                 await output.sync();
                 const sha256 = createHash('sha256').update(pcm).digest('hex');
                 await output.close();
                 const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, target });
+                if (!interrupted) mediaTiming?.(started, 'local-audio-publication');
                 audio = { path: destination, bytes, sha256, publication, format: reportedFormat ?? format,
                     formatSource: reportedFormat ? 'reported' : 'requested', partial };
             }

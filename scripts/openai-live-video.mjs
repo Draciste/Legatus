@@ -11,15 +11,59 @@ function waitFor(promise,signal){
     return Promise.race([promise,stop]).finally(()=>signal.removeEventListener('abort',cancel));
 }
 
+// The browser module is deliberately standalone. Once JSON.parse has
+// validated the grammar, scan each object for duplicate (also escaped)
+// field names. An ambiguous acknowledgement must never enable a sender.
+export function parseLiveEvent(text){
+    check(typeof text==='string'&&text.length<=1024*1024,'Invalid Live event.');
+    const event=JSON.parse(text);
+    check(typeof event?.type==='string'&&event.type.length>0,'Missing Live event type.');
+    const stack=[];
+    for(let i=0;i<text.length;i++){
+        const c=text[i];
+        if(c==='{')stack.push(new Set());
+        else if(c==='[')stack.push(null);
+        else if(c==='}'||c===']')stack.pop();
+        else if(c==='"'){
+            const begin=i;
+            while(text[++i]!=='"')if(text[i]==='\\')i++;
+            let next=i+1;
+            while(next<text.length&&/\s/.test(text[next]))next++;
+            if(text[next]!==':')continue;
+            const key=JSON.parse(text.slice(begin,i+1)), keys=stack.at(-1);
+            check(keys&&!keys.has(key),'Duplicate Live event member.');
+            keys.add(key);
+        }
+    }
+    return event;
+}
+
 // Expected markers must be derived independently from the source. Never feed sender observations back as receiver data.
-export function compareVideoMarkers(expected,received,sessionId){
+export function compareVideoMarkers(expected,received,sessionId,options={}){
     const sane=m=>m&&m.sessionId===sessionId&&typeof m.marker==='string'&&m.marker.trim()&&
         Number.isSafeInteger(m.atMs)&&m.atMs>=0;
-    const ordered=xs=>Array.isArray(xs)&&xs.length>0&&xs.length<=512&&xs.every((m,i)=>sane(m)&&(!i||m.atMs>xs[i-1].atMs))&&
+    const ordered=xs=>Array.isArray(xs)&&xs.length>0&&xs.length<=512&&
+        Array.from(xs).every((m,i)=>sane(m)&&(!i||m.atMs>xs[i-1].atMs))&&
         new Set(xs.map(m=>m.marker)).size===xs.length;
     check(typeof sessionId==='string'&&sessionId.trim()&&ordered(expected),'Invalid source markers.');
-    const match=ordered(received)&&expected.length===received.length&&expected.every((m,i)=>received[i].marker===m.marker);
-    return {match,scope:'supplied-receiver-samples',samples:match?received.length:0,continuousCoverage:false};
+    const rgb=expected.some(m=>Object.hasOwn(m,'rgb'));
+    const channels=[0,1,2];
+    const pixel=m=>Array.isArray(m.rgb)&&m.rgb.length===3&&
+        channels.every(k=>Number.isInteger(m.rgb[k])&&m.rgb[k]>=0&&m.rgb[k]<=255);
+    check(!rgb||expected.every(pixel),'Invalid source RGB.');
+    check(options&&typeof options==='object'&&!Array.isArray(options)&&
+        Object.keys(options).every(k=>k==='maxChannelDelta'||k==='maxDelayMs'),'Invalid marker comparison options.');
+    const tolerance=Object.hasOwn(options,'maxChannelDelta')?options.maxChannelDelta:0;
+    const bounded=Object.hasOwn(options,'maxDelayMs');
+    check((rgb||!Object.hasOwn(options,'maxChannelDelta'))&&Number.isInteger(tolerance)&&tolerance>=0&&tolerance<128&&
+        (!bounded||Number.isSafeInteger(options.maxDelayMs)&&options.maxDelayMs>=0),'Invalid sample tolerance.');
+    const match=ordered(received)&&expected.length===received.length&&expected.every((m,i)=>{
+        const r=received[i];
+        return r.marker===m.marker&&(!bounded||r.atMs>=m.atMs&&r.atMs-m.atMs<=options.maxDelayMs)&&
+            (!rgb||pixel(r)&&channels.every(k=>Math.abs(m.rgb[k]-r.rgb[k])<=tolerance));
+    });
+    return {match,scope:'supplied-receiver-samples',samples:match?received.length:0,continuousCoverage:false,
+        basis:rgb?'markers-and-rgb':'markers-only',timing:bounded?'bounded':'order-only'};
 }
 
 function voiceKey(voice){
@@ -122,7 +166,7 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
         const failed=()=>{notify(null);close();};
         function onMessage({data}){
             let e;
-            try{e=JSON.parse(data);}catch{return failed();}
+            try{e=parseLiveEvent(data);}catch{return failed();}
             if(e&&Object.hasOwn(e,'session_id')&&(!liveIdentity(e.session_id)||
                 e.session_id!==(e.type==='session.started'?e.session?.id:confirmation?.id)))return failed();
             if(e?.type==='session.started'){
@@ -167,8 +211,19 @@ export async function connectLiveVideo({audioTrack,videoTrack,exchange,session={
             includeInputAudio:active.delegation?.responses?.include_input_audio??null};
         let last=0;
         async function sample(){
-            if(closed)return {sessionId,state:'closed',frames:last,receiverContent:'unverified'};
-            const stats=await pc.getStats();
+            // Timer callbacks may be throttled while a tab is hidden or the renderer is busy.
+            const stopped=()=>({sessionId,state:'closed',frames:last,receiverContent:'unverified'});
+            if(Date.now()>=expires)close();
+            if(closed)return stopped();
+            let stats;
+            try { stats=await pc.getStats(); }
+            catch(error) {
+                if(Date.now()>=expires)close();
+                if(closed)return stopped();
+                throw error;
+            }
+            if(Date.now()>=expires)close();
+            if(closed)return stopped();
             const outgoing=[...stats.values()].filter(s=>s.type==='outbound-rtp'&&s.kind==='video'&&s.mid===video.mid);
             const frames=outgoing.reduce((n,s)=>n+(s.framesSent??0),0);
             const bytes=outgoing.reduce((n,s)=>n+(s.bytesSent??0),0);

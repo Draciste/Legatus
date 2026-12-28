@@ -1,7 +1,14 @@
 import { choices, choose, notificationStatus, productOffer, validateChoice } from './decisions.mjs';
 import path from 'node:path';
-import {modelWarnings,platformRefresh,reconcileFunding} from '../openai-watch.mjs';
+
 import { fileURLToPath } from 'node:url';
+// Legacy releases use the standalone bootstrap manager. It has no project-level
+// model catalogue or funding reader. Never load these from the parent of the install.
+const legacyManager = path.basename(path.dirname(fileURLToPath(import.meta.url))) === 'bootstrap';
+const {modelWarnings, platformRefresh, reconcileFunding} = legacyManager ? {
+  modelWarnings: async () => ({ unavailable: 'legacy-manager', rows: [] }),
+  reconcileFunding: async () => ({ changed: false, funding: null })
+} : await import('../openai-watch.mjs');
 import {
   api,
   atomic,
@@ -196,14 +203,14 @@ export async function refresh(
         retryAt: now + 3600000
       } : {}) };
     });
-  if(scope!=='product' && fetchRelease===request && inventory===dependencies &&
+  if(!legacyManager && scope!=='product' && fetchRelease===request && inventory===dependencies &&
      (force || platformDue(cache.platform,now))){
     const cli=cache.dependencies?.value?.find(r=>r.name==='OpenAI CLI'&&r.installed);
     // Resolve the executable afresh. Never execute a path read out of a cache.
     const {selectedCli}=await import('./inventory.mjs');
     const active=await selectedCli();
     cache.platform=await platformRefresh(ctx.stateDir,cache.platform,cli?.source===active?active:null,now);
-  }else if(scope!=='product'&&cache.platform?.funding){
+  }else if(!legacyManager&&scope!=='product'&&cache.platform?.funding){
     const local=await reconcileFunding(ctx.stateDir,cache.platform.funding,now);
     if(local.changed)cache.platform.funding=local.funding;
   }
@@ -259,6 +266,10 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
   const result = {
     product: product.name,
     installed: ctx.local,
+    versions: { running:loadedVersion, onDisk:ctx.local, selected:current?.active??null,
+      latestObserved:validVersion(latest)?latest:null,
+      lastCheckedAt:cache.release?.checked??null, lastSucceededAt:last??null,
+      lastCheckFailed:!!cache.release?.error, source:'local-cache' },
     ownership: ctx.ownership,
     clientObservation: {
       pid: process.pid,
@@ -280,6 +291,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
     pin: specified,
     active: current?.active ?? null,
     previous: current?.previous ?? null,
+    selectionId: current?.selectionId ?? null,
     rollbackHold: !!current?.rollbackHold,
     identity,
     maintenanceLock,
@@ -366,6 +378,10 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
       for(const issue of row.notices??[]){
         if(!issue.deferred)notes.push('Model '+row.model+' in '+row.id+' — '+issue.code+' '+issue.timing+
           (issue.date?' '+issue.date+' '+issue.zone:'')+' ('+issue.source+'). Review the recipe.');
+        const evidence=issue.retirementEvidence;
+        if(evidence?.conflict && (!issue.deferred || evidence.warningDate!==issue.date))
+          notes.push('Recheck '+row.model+' dates. Bundled '+evidence.bundledDate+' ('+evidence.snapshot+
+            '), public '+evidence.publicDate+' ('+evidence.freshness+'). Plan against '+evidence.warningDate+'.');
       }
     }
     if(s.fundingDiscovery?.candidates?.length) notes.push('A possible balance reader needs a same-organization comparison.');
@@ -407,7 +423,7 @@ const commands = {
   configure: ['mode', 'pin', 'unpin', 'inventory'],
   install: ['to', 'version'],
   apply: ['version', 'to'],
-  rollback: [],
+  rollback: ['expect','selection'],
   tick: [],
   schedule: [],
   help: []
@@ -436,6 +452,7 @@ export function parse(argv) {
     (opts.pin && !validVersion(opts.pin)) ||
     (opts.version && !(choices.includes(cmd) && opts.dependency) && !validVersion(opts.version)) ||
     (opts.expect && !validVersion(opts.expect)) ||
+    (opts.selection && !/^[a-zA-Z0-9_-]{1,128}$/.test(opts.selection)) ||
     (opts.unpin && opts.pin)
   )
     throw Error('Invalid or conflicting stable version');
@@ -449,7 +466,7 @@ export async function execute(argv, root = source, managed = null) {
       default: 'notify',
       commands,
       notes:
-        'status is cached. skip, snooze --hours 1..8760 and remind require --version and accept --dependency NAME for an exact cached offer. Decisions follow this installation across CLI and MCP. Use update configure --mode manual to stop all passive checks. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
+        'status is cached. skip, snooze --hours 1..8760 and remind require --version and accept --dependency NAME for an exact cached offer. Decisions follow this installation across CLI and MCP. Use update configure --mode manual to stop all passive checks. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. rollback [--expect X.Y.Z] [--selection ID] swaps the two retained releases. Supply the active version and selectionId from status to reject a replay. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
     };
   if (cmd === 'install') return (await import('./managed.mjs')).bootstrap(opts.to, opts.version);
   if (cmd === 'verify' && (opts.to || managed)) {
@@ -532,7 +549,7 @@ export async function execute(argv, root = source, managed = null) {
     if (settingsDiagnostic && !['check', 'plan', 'rollback'].includes(cmd)) throw Error(settingsDiagnostic);
     if (['apply', 'rollback'].includes(cmd) && (!state || state.active !== ctx.local))
       throw Error('Use the active managed installation. This copy is owned by another installer.');
-    if (cmd === 'rollback') return (await import('./managed.mjs')).rollback(ctx.managed);
+    if (cmd === 'rollback') return (await import('./managed.mjs')).rollback(ctx.managed, opts);
     if (
       cmd === 'tick' &&
       (cfg.mode === 'manual' || process.env[product.name.toUpperCase() + '_UPDATE_MODE'] === 'manual')
@@ -565,11 +582,17 @@ export async function execute(argv, root = source, managed = null) {
                 : cfg.pin
                   ? 'held-by-pin'
                   : 'no-forward-update';
+      const seriesEligible=forward && autoEligible(ctx.local,target);
+      const automaticBlock=action!=='verified-side-by-side-install'?action:
+        state.active!==ctx.local?'inactive-selection':
+        s.automaticHold||(!seriesEligible?'outside-automatic-series':
+          s.effectiveMode!=='auto'?'mode-not-auto':null);
       return {
         ...s,
         action,
         target,
-        automaticSeries: !s.automaticHold && forward && autoEligible(ctx.local, target),
+        seriesEligible, automaticAllowed:automaticBlock===null, automaticBlock,
+        automaticSeries: seriesEligible && !s.automaticHold && !state?.rollbackHold,
         verification:
           'signed release, exact inventory, candidate checks and fresh CLI/MCP verification through the selected launcher'
       };

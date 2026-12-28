@@ -1,4 +1,5 @@
 // Remote reads are opt-in. The caller selects an API identity, never an arbitrary URL or local path.
+import {observeHistory} from './openai-response-context.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFile,mkdir,open,link,unlink,lstat} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
@@ -81,8 +82,11 @@ export async function projectClient(project,env=process.env,transport=fetch) {
     return buildClient(key,fileURLToPath(new URL('./agents-sdk/',import.meta.url)),transport,null,identity,project);
 }
 
-export function confirmPage(page){
-    check(Array.isArray(page?.data)&&typeof page.has_more==='boolean','Invalid turn item page.');
+export function confirmPage(page,limit=100){
+    check(Array.isArray(page?.data)&&page.data.length<=limit&&typeof page.has_more==='boolean'&&
+        (!Object.hasOwn(page,'object')||page.object==='list')&&page.error==null&&
+        (page.errors==null||Array.isArray(page.errors)&&!page.errors.length)&&
+        (!page.has_more||page.data.length!==0),'Invalid turn item page.');
     for(const [name,item] of [['first_id',page.data[0]],['last_id',page.data.at(-1)]]){
         if(Object.hasOwn(page,name))check(page[name]===(item?.id??null),'Unverified turn page cursor.');
     }
@@ -94,9 +98,15 @@ export function rootTurn(turn){
     return times.every((v,i)=>Number.isSafeInteger(v)&&v>=0&&(!i||v>=times[i-1]));
 }
 
-async function bodyOf(promise){
+// CursorPage replaces a missing has_more with false. Read the actual bytes
+// before deriving any completeness, identity or uniqueness claim.
+export async function bodyOf(promise,creation=false){
     const res=await promise.asResponse();
-    check(res.ok,'Remote read failed.');
+    if(!(creation?[200,201,202].includes(res.status):res.status===200)||res.headers.has('content-range')){
+        await res.body?.cancel().catch(()=>{});
+        if(creation)throw Object.assign(Error('Partial session creation response. Reconcile before resuming.'),{code:'legatus_partial_creation'});
+        throw Error('Remote read failed or partial.');
+    }
     const parts=[];
     let size=0;
     for await(const bytes of res.body){
@@ -122,14 +132,19 @@ function partialBatch(data){
     const counts=validCounts?data.request_counts:null;
     const validFiles=file(files[0])&&files.slice(1).every(v=>v==null||file(v))&&
         new Set(files.filter(v=>v!=null)).size===files.filter(v=>v!=null).length;
+    const terminal=['expired','failed','cancelled'].includes(data.status);
+    const reasons=[!validCounts && 'invalid-or-missing-counts',!validFiles && 'invalid-file-identities',
+        batchEvidenceIssue(data),terminal&&counts?.completed>0&&!file(files[1])&&'missing-output-file',
+        terminal&&counts?.failed>0&&!file(files[2])&&'missing-error-file'].filter(Boolean);
     return {
         counts:counts&&{total:counts.total,completed:counts.completed,failed:counts.failed},
         unresolved:counts?counts.total-counts.completed-counts.failed:null,
         // A missing result alone never establishes that a request did not start.
         notStarted:null,
         files:validFiles?{input:files[0],output:files[1]??null,errors:files[2]??null}:null,
-        reviewRequired:!validCounts||!validFiles||Boolean(batchEvidenceIssue(data)),
-        next:'Inspect Batch output and error files before retrying individual requests.'
+        reviewRequired:reasons.length>0,reviewReasons:reasons,
+        next:reasons.length?'Reconcile missing or invalid evidence using the original Batch ID. Do not retry by counts.':
+            terminal?'Compare available files with the input IDs. Retry only proven unexecuted rows.':'Monitor the original Batch ID.'
     };
 }
 
@@ -142,8 +157,11 @@ function batchIssue(data){
         (c.failed||data.error_file_id!=null)&&!file(data.error_file_id))return 'missing-or-invalid-file-references';
 }
 
-export async function readRemote(client,{resourceId:id,turnId:turn,project,expectedModel,expectedParent,expectedInput},signal=AbortSignal.timeout(30000)){
+export async function readRemote(client,{resourceId:id,turnId:turn,project,expectedModel,expectedParent,expectedConversation,expectedInput},signal=AbortSignal.timeout(30000),observeTurn){
     check(allowed(id)&&(turn===undefined||turnId(turn)&&id.startsWith('sess_')),'Invalid API resource or turn.');
+    const request={previous_response_id:expectedParent,conversation:expectedConversation};
+    check((expectedParent===undefined && expectedConversation===undefined || id.startsWith('resp_')) &&
+        !observeHistory({},request),'Invalid expected response parent or conversation.');
     check(expectedInput===undefined||turn&&visibleText(expectedInput),'Pin the review input and turn.');
     const opts={signal,maxRetries:0,...(project?{headers:{'OpenAI-Project':project}}:{})};
     if(turn){
@@ -152,6 +170,7 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         const t=await bodyOf(sessions.turns.retrieve(turn,args,opts));
         check(t.id===turn&&t.session_id===id&&t.object==='agent.session.turn'&&rootTurn(t)&&agentId(t.agent_id)&&
             ['queued','in_progress','waiting','completed','failed','cancelled'].includes(t.status),'Mismatched turn.');
+        observeTurn?.(t);
         if(t.status!=='completed')return {id,turn,status:t.status};
         check(t.error==null,'Turn has error.');
         const items=[],seen=new Set();
@@ -164,6 +183,11 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
                 check((legacyUser||itemId(item?.id)&&!seen.has(item.id))&&
                     (item.turn_id==null||item.turn_id===turn),'Duplicate or foreign item.');
                 seen.add(item.id);
+                // These are optional extension fields. An explicit conflicting
+                // origin cannot support attribution to this root turn.
+                if(item.type==='message')check((item.session_id===undefined||item.session_id===id)&&
+                    (item.agent_id===undefined||item.agent_id===t.agent_id)&&item.subagent_id==null,
+                    'An agent message carries a foreign session, agent or subagent.');
                 if(expectedInput!==undefined&&(item.type==='message'||Object.hasOwn(item,'role'))){
                     check(item.type==='message','Review turn input mismatch.');
                     if(item.role==='user'){
@@ -193,12 +217,21 @@ export async function readRemote(client,{resourceId:id,turnId:turn,project,expec
         [client.beta.agents.sessions,'agent.session','idle in_progress failed requires_action budget_reached'];
     const data=await bodyOf(api.retrieve(id,opts));
     check(data.id===id&&data.object===object&&states.split(' ').includes(data.status),'API identity or status mismatch.');
-    if(expectedParent!==undefined)check(object==='response'&&(data.previous_response_id??null)===expectedParent,'Response parent mismatch.');
+    if(object==='response'){
+        const observed={};
+        const issue=observeHistory(observed,request,data);
+        check(!issue && (expectedParent===undefined||expectedParent===null||data.previous_response_id!==undefined) &&
+            (expectedConversation==null||data.conversation!==undefined),
+            expectedConversation!==undefined?'Response conversation mismatch.':'Response parent mismatch.');
+    }
     const result={id,status:data.status};
     if(data.status==='completed'){
         check(!data.error,'Failed result.');
         if(object==='response'){
             checkedOutput(data);
+            const reason=responseUsageIssue(data.usage);
+            result.responseUsageVerification=reason?{state:'unverified',reason}:
+                {state:data.usage==null?'not-reported':'verified'};
             if(expectedModel!==undefined)check(data.model===expectedModel,'Response model mismatch.');
             result.result=data.output;
         }else{
@@ -246,7 +279,9 @@ async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={
     let ackKey;
     if(remote.result){
         let key=hash([project,resourceId,turn??null]);
-        const value={project,...remote};
+        // Delivery identity is the output, not whether a later GET fills in optional accounting.
+        const {responseUsageVerification,...delivery}=remote;
+        const value={project,...delivery};
         const digest=hash(remote.result);
         const replacement=hash(['supersession',key]);
         const prior=await existing(path.join(dir,key+'.json'));
@@ -264,6 +299,13 @@ async function commitRemote(plan,remote,dir,{expectedText,bindings=[],observe}={
             summary.supersedes=previous;
         }
         records.push({key,value});
+        if(responseUsageVerification){
+            summary.responseUsageVerification=responseUsageVerification;
+            if(responseUsageVerification.state==='unverified'){
+                summary.usageReviewKey=hash(['usage-review',key,digest,responseUsageVerification]);
+                records.push({key:summary.usageReviewKey,value:{project,resourceId,digest,responseUsageVerification}});
+            }
+        }
         ackKey=hash(['ack',key,digest]);
         const ack={project,resourceId,turnId:turn??null,digest};
         if(acknowledge!==undefined){
@@ -328,7 +370,10 @@ export async function reconcile(input,client,dir,{observe}={}) {
         {key:hash(['delivery',project,event.delivery]),value:{project,resourceId,eventId:event.eventId}}
     ];
     const {summary,first}=await commitRemote(plan,remote,dir,{bindings,observe});
-    return {...summary,eventId:event.eventId,duplicate:bindings.some(b=>!first.has(b.key)),reported:event.type,source:'retrieve'};
+    const eventSeen=!first.has(bindings[0].key),deliverySeen=!first.has(bindings[1].key);
+    const resultDelivery=!summary.handoff?'not-ready':summary.handoff.first?'first-handoff':'existing-handoff';
+    return {...summary,eventId:event.eventId,duplicate:eventSeen||deliverySeen,eventSeen,deliverySeen,
+        resultDelivery,eventShape:event.eventShape,reported:event.type,source:'retrieve'};
 }
 
 export async function measureRecovery({resourceId,project,stored,disconnectedAt,signal,expectedText,expectedModel,

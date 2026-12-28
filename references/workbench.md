@@ -168,6 +168,23 @@ developer role on `additional_tools`, the original `previous_response_id`
 and any requested effort, including `reasoning_effort` in Chat Completions.
 A custom ID alone cannot establish that the answer belongs to that context.
 Use distinct visible keys and keep their original spelling.
+`binding.warningCounts` counts missing or reused secondary identifiers
+across the file. `binding.warnings` is a bounded sample. A warning about a
+supporting ID does not by itself prove a wrong answer or justify a retry.
+A conflicting response ID, conversation or parent needs reconciliation.
+
+Check `invalidRetryReasons` alongside the sampled `invalidRetryIds`,
+`retryBytes` and `limitIssues`. A saved image edit needs valid source
+references, or the supported continuation of a previous edit. Keep the
+original masks and reference fields. Never substitute a different image.
+For embeddings a flat vector of token IDs counts as one input. An array
+of strings or vectors counts its members. Check `embeddingInputs` across
+the proposed retries. The local export stops above 50,000 embedding
+inputs or 200,000,000 bytes. A `vectorNotice` asks you to verify array
+limits with the provider. Token counts for text, currently available
+models and project quotas still need separate checks.
+[OpenAI Batch limits](https://developers.openai.com/api/docs/guides/batch/) ·
+[Embedding inputs](https://developers.openai.com/api/reference/resources/embeddings/methods/create/)
 
 For a fully completed Responses Batch, [check answers](evaluation.md#batch-answers)
 using `batch.check` with an independent plan. `batches.wait` reports
@@ -266,6 +283,10 @@ For Batch, queue capacity normally covers the larger of the total input and
 `queuedInputTokens`. When only one independent part is submitted, declare
 `queueScope: "partition"` and give its positive `queuedInputTokens`.
 Account for all other in-flight work when calculating remaining capacity.
+A single indivisible call (`singleRequest: true`) cannot reserve fewer
+queued tokens than its input by calling it a partition. For an aggregate
+use `singleRequest: false`. A per-call limit or long-input price cannot be
+deduced just by dividing the aggregate evenly.
 For a closer input count, use [request-level counting](extended-workflows.md#request-level-input-token-counts)
 on the prepared Responses request and its stable prefix. Check the count
 receipt before using it as a forecast input. Keep output headroom separate.
@@ -419,7 +440,33 @@ the returned `nextCursor` to `list_jobs` while `hasMore` is true.
 Use `.jsonl` for new checkpoints. Within the selected directory, the inventory
 also recognizes older journals with other names when their records carry a Legatus operation.
 A recognized journal may have a diagnostic and no trusted recovery action.
+The optional `resourceId` filter compares `acceptedResourceId` on the
+current page. A root session can have a different `next.id` for a turn.
+Continue past `unverified-on-page` while `hasMore` is true. Do not infer a
+remote failure from a missing local match. If the checkpoint source changes,
+restart without a cursor. For `checkpoint_scan_invalid` or a scan timeout,
+inspect the directory and run `openai-jobs.ps1` directly before retrying.
+MCP rejects missing, repeated or out-of-directory checkpoint paths on a page,
+a contradictory error or scan result, and a cursor that fails to advance.
+Pass the original directory to the reader. Each interface has its own cursor
+format, so start without a cursor when switching between them.
+
+With MCP 2025-11-25 the task returned for a local checkpoint scan or
+an enabled remote read includes `_meta.io.modelcontextprotocol/related-task`
+with the same task ID as the creation result and `tasks/result`.
+`tasks/get` can be used while a result request is waiting. The server
+keeps up to 24 local tasks, two working at a time. Avoid more than 32
+pending result requests. Keep the provider ID for reconnection.
+[Task association rules](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks#associating-task-related-messages)
+
 When `scan.state` is `budget-limited`, even an empty page can have a continuation.
+Check the process exit, the JSON-RPC response and the tool's `isError` before
+reading `jobs`. Keep the same filters and follow `nextCursor` until `hasMore`
+is false. Stop and report an incomplete inventory if a cursor repeats, the source
+changes, or the tool fails. A local timeout says nothing about a remote job.
+In slow or emulated environments, run the direct PowerShell reader with `-Page`
+and follow its own cursors. The shell's startup time is part of the MCP deadline.
+
 A cursor belongs to the configured checkpoint directory instance. Restart
 without a cursor after replacing the directory or updating an older client.
 New or modified checkpoints may appear ahead of the cursor. Restart the listing to see them. Both CLI discovery
@@ -512,7 +559,13 @@ check and separate trial status. Unknown IDs cannot be recovered this way.
 The recovery check never resubmits. Check `transportComparable`
 separately from `comparisonAvailable`. Inspect `reportedModel` and `modelState`
 on each turn before treating the paths as equivalent. Reused response IDs and
-a contradictory parent ID stop the pilot. Compare application JSON
+a contradictory parent ID stop the pilot. Require a complete HTTP 200
+stream without a byte range. Compare `tierState`, `storageState` and
+`comparisonBasis`. Matching outputs with missing service settings can
+still give a `requested-only` comparison, even if only one arm omitted
+the tier. A comparison of response caches also checks explicitly reported
+sampling and output limits across the runs. Conflicting settings prevent
+that comparison. `pricingVerified` remains false. Compare application JSON
 bytes, local latency including connection setup, matched outputs and
 API-reported token counts. A turn with contradictory counts reports
 `usageVerification` and contributes no token measurements.
@@ -594,6 +647,12 @@ overlap. A missing date field is unknown. An explicit null means no date was
 announced in that observation. A calendar date does not specify the hour of
 shutdown. Recheck availability, access, credit eligibility and pricing
 before moving a queued or recovered job. No model is silently substituted.
+`modelLifecycle.retirementEvidence` separates the bundled date from a
+public observation and its age. A failed refresh, future timestamp,
+older observation predating the bundled notice or entry at least 48 hours
+old cannot replace the bundled schedule. Check both dates on a conflict.
+Plan against the earlier credible warning and confirm the current schedule
+before starting work.
 
 For the covered GPT-6 models and GPT-5.6 Sol, Terra and Luna, a single
 request above 272,000 input tokens uses the long rate for the entire call.
@@ -607,7 +666,7 @@ and both rate cards. The threshold is fixed for the built-in families.
 To total independent calls, pass one object with a `requests` array of
 complete single-call plans. An incomplete price or mixed currency leaves the
 total unknown. A Batch aggregate above the threshold also needs that breakdown.
-Set `forecast.singleRequest` to true only for an individual Batch item.
+For a Batch, set `forecast.singleRequest` to true only for an individual item.
 For a multi-step forecast set `forecast.multiStep` and split it into calls
 before relying on a long-input estimate.
 

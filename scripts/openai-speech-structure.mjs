@@ -196,6 +196,7 @@ async function eventFrames(file, signal) {
         for (const value of lines) line(value);
         previousCR = text.endsWith('\r');
     }
+    signal?.throwIfAborted(); // already aborted streams can emit before the iterator attaches
     for await (const chunk of file.createReadStream({ start: 0, autoClose: false, signal })) {
         consume(utf8.decode(chunk, { stream: true }));
     }

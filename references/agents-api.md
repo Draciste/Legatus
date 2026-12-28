@@ -234,6 +234,14 @@ Read [the result decision table](api-workflows.md#decide-what-to-use) before
 starting a turn. A created session can still report an unconfirmed program or
 budget. Compare `sessionBudget.verification` and `consumptionState` separately.
 `not-reported` is unknown spend. `invalid` or `over-limit` requires review.
+A stream keeps the first such warning in `sessionBudgetReview` even when
+a later event reports a valid balance. Inspect the event trail and recorded
+spend before resuming the session. A passing evaluation cannot clear it.
+In `sessions.create`, compare `agentConfiguration.scope` and `state` too.
+For inline requests, `inline-execution` checks requested execution settings
+such as the model and environment when reported. Omitted values remain
+unverified. A later clean event cannot erase a contradictory acknowledgement.
+Review the original configuration before using the result or resubmitting.
 An incomplete Admin cost row can set `adminMetricVerification` to `unverified`.
 Do not count missing cost or currency as zero.
 
@@ -263,7 +271,8 @@ One iteration evaluates once. Two allow a revision. The local range is
 evaluation. With a matching goal a `pass` calls for artifact inspection.
 A final `needs_revision` is unsatisfied. Missing, interrupted, cleared or
 failed evaluation evidence cannot establish success. Do not assign a late
-verdict to another turn or a replacement goal. After a disconnect use
+verdict to another turn or a replacement goal. Check that the turn and goal
+match. A duplicate verdict cannot satisfy a new evaluation. After a disconnect use
 
 ~~~powershell
 & $agents sessions.outcomeevaluations.list -Id $goalId -Request @{session_id=$sessionId}

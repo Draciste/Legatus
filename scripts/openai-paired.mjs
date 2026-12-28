@@ -1,3 +1,4 @@
+import {observeHistory} from './openai-response-context.mjs';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {exactZonedTime} from './openai-json.mjs';
 import {toolsIssue,tierEvidence} from './openai-contracts.mjs';
@@ -75,7 +76,10 @@ export async function collectCosts({organization,projectId,startTime,endTime},cl
         pages.push({...row,organization});
         if(row.data.has_more===false){
             try{return {...reviewCosts({pages,organization,projectId,startTime,endTime}),pageCount:pages.length};}
-            catch(e){throw invalid(e.message);}
+            catch(e){
+                if(e.costPage)throw e;
+                throw Error('Cost reconciliation across '+pages.length+' pages failed. '+e.message);
+            }
         }
         page=row.data?.next_page;
         check(costCursor(page)&&!seen.has(page),'Cannot verify the next page.');
@@ -100,7 +104,11 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
     const settings=new Map();
     function observe(obj,key,name=key) {
         if (!obj || !Object.hasOwn(obj,key)) return;
-        const value=obj[key];
+        let value=obj[key];
+        if (key==='conversation' && value!==null && typeof value==='object') {
+            check(!Array.isArray(value) && typeof value.id==='string','Invalid conversation identity.');
+            value=value.id;
+        }
         check(value===null || (typeof value==='string' && !!value.trim()),'Invalid cache context.');
         check(!settings.has(name)||settings.get(name)===value,'Conflicting cache context: '+name);
         settings.set(name,value);
@@ -128,21 +136,46 @@ export function cacheComparison({runs,prices,expected,mode='configuration-update
         }
         const rows=[control,changed].map(({request,response:r,expectedId})=>{
             const usage=r?.usage, input=usage?.input_tokens,cached=usage?.input_tokens_details?.cached_tokens,output=usage?.output_tokens;
-            check(/^resp_[\w-]+$/.test(r?.id)&&token(request?.model)&&token(r?.service_tier)&&!seen.has(r.id)&&
+            check((r?.object===undefined||r.object==='response')&&typeof r?.id==='string'&&
+                (r.created_at==null||natural(r.created_at))&&(r.completed_at==null||natural(r.completed_at)&&
+                    (r.created_at==null||r.completed_at>=r.created_at))&&/^resp_[\w-]+$/.test(r?.id)&&token(request?.model)&&token(r?.service_tier)&&!seen.has(r.id)&&
                 (expectedId===undefined||expectedId===r.id)&&r.status==='completed'&&!responseHandoffIssue(r)&&r.model===request.model&&
                 (request.store===undefined||request.store===r.store)&&
                 r.service_tier===control.response.service_tier&&[input,cached,output].every(natural)&&cached<=input&&!responseUsageIssue(usage,{partial:true})&&
                 r.output.filter(o=>o.type==='message'&&o.role==='assistant'&&o.phase!=='commentary')
                 .flatMap(o=>o.content).map(c=>c.type==='output_text'?c.text:'\0').join('')===expected,
                 'Unmatched result, usage, model or answer.');
+            check(!observeHistory({},request,r,true),'Conflicting cache context: conversation or parent.');
             for(const obj of [request,r]){
+                for(const key of ['temperature','top_p','max_output_tokens','max_tool_calls']){
+                    if(!Object.hasOwn(obj,key))continue;
+                    const value=obj[key];
+                    check(value===null||(key.startsWith('max_')?Number.isSafeInteger(value)&&value>0:
+                        Number.isFinite(value)&&value>=0&&value<=(key==='temperature'?2:1)),
+                        'Invalid cache context: '+key);
+                    check(!settings.has(key)||settings.get(key)===value,'Conflicting cache context: '+key);
+                    settings.set(key,value);
+                }
+                if(obj.reasoning!=null){
+                    check(typeof obj.reasoning==='object'&&!Array.isArray(obj.reasoning),'Invalid reasoning settings.');
+                    observe(obj.reasoning,'effort','reasoning.effort');
+                }
+                if(Object.hasOwn(obj,'instructions')){
+                    check(!settings.has('instructions')||equal(settings.get('instructions'),obj.instructions),
+                        'Conflicting cache context: instructions.');
+                    settings.set('instructions',obj.instructions);
+                }
                 observe(obj,'previous_response_id');
+                observe(obj,'conversation');
                 observe(obj,'prompt_cache_key');
                 if (obj.prompt_cache_options!=null) {
                     check(typeof obj.prompt_cache_options==='object'&&!Array.isArray(obj.prompt_cache_options),'Invalid cache options.');
                     observe(obj.prompt_cache_options,'ttl','prompt_cache_options.ttl');
                 } else if (Object.hasOwn(obj,'prompt_cache_options')) observe(obj,'prompt_cache_options','prompt_cache_options.ttl');
             }
+            if(r.instructions!=null && request.instructions==null)
+                check(equal(r.instructions,control.response.instructions)&&equal(r.instructions,changed.response.instructions),
+                    'Conflicting cache context: instructions.');
             seen.add(r.id);
             const details=usage.input_tokens_details,split=details.cache_write_tokens_details;
             const writes=details.cache_write_tokens;

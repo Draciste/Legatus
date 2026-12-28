@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { access, lstat, open, realpath, readFile, mkdir, copyFile, rename, mkdtemp } from 'node:fs/promises';
+import { access, lstat, open, realpath, readFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { product } from './product.mjs';
@@ -159,29 +159,10 @@ async function packageCache(from, cache) {
   return { dest, hash };
 }
 async function privatePackage(from, cache, opts) {
-  const { dest, hash } = await packageCache(from, cache);
-  try {
-    await access(path.join(dest, '.ready'));
-    return dest;
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-  }
-  await mkdir(cache, { recursive: true, mode: 0o700 });
-  const tmp = await mkdtemp(path.join(cache, '.npm-'));
-  // An interrupted install is never selected. Both caches are protected by the installation lock.
-  const { rm } = await import('node:fs/promises');
-  await withCleanup(
-    async () => {
-      for (const file of ['package.json', 'package-lock.json'])
-        await copyFile(path.join(from, file), path.join(tmp, file));
-      await ci(tmp, opts);
-      await (await import('node:fs/promises')).writeFile(path.join(tmp, '.ready'), hash);
-      await rename(tmp, dest);
-    },
-    () => rm(tmp, { recursive: true, force: true }),
-    'remove-verifier-staging'
-  );
-  return dest;
+  const { ensurePackage } = await import('./verifier-cache.mjs');
+  return at('prepare-verifier-cache', async () => ensurePackage({
+    from, ...await packageCache(from, cache), ...opts, ci, run
+  }));
 }
 export async function verifier(state) {
   const cache = path.join(state, 'libraries');
@@ -196,7 +177,7 @@ export async function verifier(state) {
         process.platform === 'darwin' && process.arch === 'arm64'
           ? 'node-bin-darwin-arm64'
           : 'node-' + (process.platform === 'win32' ? 'win' : process.platform) + '-' + process.arch;
-      const dir = await privatePackage(path.join(codeDir, 'portable-node'), cache, { optional: true });
+      const dir = await privatePackage(path.join(codeDir, 'portable-node'), cache, { portable: pkg });
       node = path.join(dir, 'node_modules', pkg, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
     }
     const ver = (await run(node, ['-p', 'process.versions.node'])).trim();
@@ -250,14 +231,8 @@ async function schemaValidatorRoot(maintenance) {
   // The legacy release has no Ajv. Use the private verifier's exact locked
   // cache so even an offline verify or rollback can qualify that release.
   const { dest, hash } = await packageCache(codeDir, path.join(maintenance, 'libraries'));
-  try {
-    if (await readFile(path.join(dest, '.ready'), 'utf8') !== hash) return null;
-    await access(path.join(dest, 'node_modules', 'ajv', 'package.json'));
-    return dest;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  }
+  const { usableSchemaCache } = await import('./verifier-cache.mjs');
+  return usableSchemaCache(dest, hash);
 }
 function compileToolSchema(schema, compilers, runtime) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object') return null;

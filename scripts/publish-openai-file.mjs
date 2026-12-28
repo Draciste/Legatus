@@ -104,6 +104,7 @@ function sameSnapshot(first, second) {
 async function readStaged(handle, snapshot, expectedSha256, signal, output) {
     const hash = expectedSha256 && createHash('sha256');
     let bytes = 0n;
+    signal?.throwIfAborted(); // already aborted streams can emit before the iterator attaches
     for await (const chunk of handle.createReadStream({ start: 0, autoClose: false, signal })) {
         bytes += BigInt(chunk.byteLength);
         if (bytes > snapshot.size) break;

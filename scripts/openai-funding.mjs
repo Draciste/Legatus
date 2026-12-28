@@ -164,14 +164,21 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
             ...(failure ? {billingFailure:failure} : {}), scopeId: row.scopeId, source: row.source, checkedAt: row.checkedAt,
             validUntil: row.validUntil, expiresAt: row.expiresAt ?? null, unit: row.unit, remaining: row.remaining ?? null,
             availability: !applicable || !eligible || expired || !fresh ? 'unknown' : contradictory ? 'conflicting' : unavailable ? 'blocked' : balanceState === 'estimated' || row.evidence === 'unknown' ? 'unknown' : row.available === true ? 'available' : 'unknown',
-            outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits,
+            outcome: row.outcome ?? null, applicable, fresh, expired, eligible, estimateFits, unavailable,
             ...(invalidAsOf ? {freshnessReason:'invalid-data-as-of'} : dailyWindowChanged ? { freshnessReason: 'daily-utc-window-changed' } : {}) };
     });
     const warnings = new Set();
     const active = records.filter(r => r.fresh && r.applicable && r.eligible && !r.expired);
     const moment = r => exactZonedTime(r.dataAsOf ?? r.checkedAt);
-    const expiredGrants = records.filter(r=>r.applicable && r.kind==='platform-grant' && r.grantId && r.expired &&
-        r.fresh && r.balanceEvidence !== 'estimated' && r.balanceEvidence !== 'unknown' && !/^(?:estimated?|projection|forecast)$/i.test(r.source));
+    // A freshness deadline limits use of an amount. It cannot undo later
+    // knowledge about the same balance. Order observations by effective time.
+    const history=records.filter(r=>r.applicable && r.eligible && !r.freshnessReason &&
+        exactZonedTime(r.checkedAt)<=nowNs && !['estimated','unknown'].includes(r.balanceEvidence) &&
+        !/^(?:estimated?|projection|forecast)$/i.test(r.source));
+    const expiredGrants=history.filter(r=>r.kind==='platform-grant' && r.grantId && r.expired);
+    const pastBalances=history.filter(r=>!r.fresh && (r.kind==='platform-balance' ||
+        r.kind==='platform-grant' && r.grantId) && r.balanceEvidence==='observed' &&
+        (r.remaining!=null || r.unavailable));
     const blocks = new Set(active.filter(r => ['blocked','conflicting'].includes(r.availability)));
     const same = (p,r) => p.kind === r.kind && p.scopeId === r.scopeId && p.modelGroup === r.modelGroup &&
         (p === r || r.kind !== 'platform-grant' || p.grantId === r.grantId || (!p.grantId && blocks.has(p)));
@@ -188,7 +195,10 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
         const blocked = peers.some(p => blocks.has(p) && moment(p) >= moment(r));
         const lapsed = expiredGrants.some(p => same(p,r) && moment(p)>=moment(r));
         if (lapsed) warnings.add('superseded-by-expired-grant');
-        if (lapsed || newer || (!strong(r) && peers.some(strong))) {
+        const obsolete=pastBalances.some(p=>same(p,r) && (moment(p)>moment(r) ||
+            moment(p)===moment(r) && (p.remaining!==r.remaining || p.unavailable)));
+        if (obsolete) warnings.add('newer-balance-needs-refresh');
+        if (lapsed || obsolete || newer || (!strong(r) && peers.some(strong))) {
             r.superseded = true;
             r.estimateFits = null;
         }
@@ -220,6 +230,7 @@ export function fundingReview({ workload, scope, observations = [], estimatedAmo
     let current = latest && latest.availability !== 'conflicting' ? latest : undefined;
     for (const row of records) {
         delete row.balanceEvidence;
+        delete row.unavailable;
         row.eligibleEstimateFits = row.balanceState==='observed' && row.availability==='available' &&
             !row.superseded && (row.kind!=='platform-grant'||row.grantId) ? row.estimateFits : null;
         if(row.kind==='daily-sharing' && currentRows.some(p=>p.kind.startsWith('platform-') &&

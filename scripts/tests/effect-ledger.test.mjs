@@ -1,3 +1,4 @@
+import { integrationSkip, requireProcess, requireJobPage } from '../test-qualification.mjs';
 // An independent recipient ledger. Only the SDK test transport has write
 // access. Simulated failures have to fire at the selected boundary.
 import assert from 'node:assert/strict';
@@ -178,10 +179,9 @@ test('terminal streaming checkpoint alone retains the actual model and effort ev
     }
 });
 
-const shellAbsent = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'],
-    { timeout: 15000, windowsHide: true }).error?.code === 'ENOENT';
+
 test('fresh job reader and MCP preserve execution mismatches and never replay a request', {
-    skip: shellAbsent && 'This case requires PowerShell 7 (pwsh on PATH)'
+    skip: integrationSkip()
 }, async t => {
     const service = await recipient(), dir = await temp(t);
     const variants = ['same', 'changed-effort', 'changed-model', 'missing-effort', 'missing-model', 'failed'];
@@ -191,21 +191,29 @@ test('fresh job reader and MCP preserve execution mismatches and never replay a 
     }
     const cli = spawnSync('pwsh', ['-NoProfile', '-File', script('openai-jobs.ps1'), dir, '-WithNext'],
         { encoding: 'utf8', windowsHide: true, timeout: 30000 });
-    assert.equal(cli.status, 0, cli.stderr);
+    requireProcess(cli, 'PowerShell mismatch inventory');
     const input = [['initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } }],
         ['tools/call', { name: 'list_jobs', arguments: {} }],
         ['tools/call', { name: 'find_action', arguments: { query: 'batch.check', readOnly: true } }]]
         .map(([method, params], id) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n').join('');
     const server = spawnSync(process.execPath, [script('openai-workbench-mcp.mjs'), dir, dir],
         { input, encoding: 'utf8', windowsHide: true, timeout: 30000 });
-    assert.equal(server.status, 0, server.stderr);
+    requireProcess(server, 'MCP mismatch inventory');
     const replies = server.stdout.trimEnd().split('\n').map(x => JSON.parse(x));
-    const tool = id => JSON.parse(replies.find(x => x.id === id).result.content[0].text);
+    const tool = id => {
+        const row = replies.find(x => x.id === id);
+        assert.ok(row?.result && !row.result.isError, JSON.stringify(row?.result?.structuredContent ?? row?.error));
+        return JSON.parse(row.result.content[0].text);
+    };
     assert.equal(tool(2).matches[0].action, 'batch.check');
     const summarize = rows => rows.map(x => [basename(x.checkpoint, '.jsonl'), x.next.category,
         x.next.action, x.next.id, x.reportedEffort, x.serverStateVerified]).sort();
     const jobs = summarize(JSON.parse(cli.stdout));
-    assert.deepEqual(summarize(tool(1).jobs), jobs);
+    const first = replies.find(row => row.id === 1);
+    assert.ok(first?.result && !first.error, JSON.stringify(first?.error));
+    const page = requireJobPage(first.result);
+    assert.equal(page.hasMore, false, 'Small execution inventory should fit on a single page');
+    assert.deepEqual(summarize(page.jobs), jobs);
     assert.equal(jobs.length, variants.length);
     for (const [mode, category, action, id, effort, verified] of jobs) {
         assert.equal(category, mode === 'same' || mode === 'failed' ? 'verify_remote' : 'review_execution', mode);

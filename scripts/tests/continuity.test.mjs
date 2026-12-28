@@ -150,12 +150,27 @@ test('signed deliveries are reconciled on replay with persistent receipt and one
     const delivery={expectedId:id,payload,headers:{'webhook-id':'wh_1','webhook-timestamp':stamp,'webhook-signature':'v1,'+signature}};
     const answer={id,object:'response',status:'in_progress'};
     const client=()=>sdk(async()=>Response.json(answer));
-    assert.equal((await reconcile({project,delivery},await client(),dir)).status,'in_progress');
+    const pending=await reconcile({project,delivery},await client(),dir);
+    assert.equal(pending.status,'in_progress');
+    assert.equal(pending.resultDelivery,'not-ready');
+    assert.deepEqual(pending.eventShape.issues,['missing-created-at']);
     answer.status='completed';answer.output=[{type:'message',id:'msg_result',status:'completed',role:'assistant',content:[{type:'output_text',text:'Hi'}]}];
     const a=await reconcile({project,delivery},await client(),dir);
     assert.deepEqual([a.duplicate,a.handoff.first],[true,true]);
+    assert.deepEqual([a.eventSeen,a.deliverySeen,a.resultDelivery],[true,true,'first-handoff']);
     const b=await reconcile({project,delivery},await client(),dir);
     assert.equal(b.handoff.first,false);
+    assert.equal(b.resultDelivery,'existing-handoff');
+    for (const [extra,issue] of [[{type:'response.'},'incomplete-type'],[{type:'response.new_kind'},'unrecognized-type'],
+        [{object:'something'},'unexpected-object'],[{created_at:'unknown'},'invalid-created-at'],[{created_at:1.9},'invalid-created-at'],[{},null]]){
+        const body=JSON.stringify({...JSON.parse(payload),created_at:Number(stamp),object:'event',...extra});
+        const sig=createHmac('sha256',secret).update(['wh_1',stamp,body].join('.')).digest('base64');
+        const d={...delivery,payload:body,headers:{...delivery.headers,'webhook-signature':'v1,'+sig}};
+        const r=await reconcile({project,delivery:d},await client(),await folder(t));
+        assert.equal(r.resultDelivery,'first-handoff');
+        assert.equal(r.eventShape.state,issue?'review':'recognized');
+        assert.deepEqual(r.eventShape.issues,issue?[issue]:[]);
+    }
     await assert.rejects(reconcile({project,delivery:{...delivery,payload:payload+' '}},await client(),dir));
     answer.output[0].content[0].text='Changed';
     await assert.rejects(recover({project,resourceId:id},await client(),dir),/conflicts/);
@@ -574,7 +589,7 @@ test('disabled configuration update produces an explicit diagnostic without repl
 
 test('Live sender releases cloned tracks on refusal, timeout and shutdown without affecting native inputs',async t=>{
     const track=kind=>({kind,readyState:'live',enabled:true,clone(){return track(kind);},stop(){this.readyState='ended';}});
-    let accepted=false,closed,terminate=false,channel,tracks=[],ready={id:'live_1',model:'gpt-live-1.2'};
+    let incoming,accepted=false,closed,terminate=false,channel,tracks=[],ready={id:'live_1',model:'gpt-live-1.2'};
     class Peer{
         connectionState='connected';
         addTransceiver(t){tracks.push(t);return {mid:t.kind,currentDirection:t.kind==='video'&&!accepted?'inactive':'sendrecv',setCodecPreferences(){}};}
@@ -584,7 +599,7 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
         async setLocalDescription(x){this.localDescription=x;}
         async setRemoteDescription(){
             assert.ok(tracks.slice(-2).every(t=>!t.enabled));
-            if(ready)this.events.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.started',session:ready})}));
+            if(ready)this.events.dispatchEvent(new MessageEvent('message',{data:incoming??JSON.stringify({type:'session.started',session:ready})}));
             if(terminate)this.events.dispatchEvent(new MessageEvent('message',{data:'{"type":"session.closed"}'}));
         }
         async getStats(){return new Map();}
@@ -613,11 +628,48 @@ test('Live sender releases cloned tracks on refusal, timeout and shutdown withou
     await assert.rejects(connectLiveVideo(args),/configuration/); // unsolicited Responses delegation
     assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
     ready={id:'live_1',model:ready.model,store:false};
+    for(const keys of ['"store":true,"store":false','"store":false,"store":true','"\\u0073tore":true,"store":false']){
+        incoming=JSON.stringify({type:'session.started',session:ready}).replace('"store":false',keys);
+        await assert.rejects(connectLiveVideo(args),/matching/);
+        assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+    }
+    incoming=undefined;
+    const updated=await connectLiveVideo(args);
+    channel.dispatchEvent(new MessageEvent('message',{data:'{"type":"session.updated","session":{"id":"live_1","store":true,"store":false}}'}));
+    assert.equal((await updated.sample()).state,'closed');
+    assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
     const obj=await connectLiveVideo(args);
     assert.equal(obj.confirmed.model,'gpt-live-1.2');
     assert.ok(tracks.slice(-2).every(t=>t.enabled));
     assert.equal((await obj.sample()).state,'unconfirmed');
+    obj.setVideoEnabled(false);
+    assert.deepEqual(tracks.slice(-2).map(track=>track.enabled),[true,false]);
+    assert.ok(args.videoTrack.enabled&&args.audioTrack.enabled);
+    obj.setVideoEnabled(true);
+    assert.deepEqual(tracks.slice(-2).map(track=>track.enabled),[true,true]);
     obj.close();
+    const base=1_900_000_000;
+    let virtual=base;
+    const clock=t.mock.method(Date,'now',()=>virtual*1000);
+    try {
+        for(const [first,second,update] of [[2,6,9],[6,2,9],[9,6,2],[2,undefined,undefined]]){
+            virtual=base;
+            const session=secs=>({id:'live_1',model:'gpt-live-1.2',store:false,...(secs&&{expires_at:base+secs})});
+            ready=session(second);
+            const live=await connectLiveVideo({...args,exchange:async q=>({...q,session:session(first)})});
+            try {
+                const push=dt=>channel.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.updated',session:session(dt)})}));
+                push(update); push(120);
+                virtual=base+1;
+                assert.equal((await live.sample()).state,'unconfirmed');
+                virtual=base+2;
+                assert.equal((await live.sample()).state,'closed','sample at the earliest deadline, before timers run');
+                assert.throws(()=>live.setVideoEnabled(true),/stopped/);
+                assert.ok(tracks.slice(-2).every(t=>!t.enabled&&t.readyState==='ended'));
+                assert.ok(args.audioTrack.enabled&&args.videoTrack.enabled);
+            } finally { live.close(); }
+        }
+    } finally { clock.mock.restore(); }
     assert.equal(args.videoTrack.readyState,'live');
     const keepAlive=setTimeout(()=>{},1000);
     try{
@@ -859,4 +911,109 @@ test('local captions preserve Czech names, numbers, times and speaker labels and
     for(const item of [{speaker:null},{text:'other'},{start:1},{start:61.999999},{end:63},{text:'-->'}])
         assert.throws(()=>render('srt',{...transcript,segments:[transcript.segments[0],{...transcript.segments[1],...item}]}));
     assert.throws(()=>render('json'));
+});
+
+test('workload identity deadlines detach a waiter without cancelling a neighbour or sending late',async t=>{
+    const file=join(await folder(t),'subject.jwt'),now=Math.floor(Date.now()/1000);
+    const env={LEGATUS_WIF_PROVIDER:'provider_id',LEGATUS_WIF_ACCOUNT:'account_id',LEGATUS_WIF_PROJECT:project,
+        LEGATUS_WIF_TOKEN_FILE:file,OPENAI_API_KEY:'sk-unused-not-a-fallback'};
+    await writeFile(file,'e30.'+Buffer.from(JSON.stringify({exp:now+300})).toString('base64url')+'.fixture');
+    for(const mode of ['alone','leader','follower']){
+        const ready=Promise.withResolvers(),release=Promise.withResolvers(),calls=[];
+        let authCount=0,authSignal;
+        const client=await projectClient(project,env,async(url,init)=>{
+            if(new URL(url).hostname==='auth.openai.com'){
+                authCount++;authSignal=init.signal;ready.resolve();
+                // Non-cooperative provider. A late reply must not send the expired request.
+                await release.promise;
+                return Response.json({access_token:'access',token_type:'Bearer',expires_in:360});
+            }
+            calls.push([new Headers(init.headers).get('authorization'),new Headers(init.headers).get('x-client-request-id')]);
+            return Response.json({object:'list',data:[]});
+        });
+        const controller=new AbortController();
+        const ask=(short)=>client.models.list({signal:short?controller.signal:undefined,headers:{'x-client-request-id':short?'early':'other'}})
+            .then(()=>true,()=>false);
+        const first=ask(mode!=='follower');
+        await ready.promise;
+        const second=mode==='alone'?null:ask(mode==='follower');
+        await new Promise(resolve=>setImmediate(resolve));
+        controller.abort();
+        const early=mode==='follower'?second:first;
+        let timer;
+        const state=await Promise.race([early,new Promise(r=>{timer=setTimeout(()=>r('stalled'),750);})]);
+        clearTimeout(timer);
+        const aborted=authSignal.aborted;
+        release.resolve();
+        const results=await Promise.all([first,second]);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(state,false,mode);
+        assert.equal(aborted,mode==='alone',mode);
+        assert.equal(authCount,1);
+        assert.deepEqual(results,mode==='alone'?[false,null]:mode==='leader'?[false,true]:[true,false]);
+        assert.deepEqual(calls,mode==='alone'?[]:[['Bearer access','other']]);
+    }
+});
+
+test('receiver compares the actual RGB channels and a shared-clock deadline, never just a matching label',()=>{
+    const source=[{marker:'modrá',sessionId:'live_1',atMs:10,rgb:[0,0,255]},
+        {marker:'赤',sessionId:'live_1',atMs:22,rgb:[255,0,0]}];
+    const valid=source.map((m,i)=>({...m,rgb:i?[253,3,3]:[1,0,253],atMs:m.atMs+40}));
+    const opts={maxChannelDelta:3,maxDelayMs:40};
+    const check=(v,opt=opts)=>compareVideoMarkers(source,v,'live_1',opt);
+    for(const rgb of [[0,255,255],[0,255,0],[0,4,255],[4,0,255],[0,0,251],['0',0,255],
+        [false,0,255],[0,NaN,255],new Array(3),[0,0,255,0],[0,0],undefined]){
+        const bad=structuredClone(valid);bad[0].rgb=rgb;
+        assert.equal(check(bad).match,false,String(rgb));
+    }
+    for(const atMs of [9,51])assert.equal(check([{...valid[0],atMs},valid[1]]).match,false);
+    assert.equal(check(valid,{}).match,false);
+    assert.deepEqual(check(valid),{match:true,scope:'supplied-receiver-samples',samples:2,
+        continuousCoverage:false,basis:'markers-and-rgb',timing:'bounded'});
+    assert.equal(check(source,{}).match,true);
+    for(const o of [{maxChannelDelta:255},{maxChannelDelta:'3'},{maxDelayMs:-1},{maxDealyMs:10},null])
+        assert.throws(()=>check(valid,o),/Invalid/);
+    const plain=source.map(({rgb,...rest})=>rest);
+    assert.throws(()=>compareVideoMarkers(plain,valid,'live_1',opts),/Invalid/);
+    assert.throws(()=>compareVideoMarkers([source[0],plain[1]],valid,'live_1'),/Invalid/);
+    assert.throws(()=>compareVideoMarkers(new Array(1),valid,'live_1'),/Invalid/);
+    assert.equal(compareVideoMarkers([plain[0]],new Array(1),'live_1').match,false);
+    const labels=compareVideoMarkers(plain,valid,'live_1');
+    assert.equal(labels.match,true);
+    assert.equal(labels.basis,'markers-only');
+    assert.equal(labels.timing,'order-only');
+});
+
+test('tool access errors follow the counted and compacted request without confusing regular failures',async()=>{
+    const msg="Updates to 'tools' are not enabled for this organization.";
+    const update={type:'configuration_update',tools:{add:[{definition:{type:'function',name:'unused'}}]}};
+    const prompt={role:'user',content:'hi'};
+    const save=process.exitCode;
+    try{
+        for(const [action,projected] of [['responses.inputtokens',true],['responses.inputtokens',false],
+            ['responses.compact',false],['responses.create',false]]){
+            for(const [input,error,status,disabled] of [[[prompt,update],msg,400,true],[[prompt],msg,400,false],
+                [[prompt,update],'Other client error',400,false],[[prompt,update],msg,403,false]]){
+                let count=0,sent,row;
+                const client=await sdk(async(url,opt)=>{
+                    count++;sent=JSON.parse(opt.body);
+                    return Response.json({error:{message:error,type:'invalid_request_error'}},{status});
+                });
+                const request={model:'fixture',input,...(projected?{store:false,max_output_tokens:192}:{})};
+                process.exitCode=0;
+                await runInvocation(client,{action,request,...(projected?{countFromResponse:true}:{})},v=>{row=v;});
+                assert.equal(count,1,action);
+                assert.deepEqual(sent.input,input);
+                if(projected)assert.equal(Object.hasOwn(sent,'store'),false);
+                assert.equal(row.httpStatus,status);
+                assert.equal(row.kind,'error');
+                assert.equal(row.apiMessage,undefined);
+                assert.equal(process.exitCode,1);
+                if(disabled){
+                    assert.deepEqual(row.receipt.dynamicTools,{state:'organization-not-enabled',autoRetry:false});
+                    assert.match(row.next,/separate fixed-tools trial/);
+                }else assert.equal(row.receipt.dynamicTools,undefined);
+            }
+        }
+    }finally{process.exitCode=save;}
 });

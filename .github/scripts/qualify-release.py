@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 
 EXPECTED = {
+    "OfflineTokensTests.test_bad_dictionary_stays_untouched",
+    "OfflineTokensTests.test_probe_and_count_read_only_isolated_copies",
     "PublisherTests.test_publisher_accepts_tested_archive_and_manual_tag_rerun",
     "PublisherTests.test_publisher_requires_matching_run_identity_before_download",
     "PublisherTests.test_publisher_requires_a_successful_run_and_verification_job",

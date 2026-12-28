@@ -82,13 +82,16 @@ export function tierEvidence(receipt,request,result) {
 }
 
 export function agentEvidence(receipt,q,res) {
-    if(!q.agent_id) return;
-    const issues=[],unreported=[];
+    const inline=!q.agent_id;
+    // A replay of session.created cannot erase a contradictory earlier acknowledgement.
+    const issues=[...(receipt.agentConfiguration?.issues??[])],unreported=[];
     function check(k,want,got){
         if(want===undefined) return;
         if(got==null) unreported.push(k);
         else if(!isDeepStrictEqual(want,got)) issues.push(k);
     }
+    if(q.stream===true && res.status==='failed') issues.push('session.status');
+    if(res.error!=null && (q.stream===true || res.status!=='failed')) issues.push('session.error');
     check('agent_id',q.agent_id,res.agent?.id??res.agent_id);
     if(res.agent && res.agent_id!=null) check('agent_id',q.agent_id,res.agent_id);
     check('environment.type',q.environment?.type,res.environment?.type);
@@ -97,11 +100,15 @@ export function agentEvidence(receipt,q,res) {
     check('agent.reasoning.effort',q.agent?.reasoning?.effort,res.agent?.reasoning?.effort);
     if(Array.isArray(q.vault_ids)) check('vault_ids',[...q.vault_ids].sort(),
         Array.isArray(res.vault_ids)?[...res.vault_ids].sort():res.vault_ids);
-    for(const key of ['tools','permissions','instructions','service_tier'])
+    // Inline definitions can be expanded by the provider. Compare the execution
+    // coordinates, never require input and normalized tool objects to be identical.
+    if(!inline) for(const key of ['tools','permissions','instructions','service_tier'])
         check('agent.'+key,q.agent?.[key],res.agent?.[key]);
     receipt.agentConfiguration={requested:safe(q.agent_id),reported:safe(res.agent?.id??res.agent_id),
-        state:issues.length?'mismatch':unreported.length?'unverified':'matched',issues,unreported};
-    if(issues.length || unreported.length) receipt.reviewConfiguration=true;
+        scope:inline?'inline-execution':'managed-agent',
+        state:issues.length?'mismatch':unreported.length?'unverified':'matched',
+        issues:[...new Set(issues)],unreported};
+    if(issues.length || !inline && unreported.length) receipt.reviewConfiguration=true;
 }
 
 export function checkLive(q) {
@@ -140,6 +147,24 @@ export function liveEvidence(receipt,q,answer){
         ...(session.store!=null?{storage:{requested:session.store,reported:reported.store??null}}:{}),
         ...(d?.include_input_audio!=null?{delegatedAudio:{requested:d.include_input_audio,reported:reported.delegation?.responses?.include_input_audio??null,model:safe(d.model),delivery:'unverified'}}:{})};
     if(problems.length){receipt.reviewConfiguration=true;receipt.nextStep='review';}
+}
+
+export function validImageReference(reference) {
+    if (!object(reference) || Object.keys(reference).length !== 1) return false;
+    if (Object.hasOwn(reference, 'file_id')) return typeof reference.file_id === 'string' &&
+        /^file[-_][A-Za-z0-9_-]{1,250}$/.test(reference.file_id);
+    if (typeof reference.image_url !== 'string' || reference.image_url.length > 8192 || /[\s\u0000-\u001f]/u.test(reference.image_url) || !URL.canParse(reference.image_url)) return false;
+    const url = new URL(reference.image_url);
+    return url.protocol === 'https:' && !url.username && !url.password;
+}
+
+export function editSourceIssue(q, local=false){
+    if(Object.hasOwn(q,'image'))return 'image';
+    if(local) return Object.hasOwn(q,'images')?'images':undefined;
+    if(q.previous_request_id && !Object.hasOwn(q,'images'))return;
+    if(!Array.isArray(q.images)||q.images.length<1||q.images.length>16)return 'images';
+    const bad=q.images.findIndex(v=>!validImageReference(v));
+    if(bad>=0)return 'images['+bad+']';
 }
 
 export function checkImageEdit(q,local,markup) {

@@ -217,7 +217,14 @@ test('one cache snapshot enriches every itemized estimate without replacing call
     const requests=[plan,{...plan,model:'alpha'},explicit,plan];
     const results=estimateWork(await withLifecycle({requests},dir,now)).items;
     assert.deepEqual(results.map(r=>r.modelLifecycle.shutdownDate),['2027-01-16','2027-01-14','2027-05-01','2027-01-16']);
-    assert.deepEqual(results.map(r=>r.planningWarnings.includes('review-model-lifecycle')),[true,true,false,true]);
+    assert.deepEqual(results.map(r=>r.planningWarnings.includes('review-model-lifecycle')),[true,true,true,true]);
+    assert.deepEqual(results.map(r=>r.modelLifecycle.overlapsShutdownDate),[true,true,false,true]);
+    assert.deepEqual(results.map(r=>r.modelLifecycle.overlapsWarningDate),[true,true,true,true]);
+    assert.deepEqual(results.map(r=>r.modelLifecycle.retirementEvidence.observationConflict),[false,false,true,false]);
+    const early={...plan,expectedFinish:'2027-01-15T00:00:00Z'};
+    const control=estimateWork(await withLifecycle(early,dir,now));
+    assert.equal(control.modelLifecycle.overlapsWarningDate,false);
+    assert.ok(!control.planningWarnings.includes('review-model-lifecycle'));
     assert.equal(plan.modelObservation,undefined);
     assert.equal((await withLifecycle({requests},dir,now+2*day)).requests[0].modelObservation,undefined);
 });
@@ -319,4 +326,184 @@ test('Costs receipts cannot contradict the page tail or the opaque cursor',()=>{
     for(const p of [{hasMore:true},{nextPage:'different'},{state:'next-page-available'},null]){
         assert.throws(()=>testPage(p),/pagination/);
     }
+});
+
+test('short-lived observations cannot restore a superseded grant or balance when they become stale',()=>{
+    const time=n=>new Date(now+n).toISOString();
+    for(const kind of ['platform-grant','platform-balance']){
+        const original={...grant,checkedAt:time(0),kind,...(kind==='platform-balance'?{grantId:undefined}:{})};
+        const newer={...original,remaining:0,available:false,checkedAt:time(80),validUntil:time(110)};
+        const decision=(rows,ts)=>fundingReview({workload:'platform',scope:{organization},unit:'USD',estimatedAmount:1,
+            observations:rows},now+ts).observations.filter(r=>r.eligibleEstimateFits===true).map(r=>r.checkedAt);
+        for(const row of [newer,...(kind==='platform-grant'?[{...newer,remaining:9,expiresAt:time(70)}]:[])]){
+            for(const rows of [[row,original],[original,row]]){
+                for(const offset of [80,109,110,111,500])assert.deepEqual(decision(rows,offset),[]);
+                assert.deepEqual(decision([...rows,{...original,checkedAt:time(130)}],131),[time(130)]);
+            }
+            for(const extra of [{dataAsOf:time(-100)},{scopeId:'org_else'},{dataAsOf:time(100)},{evidence:'estimated'},
+                {source:'forecast'},...(kind==='platform-grant'?[{grantId:'G2'}]:[])]){
+                assert.deepEqual(decision([original,{...row,...extra}],111),[time(0)]);
+            }
+        }
+        assert.deepEqual(decision([original,newer],79),[time(0)]);
+    }
+});
+
+test('one queued request is indivisible, even inside a priced list of individual requests',()=>{
+    for(const mode of ['standard','batch']){
+        const validUntil=new Date(Date.now()+300000).toISOString(),at=new Date(Date.now()-10000).toISOString();
+        const capacity={organization,project:projectId,model,mode,sharedQueueInputTokens:50000,sharedQueueUsed:0,
+            source:'direct',checkedAt:at,validUntil};
+        const base={model,mode,capacity,scope:{organization,project:projectId},...(mode==='batch'?{}:
+            {service_tier:'default',background:true,background_options:{completion_window:'8h'}})};
+        for(const n of [49999,50000,50001,300000]){
+            const forecast={inputTokens:n,outputTokens:20,queueScope:'partition',queuedInputTokens:1};
+            const item={...base,forecast:{...forecast,singleRequest:true}};
+            for(const p of [estimateWork(item),estimateWork({requests:[item]}).items[0]]){
+                assert.equal(p.planValidation,'invalid-forecast');
+                assert.ok(p.planningWarnings.includes('partition-smaller-than-request'));
+                assert.equal(p.checks[2].need,n);
+                assert.equal(p.checks[2].fitsEstimate,null);
+            }
+            assert.equal(estimateWork({...base,forecast:{...forecast,queuedInputTokens:n,singleRequest:true}}).checks[2].fitsEstimate,n<=50000);
+            if(mode==='batch')assert.equal(estimateWork({...base,forecast}).checks[2].need,1);
+        }
+    }
+});
+
+test('a declared multi-request aggregate cannot silently use one long-context price or one TPM peak',()=>{
+    const plan={model,mode:'standard',pricing:{model,mode:'standard',checkedAt,source:'fixture',currency:'USD',
+        perMillion:{input:2,output:10},longPerMillion:{input:4,output:15}}};
+    const item=(n,out=100,flags={})=>({...plan,forecast:{inputTokens:n,outputTokens:out,...flags}});
+    assert.equal(estimateWork(item(300000)).estimatedTokenCost,1.2015);
+    assert.equal(estimateWork({requests:[item(150000,50),item(150000,50)]}).estimatedTokenCost,0.601);
+    for(const flags of [{singleRequest:false},{single_request:false},{singleRequest:false,multiStep:false}]){
+        const aggregate=estimateWork(item(272001,100,flags));
+        assert.equal(aggregate.estimatedTokenCost,null);
+        assert.equal(aggregate.checks[0].need,null);
+        assert.ok(aggregate.planningWarnings.includes('price-per-request-required'));
+        assert.equal(estimateWork(item(272000,100,flags)).estimatedTokenCost,0.545);
+    }
+});
+
+function costFixture(){
+    const startTime=Date.UTC(2026,11,18)/1000,endTime=startTime+4*86400;
+    const pages=[0,1,2,3].map(i=>{
+        const start_time=startTime+86400*i;
+        const row={object:'organization.costs.result',project_id:projectId,api_source:'agents_api',model_family:'newfamily',
+            completion_window:'unlabeled',amount:{currency:'usd',value:i===2?-0.25:0.5}};
+        return {organization,receipt:{action:'admin.usage.costs',credentialRoute:'openai-admin-api-key',httpStatus:200,
+            usageQuery:{startTime,endTime,bucketWidth:'1d',apiSource:'agents_api',groupedBy:['project_id','model_family','api_source','completion_window'],
+                filters:{},projectIds:[projectId],page:i?'page'+i:null}},
+            data:{object:'page',has_more:i!==3,next_page:i!==3?'page'+(i+1):null,
+                data:[{object:'bucket',start_time,end_time:start_time+86400,results:[row]}]}};
+    });
+    return {startTime,endTime,pages,organization,projectId};
+}
+
+test('Costs revalidates every supplied verification, method and page, including corrections and old receipts',()=>{
+    for(let i=0;i<4;i++){
+        for(const section of ['adminMetricVerification','usageWindowVerification']){
+            for(const value of [null,{},[],{state:'verified',reason:'error'},{state:'mismatch'},{state:'unverified'},{state:'surprise'}]){
+                const p=costFixture();p.pages[i].receipt[section]=value;
+                assert.throws(()=>reviewCosts(p),/cost|page/i);
+            }
+        }
+        for(const change of [{sourceMethod:'POST'},{sourceMethod:null},{pagination:{state:'mismatch'}}]){
+            const p=costFixture(); Object.assign(p.pages[i].receipt,change);
+            assert.throws(()=>reviewCosts(p));
+        }
+    }
+    const p=costFixture();
+    assert.equal(reviewCosts(p).amount,1.25);
+    for(const page of p.pages)Object.assign(page.receipt,{sourceMethod:'GET',adminMetricVerification:{state:'verified'}});
+    assert.equal(reviewCosts(p).amount,1.25);
+    p.pages.reverse();
+    assert.throws(()=>reviewCosts(p));
+});
+
+test('Costs attributes invalid groups to the original page instead of the terminal page',async()=>{
+    for(let i=0;i<4;i++){
+        for(const issue of ['missing','duplicate']){
+            const plan=costFixture(),row=plan.pages[i].data.data[0].results;
+            if(issue==='missing')delete row[0].completion_window;
+            else row.push({...row[0]});
+            let n=0;
+            const client=await sdk(async()=>Response.json(plan.pages[n++].data,{headers:{'openai-organization':organization}}));
+            await assert.rejects(collectCosts(plan,client),new RegExp('Cost page '+(i+1)+' incomplete'));
+        }
+    }
+});
+
+test('both cache comparisons check the identity returned in either spelling of conversation',()=>{
+    for(const mode of ['configuration-update','static-tools']){
+        for(const req of ['conv_own',{id:'conv_own'}]){
+            const p=pair(mode);
+            for(const run of p.runs)run.request.conversation=req;
+            assert.equal(cacheComparison(p).pairs.length,1);
+            for(const k of [0,1]){
+                const result=p.runs[k].response;
+                for(const good of ['conv_own',{id:'conv_own'}]){
+                    result.conversation=good;
+                    assert.equal(cacheComparison(p).pairs.length,1);
+                }
+                for(const bad of ['conv_other',{id:'conv_other'},null,{},['conv_own']]){
+                    result.conversation=bad;
+                    assert.throws(()=>cacheComparison(p));
+                }
+                delete result.conversation;
+            }
+        }
+    }
+});
+
+test('model dates distinguish stale, future, conflicted and updated sources in warnings and scheduling',async t=>{
+    const dir=await folder(t),now=Date.parse('2026-12-26T14:43:10Z');
+    const recipe={id:'voice',model:'tts-1'},bundled='2027-01-06',later='2027-01-15';
+    const item={model:recipe.model,mode:'standard',expectedFinish:'2027-01-06T01:00:00+01:00',forecast:{singleRequest:true,inputTokens:10,outputTokens:20}};
+    const {announcement}=await import('../update/cli.mjs');
+    await watchRecipes({recipes:[recipe]},dir,now);
+    for(const [at,date,error,source,boundary] of [
+        [now-day*10,later,'unavailable','bundled',bundled],[now+5,later,null,'bundled',bundled],
+        [now-2*day,'2025-01-01',null,'bundled',bundled],[now,later,'unavailable','bundled',bundled],
+        [now,later,null,'public',bundled],[now,'2027-01-03',null,'public','2027-01-03'],
+        [now,bundled,null,'public',bundled],[now,undefined,null,'bundled',bundled]]){
+        const platform={at,error,dates:date?{[item.model]:date}:{}};
+        await save(dir,'cache.json',{platform});
+        const watch=await modelWarnings(dir,platform,now),row=watch.rows[0];
+        const enriched=await withLifecycle({requests:[item]},dir,now);
+        assert.deepEqual(enriched.requests[0].modelObservation,source==='public'?{id:item.model,shutdown_date:date}:undefined);
+        const planned=estimateWork(enriched).items[0];
+        assert.equal(row.source,source);
+        assert.equal(row.date,source==='public'?date:bundled);
+        const decision=planned.modelLifecycle;
+        assert.equal(decision.retirementEvidence.warningDate,boundary);
+        assert.equal(decision.retirementEvidence.bundledDate,bundled);
+        assert.equal(decision.retirementEvidence.publicDate,date??null);
+        assert.equal(decision.retirementEvidence.conflict,!!date&&date!==bundled);
+        assert.ok(planned.planningWarnings.includes('review-model-lifecycle'));
+        const a=announcement({modelWatch:watch},[],true);
+        assert.ok(a.includes(bundled));
+        if(date!==undefined&&date!==bundled)assert.ok(a.includes(date));
+    }
+    const before={...item,expectedFinish:'2027-01-05T18:59:59-05:00'};
+    assert.equal(estimateWork(before).modelLifecycle.overlapsShutdownDate,false);
+    await save(dir,'cache.json',{platform:{at:now,dates:{[item.model]:bundled}}});
+    const seen=async age=>await withLifecycle(item,dir,now+age);
+    assert.deepEqual((await seen(2*day-1)).modelObservation,{id:item.model,shutdown_date:bundled});
+    const expired=await seen(2*day);
+    assert.equal(Object.hasOwn(expired,'modelObservation'),false);
+    assert.equal(estimateWork(expired).modelLifecycle.retirementEvidence.source,'bundled');
+    assert.equal((await withLifecycle({...item,modelObservation:null},dir,now)).modelObservation,null);
+    const explicit={...item,modelObservation:{id:item.model,shutdown_date:null}};
+    const check=estimateWork(await withLifecycle(explicit,dir,now));
+    assert.equal(check.modelLifecycle.state,'no-date-announced');
+    assert.ok(check.planningWarnings.includes('review-model-lifecycle'));
+    const defer={id:'voice',code:'model',model:item.model,date:bundled,until:now+100};
+    await watchRecipes({defer},dir,now);
+    await watchRecipes({recipes:[]},dir,now);
+    await watchRecipes({recipes:[recipe]},dir,now);
+    const read=async n=>(await modelWarnings(dir,{},n)).rows[0].deferred;
+    assert.equal(await read(now+1),true);
+    assert.equal(await read(now+100),false);
 });

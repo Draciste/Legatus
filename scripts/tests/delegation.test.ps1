@@ -66,6 +66,12 @@ if ($Action -eq 'responses.create') {
 } else {
     Add-Content -LiteralPath (Join-Path $PSScriptRoot 'reads.txt') -Value 'GET'
     if ($mode -eq 'unavailable') { throw 'Fixture unavailable' }
+    if ($mode -eq 'foreign-resource') {
+        $exception = [InvalidOperationException]::new('Fixture returned a different Response')
+        $exception.Data['OpenAiLocalAgents'] = @{ receipt = @{ action = 'responses.retrieve'; httpStatus = 200
+            resourceVerification = @{ state='mismatch'; reason='unexpected-id' } } }
+        throw $exception
+    }
     if ($mode -eq 'missing') {
         $exception = [InvalidOperationException]::new('Fixture Response unavailable')
         $exception.Data['OpenAiLocalAgents'] = @{ httpStatus = 404; apiCode = 'not_found'; outcomeUnconfirmed = $false }
@@ -93,7 +99,26 @@ if ($mode -eq 'unverified-output') {
     $envelope.receipt.responseOutputVerification = @{ state='unverified'; reason='output-custom-tool-call-fields' }
     $envelope.receipt.responseUsageVerification = @{ state='verified' }
 }
-$payload = $envelope | ConvertTo-Json -Depth 8 -Compress
+if ($mode -like 'review-039-*') {
+    $variant=$mode.Substring(11)
+    $envelope.data.model = 'fixture'
+    $envelope.data.status = 'completed'
+    $envelope.data.store = $true
+    $envelope.data.output = @(@{ type='message'; content=@(@{type='output_text';text='true'}) })
+    $envelope.receipt.responseOutputVerification = @{state='verified'}
+    $envelope.receipt.responseOutputKinds = @('text')
+    $envelope.receipt.nextStep='inspect-output'
+    if ($variant -eq 'empty') { $envelope.data.output=@(); $envelope.receipt.responseOutputKinds=@('empty') }
+    if ($variant -eq 'tool') { $envelope.receipt.toolEvidence=@{state='review'} }
+    if ($variant -eq 'explicit') { $envelope.receipt.nextStep='review' }
+    if ($variant -in 'mismatch','invalid-or-unverified-json','matches-checked-subset','swapped') {
+        $envelope.data.text=@{format=@{type='json_schema';name='ok';strict=$true;schema=@{
+            type=if ($variant -eq 'swapped') {'string'} else {'boolean'}
+        }}}
+        $envelope.receipt.schemaVerification=@{state=if ($variant -eq 'swapped') {'matches-checked-subset'} else {$variant}}
+    }
+}
+$payload = $envelope | ConvertTo-Json -Depth 12 -Compress
 if ($mode -in 'late','unverified-output') {
     $exception = [InvalidOperationException]::new('Fixture late exit')
     $exception.Data['OpenAiLocalApiResult'] = $payload
@@ -356,6 +381,15 @@ $payload
     Assert-Equals $missing.state 'review_retrieval' '404 returns a scoped review without releasing the slot'
     Assert-Equals $missing.retrievalFailure.httpStatus 404 'Response retrieval status is retained'
     Assert-Equals $missing.responseId $pending.responseId 'Retrieval review retains the original Response ID'
+    Set-Content -LiteralPath $fixtureState -Value 'foreign-resource'
+    $foreign = & $delegate Status -Directory $missingDirectory -WorkId 'retrieval-fixture' -WarningAction SilentlyContinue
+    Assert-Equals $foreign.state 'review_retrieval' 'A different Response ID requires review'
+    Assert-Equals $foreign.responseId $pending.responseId 'The original ID survives a foreign read'
+    Assert-Equals $foreign.retrievalFailure.httpStatus 200 'The transport succeeded but the binding failed'
+    Assert-Equals $foreign.retrievalFailure.category 'resource_identity' 'Retrieval exposes identity evidence'
+    Assert-Equals $foreign.nextStep 'review' 'A mismatched GET cannot release the queue'
+    Assert-Equals ($foreign.reviewReasons -ccontains 'resource-identity') $true 'A machine-readable reason survives a foreign read'
+    Assert-Equals ($foreign.next -clike '*original Response ID*') $true 'A foreign read recommends the original ID'
     Set-Content -LiteralPath $fixtureState -Value 'complete'
     $found = & $delegate Status -Directory $missingDirectory -WorkId 'retrieval-fixture'
     Assert-Equals $found.responseId $pending.responseId 'Status recovered the known Response'
@@ -558,6 +592,39 @@ $payload
     $legacy = & $delegate Status -Directory $startupDirectory -WorkId 'startup'
     Assert-Equals $legacy.execution.phase 'running' 'A legacy checkpoint still supports startup checks'
     Assert-Equals $legacy.execution.parameterComparison.model 'unverified' 'An old receipt does not imply what was requested'
+    # A verified file is not proof that its contents met the request.
+    foreach ($phase in 'immediate','deferred') {
+        foreach ($variant in 'empty','tool','explicit','mismatch','invalid-or-unverified-json','missing','matches-checked-subset','swapped','plain') {
+            $typed=$variant -notin 'empty','tool','explicit','plain'
+            $expected=if ($variant -in 'matches-checked-subset','plain') {'inspect-output'} else {'review'}
+            $payload=@{model='fixture';background=$true;store=$true;input='probe'}
+            if ($typed) { $payload.text=@{format=@{name='ok';type='json_schema';strict=$true;schema=@{type='boolean'}}} }
+            $folder=Join-Path $root "check-$phase-$variant"
+            $opt=@{Directory=$folder;WorkId='one'}
+            if ($phase -eq 'deferred') {
+                Set-Content -LiteralPath $fixtureState -Value 'queued'
+                $pending=& $delegate Submit @opt -Request $payload
+                Assert-Equals $pending.responseStatus 'queued' 'Create kept the original ID'
+            }
+            Set-Content -LiteralPath $fixtureState -Value "review-039-$variant"
+            $result=if ($phase -eq 'deferred') { & $delegate Status @opt } else { & $delegate Submit @opt -Request $payload }
+            $read=& $delegate Status @opt
+            $again=& $delegate Submit @opt -Request $payload
+            Assert-Equals $again.submitted $false 'Never replay to recover verification'
+            foreach ($item in $result,$read,$again) {
+                Assert-Equals $item.resultState 'verified' "Local integrity remains separate for $variant"
+                Assert-Equals $item.nextStep $expected "Decision for $phase $variant"
+                if ($typed) {
+                    $expectedSchema=switch ($variant) { 'swapped' {'schema-conflict'} 'missing' {if ($phase -eq 'deferred') {'unbound'} else {'not-reported'}} default {$variant} }
+                    Assert-Equals $item.schemaVerification.state $expectedSchema "Schema for $phase $variant"
+                    if ($variant -ceq 'swapped' -and 'schema-conflict' -cnotin $item.reviewReasons) { throw 'Missing schema conflict reason.' }
+                    $source=if ($phase -eq 'immediate') { 'request' } elseif ($variant -eq 'missing') { 'unavailable' } else { 'provider-echo' }
+                    Assert-Equals $item.schemaVerification.source $source "Schema source for $phase $variant"
+                }
+                if ($expected -eq 'review' -and !$item.reviewReasons.Count) { throw 'Missing queue review reason.' }
+            }
+        }
+    }
     foreach ($label in $script:completedChecks) { "legatus-check $label" }
     "legatus-tests delegation $($script:completedChecks.Count)"
     'Delegation queue, recovery, TPM review, child-environment and native receipt fixtures passed.'

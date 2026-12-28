@@ -198,6 +198,71 @@ class PublisherTests(unittest.TestCase):
                 self.publish.assert_not_called()
 
 
+class OfflineTokensTests(unittest.TestCase):
+    def test_bad_dictionary_stays_untouched(self):
+        script = ROOT / TOOL_DIR / "offline_tokens.py"
+        with tempfile.TemporaryDirectory() as temp:
+            dataset = Path(temp) / "fb374d419588a4632f3f557e76b4b70aebbca790"
+            for damaged in (None, b"", b"bad", b"!" * (4 * 1024**2 + 1)):
+                if damaged is not None:
+                    dataset.write_bytes(damaged)
+                before = dataset.stat() if dataset.exists() else None
+                run = subprocess.run([sys.executable, "-I", "-B", str(script), temp, "--probe"],
+                                     capture_output=True, timeout=30)
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stderr.strip(), b"tokenizer-cache-corrupt" if before else b"tokenizer-cache-missing")
+                self.assertEqual(run.stdout, b"")
+                if before:
+                    self.assertEqual(dataset.read_bytes(), damaged)
+                    self.assertEqual(dataset.stat().st_mtime_ns, before.st_mtime_ns)
+                else:
+                    self.assertFalse(dataset.exists())
+
+    def test_probe_and_count_read_only_isolated_copies(self):
+        import types
+        script = ROOT / TOOL_DIR / "offline_tokens.py"
+        loader = SourceOnlyLoader("offline_tokens", str(script))
+        probe = types.ModuleType("offline_tokens")
+        loader.exec_module(probe)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "dictionary"
+            source.write_bytes(b"synthetic local vocabulary")
+            text = root / "Měření 東京.txt"
+            text.write_text("Měření 東京½", encoding="utf-8")
+            fake = types.ModuleType("tiktoken")
+            fetch = types.ModuleType("tiktoken.load")
+            fake.load, fake.__version__ = fetch, "trial"
+            fetch.read_file = lambda _: self.fail("remote fallback")
+            seen = []
+
+            def encoding(name):
+                self.assertIn(name, probe.TABLES)
+                copy = Path(probe.os.environ["TIKTOKEN_CACHE_DIR"]) / source.name
+                self.assertTrue(copy.is_file())
+                self.assertFalse(copy.samefile(source))
+                self.assertEqual(copy.read_bytes(), source.read_bytes())
+                seen.append(copy)
+                with self.assertRaisesRegex(RuntimeError, "Offline cache required"):
+                    fetch.read_file("blocked")
+                copy.unlink()
+                return types.SimpleNamespace(encode_ordinary=lambda s: [24912] if s == "hello" else list(s))
+
+            fake.get_encoding = encoding
+            table = (source.name, hashlib.sha256(source.read_bytes()).hexdigest())
+            vocabularies = {k: table for k in ("o200k_base", "cl100k_base", "o200k_harmony")}
+            with patch.dict(sys.modules, {"tiktoken": fake, "tiktoken.load": fetch}), patch.object(probe, "os", types.SimpleNamespace(environ={})), \
+                    patch.dict(probe.TABLES, vocabularies), patch("builtins.print") as show:
+                probe.main([temp, "--probe"])
+                show.assert_called_once_with("tiktoken trial")
+                for name in vocabularies:
+                    probe.main([temp, name, str(text)])
+                    show.assert_called_with(len("Měření 東京½"))
+                self.assertEqual(len(seen), 4)
+                self.assertTrue(all(not p.parent.exists() for p in seen))
+                self.assertEqual(source.read_bytes(), b"synthetic local vocabulary")
+
+
 class ReleaseTests(unittest.TestCase):
     def test_qualifier_reads_current_test_file_despite_matching_bytecode(self):
         with tempfile.TemporaryDirectory() as temp:

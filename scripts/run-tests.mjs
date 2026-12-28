@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
-import { pinInventory } from './test-qualification.mjs';
+import { pinInventory, checkPowerShell } from './test-qualification.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,9 +19,14 @@ console.log(JSON.stringify({ nodeSuites: files }));
 if (!args.includes('--list')) {
     const env = { ...process.env };
     const reporters = [];
+    const shell = checkPowerShell();
+    if (shell.issue) {
+        if (args.includes('--qualify') || shell.issue !== 'missing' || env.LEGATUS_TEST_REQUIRE_POWERSHELL === '1')
+            throw Error(shell.detail);
+        console.warn(shell.detail + ' Running development cases. PowerShell integration is unverified.');
+    }
     if (args.includes('--qualify')) {
-        const shell = spawnSync('pwsh', ['-NoProfile','-NonInteractive','-Command','if ($PSVersionTable.PSVersion.Major -lt 7) {exit 1}'], {timeout:15000,windowsHide:true});
-        if (shell.status !== 0) throw Error('Qualification requires PowerShell 7 (pwsh on PATH). Install it before running --qualify.');
+        env.LEGATUS_TEST_REQUIRE_POWERSHELL = '1';
         const {required,digest} = pinInventory();
         if (!required || typeof required !== 'object' || Array.isArray(required) ||
             files.some(file => !Object.hasOwn(required, file))) {

@@ -91,6 +91,16 @@ fresh source data. A conflicting creation receipt blocks automatic resumption,
 including a manual session ID. Check the original session, project, vault and
 budget with its owner before any new submission.
 
+The same block applies if the conflicting approval omits a usable ID or
+returns the wrong object type. A failed or partial creation receipt also
+requires reconciliation. For later reads, require complete pages and
+consistent session, agent, root turn and timestamps across the list, detail
+and final check. A fresh complete read can resolve a transient read failure.
+A negative, invalid or over-limit consumption report remains a warning for
+that approval across attempts. `review-budget` can include the assessment
+for inspection. Check `sessionBudgetReview` and the provider records before
+using it. Legatus withholds the normal handoff.
+
 ## Recover by ID
 
 Save `{"project":"proj_example","resourceId":"resp_example"}` in
@@ -124,6 +134,13 @@ conflicting read. Put the exact old output digest from the diagnostic in
 record only if the legacy output fails validation. A valid original and an
 existing correction cannot be replaced this way.
 
+For a stored Response, pin `expectedModel` and, if relevant, one of
+`expectedParent` (response ID) and `expectedConversation` (conversation
+ID or an object with `id`). A mismatched or missing requested ID blocks
+handoff. Check `responseUsageVerification` separately. An otherwise usable
+result can have partial usage evidence. Keep `usageReviewKey` with the
+receipt and reconcile usage before reporting token totals.
+
 Use `handoff.key` and `handoff.digest` to deduplicate downstream work.
 `first` describes local publication. It can already be false after a crash.
 While `acknowledged` is false, reconcile the downstream effect. Once it is
@@ -148,12 +165,29 @@ An existing webhook receiver can call
 from [the delivery example](operations.md#track-completion-and-delivery).
 Set `OPENAI_WEBHOOK_SECRET` locally. Verification precedes retrieval.
 Verified event and delivery IDs survive restarts. Repeated or reordered
-events still trigger a fresh API read. One local decision covers the event,
+events still trigger a fresh API read. `eventShape` flags unfamiliar types,
+incomplete fields and inconsistent timestamps separately from the verified
+signature. It never substitutes for the current API result.
+
+For example, the first signed delivery can find a response still in progress.
+On replay, `duplicate: true` (a known event or delivery ID) can coincide with
+`resultDelivery: "first-handoff"` and `handoff.first: true`. Process the saved
+result by its key and digest even on that replay. For `existing-handoff`, check
+your durable application receipt and resume only unfinished work. Acknowledge
+the matching digest after consumption. `not-ready` supplies no new output.
+No receiver can infer downstream completion just from a delivery ID or HTTP 204.
+
+One local decision covers the event,
 delivery and result. Conflicting bindings fail before the decision. A later
 read can complete a pending decision in `.transactions`. Use the returned
 status and acknowledgement instead of inferring delivery from individual
 files. Keep the entire private state directory together. No listener is
 installed. Normal polling works independently.
+
+If a local reader or a Windows share lock interrupts publication, keep the
+pending decision intact. Retry recovery with the original identifiers after
+the lock clears. Do not send the original POST again. A visible output file
+alone cannot confirm that the local transaction completed.
 
 ### Partial results and old records
 
@@ -161,7 +195,9 @@ For a Batch that has not completed, read `batchProgress` through recovery,
 MCP Tasks or webhook reconciliation. It separates the reported file roles,
 completed and failed counts, and the unresolved remainder. Invalid counts or
 references remain unknown. `notStarted: null` means the status does not tell
-you which requests started. Inspect the input, output and error records by
+you which requests started. Check `reviewReasons` at termination. A missing
+error file can leave retry identity unresolved even when the counts add up.
+Inspect the input, output and error records by
 custom ID before selecting retries. An expired job can still have billable
 results. A completed handoff binds the input file as well. A legacy receipt
 missing this field requires a fresh read and explicit correction. Keep both
@@ -187,6 +223,9 @@ mapping. Incomplete configuration or expiry stops that route without
 falling back to a personal key. Use supported SDK HTTP calls. WebSocket
 pilot, steering, live audio and Realtime speech require their usual
 authentication. Admin and Workspace credentials stay separate.
+Each caller has its own deadline while waiting for a shared exchange. A
+timeout during authentication can leave the project request unsent. Check
+the recorded dispatch state before considering a retry.
 
 ## Send and verify Live video
 
@@ -211,18 +250,39 @@ only the session ID and SDP. The helper registers listeners before the offer,
 mutes the cloned tracks until the matching data-channel `session.started`
 confirms the ID, model, storage (default false), requested voice, speech eagerness,
 delegation model and input-audio forwarding choices. This includes `false`.
-A missing confirmation or conflict blocks startup. A terminal event, lost
+A missing confirmation or conflict blocks startup. Reject duplicate JSON
+keys before decoding. The helper does this on the data channel, including
+escaped spellings. The host must also validate the raw exchange answer
+before passing an object to the helper. A terminal event, expiry, lost
 channel or conflicting session update stops the clones. Check `call.confirmed`
 and `call.sample()` before relying on transmission.
 The host's `runAuthorizedSession` handles subsequent events, samples video
 repeatedly and closes the remote session as described in
 [GPT-Live](extended-workflows.md#gpt-live-and-recording). Local cleanup
-stops cloned tracks. The host still owns its originals. A growing frame
+stops cloned tracks. The host still owns its originals. To pause camera
+content use `call.setVideoEnabled(false)`. Audio continues, and the peer
+can still receive black frames. Resume with `call.setVideoEnabled(true)`
+while the session is live. End both cloned tracks with `call.close()`.
+Muting or stopping an original is not a substitute. A growing frame
 counter establishes outbound traffic. For a test with an independent
 receiver, use `compareVideoMarkers(expected, received, sessionId)` with
 ordered arrays of `{sessionId,marker,atMs}` and unique known markers.
-A match covers those samples alone. Keep receipt unverified when only
-sender stats or negotiated directions are available.
+Plain markers check labels and order only. To check a decoded image, include
+an `rgb` triplet of byte values in each expected and received marker. The
+default is exact equality on all three channels. A fourth argument such as
+`{maxChannelDelta:24,maxDelayMs:6000}` allows for codec differences and
+bounds delay. Supply the delay limit only for clocks with the same origin.
+The result describes its `basis` and `timing`. A match covers those samples
+alone. Sender traffic cannot establish receipt.
+
+For a separate local H.264 check, run
+`node scripts/tests/live-peer.mjs /absolute/path/to/playwright/index.mjs chrome`
+with a trusted local Playwright installation. Use `msedge` for Edge or omit
+the channel for the Playwright default. This optional diagnostic connects two
+browser peers to each other. It uses a canvas and silent audio, checks decoded
+pixels during a pause and resume, and checks shutdown on conflicting storage
+settings. It needs no API key or microphone. The ordinary suite exercises the
+protocol and the sample comparator without claiming a real browser run.
 
 Check any supplied expiry and state before sending audio or enabling source
 tracks. A closed session, an expired deadline or inconsistent identifiers stop
@@ -262,6 +322,28 @@ and inconsistent text require review. Whitespace runs are normalized.
 Check ambiguous word and number splits across cues. Check names, numbers, speaker
 identity and cue alignment against the recording. Rendering is local.
 
+### Verify a local audio file
+
+Run `node scripts/openai-workbench.mjs audio.verify check.json` from the
+Legatus root. For example, save this in `check.json` for a trusted recording.
+
+```json
+{"file":"sample.wav","format":"wav","decode":true}
+```
+
+Supply the expected lowercase SHA-256 as `sha256` if available. Relative
+audio paths use the process working directory. Use a regular file up to
+64 MiB with `pcm` (24 kHz mono signed 16-bit little-endian), `wav`, `mp3`,
+`aac`, `opus` or `flac`. Without `decode` a successful check means
+`structure-only`. With `decode: true` the same bytes go to a local FFmpeg
+through a pipe. Use a trusted executable on PATH or set the absolute
+`LEGATUS_FFMPEG_EXECUTABLE` in the process environment. The JSON cannot
+choose a command. Inspect `playback.state`. A missing decoder, decode
+failure, 30-second limit or 256 MiB decoded output limit prevents a
+`decoded` verdict and gives a nonzero exit. The check saves no new audio.
+Even successful decoding cannot prove there was no clean truncation, that
+the voice was right or that the speech matched the script.
+
 ## Measure cache and spending
 
 * Run `node scripts/openai-workbench.mjs cache.compare pairs.json` on
@@ -269,7 +351,10 @@ identity and cue alignment against the recording. Rendering is local.
   first), and `expected`, an independently fixed answer. Repeat the same
   control and change only one tool configuration update. Match model,
   tier and history. If the organization rejects updates, keep that result
-  and use `mode: "static-tools"` only for a separate experiment that
+  on the original operation. A matching HTTP 400 on creation, compaction
+  or input counting sets `receipt.dynamicTools.state` to
+  `organization-not-enabled` without replay. A rejected count supplies no
+  token total. Use `mode: "static-tools"` only for a separate experiment that
   adds initial tools. Supply optional `prices` with `model`,
   `currency: "USD"`, `input`, `cached`, `output`, `write30m` and `write12h`
   per million tokens for the applicable pricing tier. Include the price
@@ -293,11 +378,16 @@ identity and cue alignment against the recording. Rendering is local.
   `admin.projects.spend.retrieve` or `admin.projects.rates.list` with its
   ID. No spending threshold establishes remaining credit.
 
-Compare the parent, prompt cache key and TTL against every explicit echo.
+Compare the conversation, parent, prompt cache key and TTL against every
+explicit echo. The string ID and the same ID in a conversation object
+refer to the same history. A contrary echo invalidates the comparison.
 Supply a matching tier on a nonstandard price card. An unlabelled card
 cannot price a Fast observation. In `requests` each row must represent one
 request. Never pass an aggregate as a row. Saved Costs receipts must agree
 with the actual page tail and the next cursor. Pass opaque cursors unchanged.
+If supplied, the method must be GET and metric and usage-window checks
+must be verified. Resolve the specific page identified in an error. For a
+gap between buckets, compare the affected page with the previous one.
 At the same observation time an explicit availability flag adds information
 to an otherwise identical balance. A simultaneous block or conflicting
 amount prevents a positive daily estimate.

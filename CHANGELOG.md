@@ -7,10 +7,13 @@ The first numbered product release was [v0.1.0](https://github.com/Draciste/Lega
 on 29 November 2026. The documented checkpoints below cover development
 before that tag.
 
-## Tagged releases
+## Release history
+
+For available downloads, check [GitHub Releases](https://github.com/Draciste/Legatus/releases). A local build may appear here before publication.
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.39](#changes-in-0139) | 2026-12-28 | Check job identity, review scope and Live session changes before accepting results. Strengthen Batch and file recovery, cost and credit checks, verifier repair, rollback and offline tests. |
 | [0.1.38](https://github.com/Draciste/Legatus/releases/tag/v0.1.38) | 2026-12-26 | Stop expired Live media and mismatched review sessions. Bind CI attempts, branch names, program results, time evidence and Batch inputs. Preserve partial counts and file references. Check pagination, cache context, individual request pricing and credit evidence. Improve Czech and English discovery. |
 | [0.1.37](https://github.com/Draciste/Legatus/releases/tag/v0.1.37) | 2026-12-25 | Require matching Live settings before sending media, preserve caption boundaries, verify tool output, Batch and review recovery, prevent repeated review submissions, and check cost intervals, per-request pricing, funding conflicts, model notices and client versions. Add six Battleground scenarios and 30 regression tests. Qualify offline refresh with both accessor and value forms of fetch. |
 | [0.1.36](https://github.com/Draciste/Legatus/tree/v0.1.36) | 2026-12-25 | Tagged candidate only. Node 22.0.0 rejected the refresh test fixture on Windows and Linux. No release assets were published. |
@@ -50,6 +53,28 @@ before that tag.
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.39
+
+- Keep the original job identity through retrieval, MCP task results and restarts.
+  Flag mismatched responses and stalled queue pages before using their contents.
+- Check CI attempts, pull request scope, review session identity and spending
+  limits before acting on results. Keep evidence of failed submissions and
+  distinguish webhook deliveries from the events they announce.
+- Validate Live session changes before sending media. Check the returned voice,
+  history and per-call video evidence. Keep track ownership with the caller.
+  Use `audio.verify` for an additional local decode check with FFmpeg.
+- Reject invalid image and embedding inputs before dispatch. Preserve partial
+  Batch counts and retry evidence. Check multipart acknowledgements, file
+  identity and ZIP integrity before reporting success.
+- Check individual request lengths, Costs pages and credit observations.
+  Explain when the account cannot change tools dynamically. Keep measured
+  cache use separate from price estimates and confirmed credit balances.
+- Repair incomplete verifier installations from pinned package contents.
+  Recheck the selected version during rollback. Diagnose unavailable
+  PowerShell and offline token data. Improve Czech and English discovery.
+- Add 28 [Battleground scenarios](references/battlegrounds.md) and 66
+  top-level Node tests, with additional PowerShell and Python controls.
 
 ## Changes in 0.1.25
 

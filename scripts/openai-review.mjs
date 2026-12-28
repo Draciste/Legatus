@@ -35,7 +35,7 @@ export function prepareAgent(plan) {
 
 export function reviewEvents({events}) {
     if(!Array.isArray(events)) throw Error('Supply an events array.');
-    const finished=new Map(), pending=new Set(), issues=new Set();
+    const finished=new Map(), pending=new Map(), issues=new Set();
     let commands=0,failed=0,webSearches=0,unknown=0;
     for(const event of events) {
         if(['shell.failed','shell.completed'].includes(event?.type)) {
@@ -44,16 +44,33 @@ export function reviewEvents({events}) {
             else if(event.exit_code!==0) unknown++;
             continue;
         }
-        if(!['item.started','item.completed'].includes(event?.type)) {
+        if(!['item.started','item.updated','item.completed'].includes(event?.type)) {
             if(!['turn.started','turn.completed','thread.started'].includes(event?.type)) unknown++;
             continue;
         }
         const item=event.item;
         if(!known(item?.id)||!known(item?.type)) {unknown++;continue;}
         const key=item.id;
+        const prior=pending.get(key);
+        const identity=['call_id',...(item.type==='command_execution'?['command']:[])];
+        if(identity.some(k=>Object.hasOwn(item,k)&&(typeof item[k]!=='string'||!item[k].trim()))) {
+            issues.add('invalid-activity-identity');continue;
+        }
+        // Progress changes output, status, message text, and sometimes adds an ID.
+        // Never let a conflicting event consume the start or replace its identity.
+        if(prior&&(item.type!==prior.type||identity.some(k=>Object.hasOwn(prior,k)&&
+            Object.hasOwn(item,k)&&prior[k]!==item[k]))) {
+            issues.add('activity-identity-conflict');continue;
+        }
         if(event.type==='item.started'){
-            if(finished.has(key)||pending.has(key)) issues.add('repeated-or-late-start');
-            pending.add(key);continue;
+            if(finished.has(key)||prior) issues.add('repeated-or-late-start');
+            if(!prior)pending.set(key,item);
+            continue;
+        }
+        if(event.type==='item.updated'){
+            if(!prior||finished.has(key)) issues.add('orphan-or-late-update');
+            else pending.set(key,{...prior,...item});
+            continue;
         }
         if(finished.has(key)) {
             if(!isDeepStrictEqual(finished.get(key),item)) issues.add('conflicting-completion');
@@ -93,59 +110,69 @@ export function reviewCosts({pages,organization,projectId,startTime,endTime}){
         endTime<=startTime||!Array.isArray(pages)||!pages.length)throw Error('Supply organization, projectId, Unix second range and saved cost pages.');
     const issues=new Set(), cursors=new Set(),buckets=[],amounts=[],lists=[],groups=new Map();
     let query, cursor=null,currency=null;
+    const invalid=(page,message)=>Object.assign(Error('Cost page '+page+' incomplete. '+message),{costPage:page});
+    const trusted=(receipt,name)=>!Object.hasOwn(receipt,name) ||
+        (receipt[name]?.state==='verified' && receipt[name].reason==null);
     for(const [i,page] of pages.entries()){
         const {receipt,data}=page??{}, q=receipt?.usageQuery;
         if(receipt?.action!=='admin.usage.costs'||receipt.credentialRoute!=='openai-admin-api-key'||
-            receipt.httpStatus!==200||receipt.adminMetricVerification?.state==='mismatch'||
-            receipt?.usageWindowVerification?.state==='unverified'||receipt?.pagination?.state==='unverified'||
+            receipt.httpStatus!==200 || Object.hasOwn(receipt,'sourceMethod') && receipt.sourceMethod!=='GET' ||
+            !trusted(receipt,'adminMetricVerification') || !trusted(receipt,'usageWindowVerification') ||
+            page.error!=null || data?.error!=null || receipt.error!=null ||
             page.organization!==organization || receipt.headers?.['openai-organization']!=null &&
                 receipt.headers['openai-organization']!==organization || q?.startTime!==startTime||q.endTime!==endTime||
             !isDeepStrictEqual(q.projectIds,[projectId])||q.bucketWidth!=='1d'||q.apiSource!=='agents_api'||
             !Array.isArray(q.groupedBy)||!isDeepStrictEqual([...q.groupedBy].sort(),['api_source','completion_window','model_family','project_id'])||
             !q.filters||!keys(q.filters,[])||data?.object!=='page'||!Array.isArray(data.data) || typeof data.has_more!=='boolean')
-            throw Error('Expected organization-bound, single-project Agents costs with matching query, no extra filters and verified pagination.');
+            throw invalid(i+1,'Expected organization-bound, single-project Agents costs with matching query, no extra filters and verified pagination.');
         if (Object.hasOwn(receipt,'pagination')) {
             const p=receipt.pagination;
-            if (!p || typeof p!=='object' || Array.isArray(p) ||
+            if (!p || typeof p!=='object' || Array.isArray(p) || p.reason!=null ||
                 (Object.hasOwn(p,'state') && p.state !== (data.has_more?'next-page-available':'complete')) ||
                 (Object.hasOwn(p,'hasMore') && p.hasMore!==data.has_more) ||
                 (Object.hasOwn(p,'nextPage') && p.nextPage!==(data.next_page??null)) ||
                 Object.hasOwn(p,'after'))
-                throw Error('Cost receipt pagination disagrees with the returned page.');
+                throw invalid(i+1,'Cost receipt pagination disagrees with the returned page.');
         }
         const {page:token,...base}=q;
         if((token??null)!==cursor || i>0 && (!cursor||!isDeepStrictEqual(query,base)) ||
             (data.has_more? !costCursor(data.next_page)||cursors.has(data.next_page):data.next_page!=null))
-            throw Error('Cost pages are repeated, missing, out of order or use different filters.');
+            throw invalid(i+1,'Cost pages are repeated, missing, out of order or use different filters.');
         cursor=data.next_page??null; cursors.add(cursor); query=base;
-        buckets.push(...data.data);
+        for(const bucket of data.data){
+            if(!Number.isSafeInteger(bucket?.start_time))throw invalid(i+1,'Invalid cost bucket start.');
+            buckets.push({bucket,pageNumber:i+1});
+        }
     }
     if(cursor)issues.add('more-pages');
-    let at=startTime;
-    for(const b of buckets.sort((a,b)=>a.start_time-b.start_time)){
+    let at=startTime,previous;
+    for(const {bucket:b,pageNumber} of buckets.sort((a,b)=>a.bucket.start_time-b.bucket.start_time)){
+        const bad=message=>invalid(pageNumber,message);
         if(b?.object!=='bucket'||b.start_time!==at||!natural(b.end_time)||b.end_time<=at||b.end_time>endTime||
-            !Array.isArray(b.results)) throw Error('Invalid, gapped or overlapping cost buckets.');
+            !Array.isArray(b.results) || b.error!=null)
+            throw bad('Invalid, gapped or overlapping cost buckets.'+(previous?' Previous bucket on page '+previous+'.':''));
+        previous=pageNumber;
         // A 1d request may clip the first bucket at UTC midnight or the last
         // at the exclusive end. Neither permits merging several days into one.
         const firstMidnight=at===startTime && at%86400!==0 && b.end_time===at+86400-at%86400;
         if(!firstMidnight && b.end_time!==Math.min(endTime,at+86400))
-            throw Error('Cost bucket does not match the requested daily width.');
+            throw bad('Cost bucket does not match the requested daily width.');
         at=b.end_time;
         const unique=new Set();
         for(const row of b.results){
-            if(row?.object!=='organization.costs.result'||row.project_id!==projectId||row.api_source!=='agents_api'||
+            if(row?.object!=='organization.costs.result'||row.error!=null||row.project_id!==projectId||row.api_source!=='agents_api'||
                 row.model_family!==null && (typeof row.model_family!=='string'||!row.model_family.trim()) ||!['2h','8h','unlabeled'].includes(row.completion_window))
-                throw Error('Cost row does not establish the requested project, source and group.');
+                throw bad('Cost row does not establish the requested project, source and group.');
             const key=JSON.stringify([row.model_family,row.completion_window]);
-            if(unique.has(key))throw Error('Duplicate cost group in bucket.');
+            if(unique.has(key))throw bad('Duplicate cost group in bucket.');
             unique.add(key);
             const {amount,list_amount:list}=row;
             if(!Number.isFinite(amount?.value)||typeof amount.currency!=='string'||!/^[a-z]{3}$/.test(amount.currency)||
-                currency && amount.currency!==currency) throw Error('Missing or mixed currency or amount.');
+                currency && amount.currency!==currency) throw bad('Missing or mixed currency or amount.');
             currency=amount.currency;
             amounts.push(amount.value);
             if(list!=null) {
-                if(!Number.isFinite(list.value)||list.currency!==currency)throw Error('Invalid list amount.');
+                if(!Number.isFinite(list.value)||list.currency!==currency)throw bad('Invalid list amount.');
                 if(b.start_time>=Date.UTC(2026,11,17)/1000) lists.push(list.value);
             }
             if(!groups.has(key)) groups.set(key,[]);
@@ -223,6 +250,8 @@ const sunset={
     "gpt-realtime-2"
   ]
 };
+export const retirementSnapshot='2026-12-25';
+export const bundledShutdown=model=>Object.keys(sunset).find(day=>sunset[day].includes(model))??null;
 const alternatives=[
     [/tts/,'realtime.speech via gpt-realtime-2.1-mini (WebSocket)'],
     [/transcribe|whisper/,'gpt-transcribe or gpt-live-transcribe'],
@@ -242,7 +271,7 @@ export function reviewRecipes({recipes,asOf=new Date().toISOString()}) {
     const at=exactZonedTime(asOf);
     if(at==null || !Array.isArray(recipes)||!recipes.length) throw Error('Supply recipes and optional zoned asOf.');
     const ids=new Set();
-    return {snapshot:'2026-12-25',asOf,advisoryOnly:true,recipes:recipes.map(item=>{
+    return {snapshot:retirementSnapshot,asOf,advisoryOnly:true,recipes:recipes.map(item=>{
         if(!keys(item,['model','region','scope','service_tier','endpoint','projectTier','id'])||!known(item.id)||
             ids.has(item.id)||!known(item.model)||item.scope!=null&&!['active','example','historical','user','migration-test'].includes(item.scope)||
             ['region','endpoint','service_tier','projectTier'].some(key=>item[key]!=null && (typeof item[key]!=='string'||!item[key].trim())))throw Error('Use an ID, model and optional recipe scope, endpoint, region and tiers.');
@@ -251,7 +280,7 @@ export function reviewRecipes({recipes,asOf=new Date().toISOString()}) {
         const issues=[];
         const add=(code,date,alternative,zone='Z')=>issues.push({code,date,alternative,
             timing:date==null?'unknown':at>=exactZonedTime(date+'T00:00:00'+zone)?'date-reached':'scheduled',zone});
-        const date=Object.keys(sunset).find(day=>sunset[day].includes(model));
+        const date=bundledShutdown(model);
         if(date)add('model',date,alternatives.find(([re])=>re.test(model))?.[1]);
         if(/^tts-1(-hd)?-1106$/.test(model))add('family-risk',null,alternatives[0][1]);
         if(item.endpoint==='/v1/audio/translations') add('endpoint','2027-02-26','Realtime Translations (different interface)');
@@ -291,7 +320,16 @@ export async function reviewWebhook(input) {
           event.type.startsWith('batch.') && expectedId.startsWith('batch_') ||
           event.type.startsWith('agent.session.') && expectedId.startsWith('sess_')))
         throw Error('Event identity mismatch.');
+    const issues=[];
+    if(!/^(?:response|batch|agent\.session)\.[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/u.test(event.type))
+        issues.push('incomplete-type');
+    else if(!/^(?:response\.(?:completed|failed|cancelled|incomplete)|batch\.(?:completed|failed|cancelled|expired)|agent\.session\.(?:action_required|created|failed|idle|in_progress))$/.test(event.type))
+        issues.push('unrecognized-type');
+    if(Object.hasOwn(event,'object')&&event.object!=='event')issues.push('unexpected-object');
+    if(!Object.hasOwn(event,'created_at'))issues.push('missing-created-at');
+    else if(!Number.isSafeInteger(event.created_at)||event.created_at<0||event.created_at>Math.floor(Date.now()/1000)+300)issues.push('invalid-created-at');
+    const eventShape={state:issues.length?'review':'recognized',issues};
     const duplicate=seen.includes(delivery)||seen.includes(event.id);
-    return {eventId:event.id,delivery,type:event.type,expectedId,duplicate,processed:'unverified',
+    return {eventId:event.id,delivery,type:event.type,expectedId,duplicate,eventShape,processed:'unverified',
         next:duplicate?'check-existing-receipt':'retrieve-current-resource'};
 }

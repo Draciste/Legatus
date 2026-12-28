@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rename, mkdir, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, mkdir, rm, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -21,8 +21,7 @@ async function fixture(work) {
     try {
         return await work(dir);
     } finally {
-        for (const name of await readdir(dir)) await unlink(path.join(dir, name));
-        await rmdir(dir);
+        await rm(dir, {recursive:true, force:true, maxRetries:3});
     }
 }
 
@@ -51,15 +50,25 @@ function mcpReplies(dir, requests, { isolatedPath = false, powerShell = '', enve
     }
     const result = spawnSync(process.execPath, argv,
         { input: messages, encoding: 'utf8', timeout: 20_000, env });
-    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    requireProcess(result, 'MCP tool process');
     return result.stdout.trim().split('\n').map(line => {
         const message = JSON.parse(line);
-        return envelopes ? message : message.result;
+        if (envelopes) return message;
+        assert.ok(message?.jsonrpc === '2.0' && message.result && !message.error, JSON.stringify(message?.error));
+        return message.result;
     });
 }
 
-const pwshTest = { skip: spawnSync('pwsh',['-NoProfile','-NonInteractive','-Command','exit 0'],
-    {windowsHide:true,timeout:15000}).error?.code==='ENOENT' && 'This case requires PowerShell 7 (pwsh on PATH)' };
+import { integrationSkip, requireJobPage, requireProcess, collectJobRows } from '../test-qualification.mjs';
+const pwshTest = { skip: integrationSkip() };
+function inventoryJobs(dir, args, first) {
+    return collectJobRows(cursor => {
+        if (cursor === undefined && first !== undefined) return first;
+        const [, result] = mcpReplies(dir, [['tools/call', {name:'list_jobs',
+            arguments:{...args,...(cursor===undefined?{}:{cursor})}}]]);
+        return result;
+    }, args.limit);
+}
 test('MCP inventories real checkpoints with legacy names and ignores unrelated files', {skip:pwshTest.skip}, () => fixture(async dir => {
     const client = { responses: { create: () => ({ asResponse: async () => Response.json({ object: 'response',
         id: 'resp_fixture', status: 'completed', store: false, output: [] }) }) } };
@@ -67,8 +76,7 @@ test('MCP inventories real checkpoints with legacy names and ignores unrelated f
     await runInvocation(client, { action: 'responses.create', request: { model: 'gpt-4o-mini', input: 'audit' },
         checkpointPath: receipt }, () => {});
     await writeFile(path.join(dir, 'unrelated.txt'), 'unrelated file\n');
-    const [, result] = mcpReplies(dir, [['tools/call', { name: 'list_jobs', arguments: { limit: 30 } }]]);
-    assert.deepEqual(JSON.parse(result.content[0].text).jobs.map(row => path.basename(row.checkpoint)), [path.basename(receipt)]);
+    assert.deepEqual(inventoryJobs(dir,{limit:30}).map(row => path.basename(row.checkpoint)), [path.basename(receipt)]);
 }));
 
 test('checkpoint pages preserve corrupted legacy evidence and can advance past foreign logs', {skip:pwshTest.skip}, () => fixture(async dir => {
@@ -85,6 +93,7 @@ test('checkpoint pages preserve corrupted legacy evidence and can advance past f
     for (const name of await readdir(dir)) await utimes(path.join(dir, name), now, now);
     const jobsEntry = fileURLToPath(new URL('../openai-jobs.ps1', import.meta.url));
     let cursor = '';
+    const seenCursors = new Set();
     const jobs = [];
     for (let pageIndex = 0; pageIndex < 7; pageIndex++) {
         const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
@@ -92,7 +101,7 @@ test('checkpoint pages preserve corrupted legacy evidence and can advance past f
         const page = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command],
             { timeout: 30000, encoding: 'utf8', windowsHide: true, env: { ...mcpTestEnv,
                 FIXTURE_DIR: dir, FIXTURE_JOBS: jobsEntry, FIXTURE_CURSOR: cursor } });
-        assert.equal(page.status, 0, page.stderr);
+        requireProcess(page,'PowerShell checkpoint page ' + pageIndex);
         const result = JSON.parse(page.stdout);
         if (pageIndex === 0) {
             assert.deepEqual(result.jobs, []);
@@ -100,7 +109,8 @@ test('checkpoint pages preserve corrupted legacy evidence and can advance past f
         }
         jobs.push(...result.jobs);
         if (!result.hasMore) { cursor = ''; break; }
-        assert.ok(result.nextCursor && result.nextCursor !== cursor);
+        assert.ok(result.nextCursor && !seenCursors.has(result.nextCursor),'PowerShell checkpoint page repeated cursor');
+        seenCursors.add(result.nextCursor);
         cursor = result.nextCursor;
     }
     assert.equal(cursor, '');
@@ -235,6 +245,7 @@ test('Workspace keeps admitted runs and distinguishes status and link evidence t
         ['complete', status, 0], ['conflict', { ...status, error: { code: 'run_failed' } }, 1],
         ['failed', { ...status, status: 'failed', error: { code: 'run_failed' } }, 0],
         ['incomplete-failure', { ...status, status: 'failed' }, 0],
+        ['pending-conflict', { ...status, status:'queued', error: { code:'run_failed' } }, 1],
     ];
     const linkCases = [
         ['linked', 'https://chatgpt.com/c/fixture', 'recognized', 0],
@@ -263,6 +274,22 @@ test('Workspace keeps admitted runs and distinguishes status and link evidence t
             assert.equal(receipt.workspaceStatusIssue,'trigger-receipt-conflict');
             assert.notEqual(receipt.resourceStatus,'accepted');
         }
+        for (const trigger of [true,false]) {
+            const lines=[];
+            let calls=0;
+            process.exitCode=0;
+            await runWorkspace('synthetic_workspace_token',{id,action:trigger?'workspace.trigger':'workspace.status',
+                request:trigger?{input:'demo'}:{run_id:[runId]}, checkpointPath:path.join(dir,'bad-'+trigger+'.jsonl')},
+                row=>lines.push(row), async()=>{calls++;return Response.json({agent_trigger_run_id:[runId],
+                    conversation_url:'https://chatgpt.com/c/fixture'}, {status:202})});
+            assert.equal(calls,Number(trigger));
+            assert.notEqual(process.exitCode,0);
+            if(trigger) {
+                assert.equal(lines.at(-1).receipt.workspaceRunId,undefined);
+                assert.equal(lines.at(-1).receipt.workspaceStatusIssue,'invalid-run-id');
+                assert.equal(lines.at(-1).outcomeUnconfirmed,true);
+            }
+        }
         for (const [name, body, exitCode] of statusCases) await call(name, false, body, exitCode);
         for (const [name, link, classification, exitCode] of linkCases) {
             const receipt = await call(name, true, { agent_trigger_run_id: runId, conversation_url: link }, exitCode);
@@ -271,7 +298,7 @@ test('Workspace keeps admitted runs and distinguishes status and link evidence t
         }
     } finally { process.exitCode = previous; }
     const [, response] = mcpReplies(dir, [['tools/call', { name: 'list_jobs', arguments: { limit: 20 } }]]);
-    const jobs = JSON.parse(response.content[0].text).jobs;
+    const jobs = inventoryJobs(dir,{limit:20},response);
     const findJob = name => jobs.find(job => path.basename(job.checkpoint) === name + '.jsonl');
     assert.equal(findJob('complete').remoteStatus, 'completed');
     assert.equal(findJob('failed').remoteStatus, 'failed');
@@ -281,6 +308,18 @@ test('Workspace keeps admitted runs and distinguishes status and link evidence t
     assert.equal(findJob('conflict').workspaceErrorCode, 'run_failed');
     assert.equal(findJob('conflict').next.category, 'verify_remote');
     assert.equal(findJob('homepage').conversationLinkVerification, 'unavailable');
+    assert.equal(findJob('pending-conflict').workspaceStatusIssue,'active-run-with-error');
+    assert.equal(findJob('bad-true').next.action,null);
+    assert.equal(findJob('bad-true').acceptedResourceId,undefined);
+    const [, filtered] = mcpReplies(dir,[['tools/call',{name:'list_jobs',arguments:{limit:20,resourceId:runId}}]]);
+    const good=inventoryJobs(dir,{limit:20,resourceId:runId},filtered);
+    assert.equal(good.length,statusCases.length+linkCases.length+3);
+    for(const job of good) {
+        assert.equal(job.acceptedResourceId,runId);
+        assert.equal(job.next.id,id);
+        assert.equal(job.next.action,'workspace.status');
+        assert.equal(job.next.request.run_id,runId);
+    }
 }));
 
 test('MCP distinguishes rejected envelopes, missing tools, tool input errors and version fallback', () => fixture(dir => {
@@ -786,8 +825,10 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     let sent;
     const client = await buildClient('fixture', sdk, async (_url, options) => {
         sent = JSON.parse(options.body);
-        // Isolate storage. Missing execution evidence has its own recovery checks.
-        return Response.json({ object: 'response', id: 'resp_storage', model: sent.model, status: 'completed', output: [] });
+        // The empty response itself requires review. Compare a nonempty twin for the storage decision.
+        const output=sent.input==='Text' ? [{type:'message',id:'msg_result',status:'completed',role:'assistant',
+            content:[{type:'output_text',text:'obsah',annotations:[]}]}] : [];
+        return Response.json({ object: 'response', id: 'resp_storage', model: sent.model, status: 'completed', output });
     });
     const storageCases = [
         ['stored', 'responses.create', { store: true }, true, 'responses.retrieve'],
@@ -803,6 +844,8 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
             row => receipt.push(row));
         assert.equal(sent.store, store);
         assert.equal(receipt.at(-1).receipt.storeRequested, store);
+        await runInvocation(client, { action, checkpointPath:path.join(dir,name+'-text.jsonl'),
+            request:{model:'fixture', input:'Text', ...flags} }, row=>receipt.push(row));
         const rows = (await readFile(checkpointPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         assert.ok(rows.length > 1);
         for (const row of rows) assert.equal(row.storeRequested, store);
@@ -821,7 +864,7 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
     assert.equal(replies[0].protocolVersion, '2025-11-25');
     assert.equal(replies[0].serverInfo.name, 'legatus-mcp');
     assert.deepEqual(replies[1].tools.map(tool => tool.name), ['find_action', 'list_jobs', 'read_result', 'list_results', 'update_status', 'review_funding']);
-    const jobs = JSON.parse(replies[2].content[0].text).jobs;
+    const jobs = inventoryJobs(dir,{limit:20},replies[2]);
     const job = jobs.find(job => path.basename(job.checkpoint) === path.basename(checkpoint));
     assert.equal(path.basename(job.checkpoint), path.basename(checkpoint));
     assert.equal(job.next.action, 'batches.retrieve');
@@ -839,7 +882,11 @@ test('MCP job hint preserves UTF-8 paths, resumes an interrupted wait and constr
         assert.equal(observed.storeRequested, store);
         assert.equal(observed.next.id, 'resp_storage');
         assert.equal(observed.next.action, next);
-        assert.equal(observed.next.category, next ? 'verify_remote' : 'review_response');
+        assert.equal(observed.next.category,'review_response');
+        const text=jobs.find(job=>path.basename(job.checkpoint)===name+'-text.jsonl');
+        assert.equal(text.storeRequested,store);
+        assert.equal(text.next.action,next);
+        assert.equal(text.next.category,next?'verify_remote':'review_response');
         if (typeof store === 'boolean') {
             const conflict = jobs.find(job => path.basename(job.checkpoint) === name + '-conflict.jsonl');
             assert.equal(conflict.state, 'conflicting_recovery_evidence');
@@ -924,6 +971,12 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
         { output: pass, parent: 'resp_foreign', status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
         { output: pass, reused: true, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
         { output: pass, model: 'different', status: 'comparison_failed', transportCompleted: true, expectedOutputsMatched: true, exitCode: 1 },
+        ...[206,201,202,'range'].map(http=>({output:pass,http,status:'partial',transportCompleted:false,expectedOutputsMatched:null,exitCode:1})),
+        ...['default','priority','fast'].map(tier=>({output:pass,tier,status:tier==='default'?'comparison_failed':'completed',
+            transportCompleted:true,expectedOutputsMatched:true,exitCode:Number(tier==='default')})),
+        {output:pass,oneTier:true,status:'completed',transportCompleted:true,expectedOutputsMatched:true,exitCode:0},
+        {output:pass,early:'failed',status:'partial',transportCompleted:false,expectedOutputsMatched:null,exitCode:1},
+        {output:pass,store:true,status:'partial',transportCompleted:false,expectedOutputsMatched:null,exitCode:1},
         { output: pass, itemText: noMatch, status: 'partial', transportCompleted: false, expectedOutputsMatched: null, exitCode: 1 },
     ];
     const originalExitCode = process.exitCode;
@@ -933,11 +986,15 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             function terminal(id) {
                 if (expected.output === null) return { type: 'response.incomplete', response: { id, object: 'response', status: 'incomplete' } };
                 return { type: 'response.completed', response: { id, object: 'response', status: 'completed', model: expected.model ?? 'fixture', usage: expected.usage,
+                    store:expected.store??false,
+                    ...(expected.tier?{service_tier:id.startsWith('resp_http')?'priority':expected.tier}:{}),
+                    ...(expected.oneTier && id==='resp_http1'?{service_tier:'priority'}:{}),
                     ...(id === 'resp_ws2' && expected.parent ? { previous_response_id: expected.parent } : {}), output: [
                     { id: 'msg_qualified', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: expected.output }] },
                 ] } };
             }
             function* observed(id) {
+                if(expected.early) yield {type:'response.created',response:{object:'response',id,status:expected.early}};
                 if (expected.itemText) yield { type: 'response.output_item.done', output_index: 0, sequence_number: 0,
                     item: { id: 'msg_qualified', type: 'message', role: 'assistant', status: 'completed',
                         content: [{ type: 'output_text', text: expected.itemText }] } };
@@ -962,7 +1019,8 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             const client = { baseURL: 'https://api.openai.com/v1', WebSocketTransport: FixtureWebSocket, responses: {
                 create: () => ({ withResponse: async () => ({
                     data: (async function* () { yield* observed('resp_http' + ++httpTurns); })(),
-                    response: new Response('', { headers: { 'Content-Type': 'text/event-stream' } }),
+                    response: new Response('', {status:typeof expected.http==='number'?expected.http:200,
+                        headers:{'Content-Type':'text/event-stream',...(expected.http==='range'?{'Content-Range':'bytes 0-5/100'}:{})}}),
                 }) }),
             } };
             const results = [];
@@ -972,7 +1030,20 @@ test('WebSocket pilot distinguishes transport completion, content mismatch and i
             assert.equal(data.transportCompleted, expected.transportCompleted);
             assert.equal(data.expectedOutputsMatched, expected.expectedOutputsMatched);
             assert.equal(data.transportComparable, expected.expectedOutputsMatched === true);
-            assert.equal(data.comparisonAvailable, expected.expectedOutputsMatched === true && !expected.model);
+            assert.equal(data.comparisonAvailable, expected.expectedOutputsMatched === true && !expected.model && expected.tier!=='default');
+            if(expected.tier) {
+                assert.equal(data.comparisonBasis,expected.tier==='default'?'conflicting':'reported');
+                assert.equal(data.pricingVerified,false);
+                assert.equal(data.arms.websocket.turns[1].reportedServiceTier,expected.tier);
+            }
+            if(expected.oneTier) {
+                assert.equal(data.tierState,'not-reported');
+                assert.equal(data.comparisonBasis,'requested-only');
+                assert.equal(data.pricingVerified,false);
+            }
+            if(expected.store) assert.equal(data.storageState,'conflicting');
+            if(expected.early) assert.equal(data.arms.http.localCode,'response_progress_conflict');
+            if(expected.http) assert.equal(httpTurns,0);
             if (expected.model) assert.equal(data.modelState, 'different-identifier');
             if (expected.parent === 'resp_foreign') assert.equal(data.arms.websocket.localCode, 'response_parent_mismatch');
             if (expected.reused) assert.equal(data.arms.websocket.localCode, 'response_identity_mismatch');
@@ -1100,7 +1171,7 @@ test('MCP paginates equal-time checkpoints while newer files arrive', {skip:pwsh
     }
     function page(cursor) {
         const [, result] = mcpReplies(dir, [['tools/call', {name:'list_jobs', arguments:{limit:30, ...(cursor ? {cursor} : {})}}]]);
-        return JSON.parse(result.content[0].text);
+        return requireJobPage(result,30);
     }
     for (let i=0; i<29; i++) await add('job-' + String(i).padStart(2,'0'), stamp);
     for (const n of [29,30]) {
@@ -1114,7 +1185,7 @@ test('MCP paginates equal-time checkpoints while newer files arrive', {skip:pwsh
         path.join(path.dirname(mcpEntry),'openai-jobs.ps1'),'-Directory',dir,'-Page','-Limit','30',
         ...(cursor?['-Cursor',cursor]:[])],{env:mcpTestEnv,encoding:'utf8',timeout:30000,windowsHide:true});
     const before = direct();
-    assert.equal(before.status,0,before.stderr);
+    requireProcess(before,'PowerShell initial checkpoint cursor');
     const cursor = JSON.parse(before.stdout).nextCursor;
     assert.ok(cursor);
     const first = page();
@@ -1122,7 +1193,7 @@ test('MCP paginates equal-time checkpoints while newer files arrive', {skip:pwsh
     assert.equal(first.hasMore, true);
     await add('novější', new Date(stamp.getTime()+10000));
     const continued=direct(cursor);
-    assert.equal(continued.status,0,continued.stderr);
+    requireProcess(continued,'PowerShell checkpoint continuation');
     assert.deepEqual(JSON.parse(continued.stdout).jobs.map(j=>path.basename(j.checkpoint)),['job-30.jsonl']);
     const last = page(first.nextCursor);
     assert.deepEqual(last.jobs.map(j=>path.basename(j.checkpoint)), ['job-30.jsonl']);
@@ -1226,7 +1297,7 @@ test('recovery enforces resource roles, aliases and times before recommending a 
     for (const [key,items] of Object.entries(rows)) await writeFile(path.join(dir,key+'.jsonl'),
         items.map(item=>JSON.stringify({...common,...item})).join('\n')+'\n');
     const [,reply] = mcpReplies(dir,[['tools/call',{name:'list_jobs',arguments:{limit:30}}]]);
-    const jobs=Object.fromEntries(JSON.parse(reply.content[0].text).jobs.map(job=>[path.parse(job.checkpoint).name,job]));
+    const jobs=Object.fromEntries(inventoryJobs(dir,{limit:30},reply).map(job=>[path.parse(job.checkpoint).name,job]));
     for (const key of ['foreign','files','alias','status','changed','crossRole']) {
         assert.match(jobs[key].state,/^conflicting_/,key);
         assert.ok(!jobs[key].next?.action,key);
@@ -1259,7 +1330,8 @@ test('MCP compares credit observations, preserves file spelling and isolates con
     assert.equal(parse(unknown).organizationBalance.remaining,null);
     const items = parse(meta).items;
     if (items.length) assert.equal(items[0].name,'R.txt');
-    const job = parse(jobs).jobs[0];
+    const [job] = inventoryJobs(dir,{limit:5},jobs);
+    assert.ok(job, 'Expected one contradictory checkpoint');
     assert.equal(job.state,'conflicting_recovery_evidence');
     assert.equal(job.next.category,'reconcile');
     assert.equal(job.lastObservation,undefined);
@@ -1269,7 +1341,7 @@ test('MCP compares credit observations, preserves file spelling and isolates con
     for (const [i,change] of changes.entries())
         await writeFile(path.join(dir,'mixed'+i+'.jsonl'),JSON.stringify({...status,...change})+'\n');
     const [,mixed]=mcpReplies(dir,[['tools/call',{name:'list_jobs',arguments:{limit:5}}]]);
-    const all=parse(mixed).jobs;
+    const all=inventoryJobs(dir,{limit:5},mixed);
     assert.equal(all.length,3);
     for(const entry of all) assert.equal(entry.state,'conflicting_recovery_evidence');
 }));
@@ -1309,4 +1381,93 @@ test('MCP inventory separates invalid Unix bytes and historical Windows times fr
     await utimes(file,past,past);
     assert.match(list({name}).items[0].modifiedAt,/^1969-12-31T23:59:59/);
     assert.deepEqual(list({modifiedAfter:'1970-01-01T00:00:00Z'}).items,[]);
+}));
+
+test('benchmark repetition counts preserve sparse groups, original ordering and literal keys', () => {
+    const ids=['číslo','__proto__','水','constructor','שלום'];
+    const cases=ids.map(id=>({id,expected:[]}));
+    const runs=Array.from({length:521},(_,i)=>({caseId:ids[i%5], profile:i%5===3?'М':'漢',report:{findings:[]}}));
+    const {samples,profiles,comparable}=benchmark({cases,runs});
+    assert.equal(comparable,false);
+    assert.deepEqual(samples.map(v=>v.caseId),runs.map(v=>v.caseId));
+    assert.deepEqual(profiles.map(v=>v.profile),['漢','М']);
+    for (const p of profiles) {
+        const rows=runs.filter(r=>r.profile===p.profile);
+        assert.deepEqual(Object.entries(p.repetitionsByCase),ids.map(id=>[id,rows.filter(r=>r.caseId===id).length]));
+        assert.equal(p.coveredCases,new Set(rows.map(r=>r.caseId)).size);
+    }
+});
+
+test('list_jobs distinguishes an abnormal shell exit, a timeout and a malformed checkpoint page',()=>fixture(async dir=>{
+    const cmd=`import cp from 'node:child_process';
+    import {promisify} from 'node:util';
+    import {syncBuiltinESMExports} from 'node:module';
+    const orig=promisify(cp.execFile);
+    const fake=()=>{};
+    fake[promisify.custom]=async (exe,args,options)=>{
+        if (!args.at(-1)?.includes('LEGATUS_MCP_CHECKPOINT_DIR')) return orig(exe,args,options);
+        if (!args.at(-1).includes('PSVersionTable')) throw Error('missing version probe');
+        const value=JSON.parse(process.env.PROBE_REPLY);
+        if (value.code) throw Object.assign(new Error('local-only detail'),value);
+        return value;
+    };
+    cp.execFile=fake;
+    syncBuiltinESMExports();
+    await import('node:url').then(u=>import(u.pathToFileURL(process.argv[1]).href));`;
+    const input=[['initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'probe',version:'1'}}],
+        ['tools/call',{name:'list_jobs',arguments:{}}]].map(([method,params],id)=>JSON.stringify({jsonrpc:'2.0',method,params,id})).join('\n')+'\n';
+    const canonical=await (await import('node:fs/promises')).realpath(dir);
+    const checkpoint=path.join(canonical,'obnova 日本 bez přípony');
+    const page=(jobs,nextCursor=null,fields={})=>({stdout:JSON.stringify({jobs,hasMore:nextCursor!=null,nextCursor,...fields})});
+    const bound=(name,stamp=9,key='C')=>Buffer.from(stamp+'\n'+key.repeat(64)+'\n'+name).toString('base64');
+    const original=bound('B');
+    const more=page([],original,{scan:{state:'budget-limited',scannedCandidates:1}});
+    let continuation;
+    for (const [reply,want,follow=false] of [[{code:75},'powershell_version'],[{code:1},'checkpoint_scan_failed'],
+        [{code:'ETIMEDOUT'},'checkpoint_scan_timeout'],[{stdout:'oops'},'checkpoint_scan_invalid'],
+        [{stdout:'{"jobs":[],"hasMore":true}'},'checkpoint_scan_invalid'],
+        [{stdout:'{"jobs":[],"hasMore":false,"nextCursor":null}'},null],
+        [page([{}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint},{}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint},{checkpoint}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint:canonical}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint:path.join(canonical,'..','other.jsonl')}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint:checkpoint+'\0tail'}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint:4}]),'checkpoint_scan_invalid'],
+        [page([{checkpoint}],null,{error:{message:'conflict'}}),'checkpoint_scan_invalid'],
+        [page([],null,{isError:true}),'checkpoint_scan_invalid'],
+        [page([],null,{scan:{state:'budget-limited',scannedCandidates:1}}),'checkpoint_scan_invalid'],
+        [page([],Buffer.from('1\nold').toString('base64')),'checkpoint_scan_invalid'],
+        [page([],bound('')),'checkpoint_scan_invalid'],
+        [page([],bound('B'.repeat(1440))),'checkpoint_scan_invalid'],
+        [page([{checkpoint}]),null],
+        [more,null],
+        [more,'checkpoint_scan_invalid',true],
+        [page([],bound('A')),'checkpoint_scan_invalid',true],
+        [page([],bound('C',10)),'checkpoint_scan_invalid',true],
+        [page([],bound('C',9,'D')),'checkpoint_scan_invalid',true],
+        [page([],bound('C')),null,true],
+        [page([],bound('A',8)),null,true],
+        [page([{checkpoint}]),null,true]]) {
+        if(follow)assert.ok(continuation?.endsWith('.'+original));
+        const p=spawnSync(process.execPath,['--input-type=module','-e',cmd,mcpEntry,dir,dir],{
+            input:follow?input.replace('"arguments":{}','"arguments":'+JSON.stringify({cursor:continuation})):input,
+            env:{...mcpTestEnv,PROBE_REPLY:JSON.stringify(reply)},windowsHide:true,encoding:'utf8',timeout:20000
+        });
+        requireProcess(p,'MCP list_jobs subprocess');
+        const rpc=JSON.parse(p.stdout.trim().split('\n').at(-1));
+        assert.equal(rpc.id,1);
+        assert.ifError(rpc.error);
+        const row=rpc.result;
+        assert.equal(Boolean(row.isError),Boolean(want),p.stdout);
+        if(want)assert.equal(row.structuredContent.code,want,p.stdout);
+        else {
+            const got=requireJobPage(row,10),expected=JSON.parse(reply.stdout);
+            assert.deepEqual(got.jobs,expected.jobs);
+            assert.equal(got.hasMore,expected.hasMore);
+            if(got.hasMore)assert.ok(got.nextCursor.endsWith('.'+expected.nextCursor));
+            if(reply===more)continuation=got.nextCursor;
+        }
+        assert.doesNotMatch(p.stdout,/local-only detail/);
+    }
 }));

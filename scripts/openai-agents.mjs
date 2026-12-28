@@ -1,5 +1,6 @@
-import { base64Length, embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
-import {checkLive,liveEvidence,checkImageEdit,agentEvidence,tierEvidence} from './openai-contracts.mjs';
+import {observeHistory,observeStorage} from './openai-response-context.mjs';
+import { base64Length, embeddingIssue, embeddingInputIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
+import {checkLive,liveEvidence,checkImageEdit,editSourceIssue,validImageReference,agentEvidence,tierEvidence} from './openai-contracts.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -10,10 +11,12 @@ import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import {inspectSkillZip} from './openai-skill-zip.mjs';
 import { checkCompletedFile, checkFileMetadata, checkUpload, checkUploadedFile, checkUploadMetadata, transferUpload, uploadPartBytes } from './openai-multipart.mjs';
 import { checkSvgParser, verifyImageStructure, imageSizeEvidence, rasterFormat } from './openai-image-structure.mjs';
 import { responseUsageIssue } from './openai-response-usage.mjs';
 import { verifyWave } from './openai-wave.mjs';
+import {recordSessionBudget} from './openai-session-budget.mjs';
 import { evaluationEvidence, lifecycle, observeResponse, outcomePolicy, outcomeTracker } from './openai-observations.mjs';
 import { responseIssues } from './openai-batch-recovery.mjs';
 import { verifySpeech } from './openai-speech-structure.mjs';
@@ -216,7 +219,7 @@ const listOwners = {
     'skills.versions.list': ['skill.version', 'skill_id'],
     'containers.files.list': ['container.file', 'container_id'],
 };
-const timeOrdered=new Set(['files.list','containers.list','containers.files.list','vectorstores.list','vectorstores.files.list']);
+const timeOrdered=new Set(['files.list','containers.list','containers.files.list','vectorstores.list','vectorstores.files.list','vectorstores.batches.files']);
 const itemPages = new Set(['sessions.items.list', 'sessions.subagents.items.list', 'sessions.turns.items.list',
     'sessions.subagents.turns.items.list', 'responses.inputitems.list']);
 // These catalog routes use an SDK CursorPage with an identity on each row.
@@ -424,7 +427,7 @@ function parseInvocation(invocation) {
     for (const name of operation.requiredArrays ?? []) {
         if (!Array.isArray(request[name])) throw Error('Supply an array for ' + name + '.');
     }
-    if (operation.method === 'list' && request.limit !== undefined &&
+    if ((operation.method === 'list' || action.endsWith('.list') || action==='vectorstores.batches.files') && request.limit !== undefined &&
         (!Number.isSafeInteger(request.limit) || request.limit < 1)) throw Error('List limit must be a positive integer.');
     if (timeOrdered.has(action) && request.order !== undefined && !['asc','desc'].includes(request.order))
         throw Error('Use asc or desc for list order.');
@@ -436,11 +439,7 @@ function parseInvocation(invocation) {
         }
     } else if (action === 'images.edit') {
         checkImageEdit(request,inputFile,markupFile);
-        if (Object.hasOwn(request, 'image') ||
-            (inputFile ? Object.hasOwn(request, 'images') :
-                request.previous_request_id && !Object.hasOwn(request,'images') ? false :
-                !Array.isArray(request.images) || request.images.length < 1 || request.images.length > 16 ||
-                    !request.images.every(validImageReference))) {
+        if (editSourceIssue(request,Boolean(inputFile))) {
             throw Error('Supply one local -InputFile or 1–16 image references with one file_id or HTTPS image_url each.');
         }
     } else if (Boolean(inputFile) !== inputActions.has(action)) {
@@ -485,6 +484,7 @@ function parseInvocation(invocation) {
         throw Error('A compaction input item requires nonempty encrypted_content.');
     }
     if(responseCreates.has(action) || action==='responses.inputtokens' || action==='responses.compact'){
+        if(observeHistory({},params)) throw Error('Invalid or ambiguous response history.');
         const issues=responseIssues(params);
         if(issues.length) throw Error('Invalid or unsupported Responses fields: '+issues.join(', ')+
             (issues.includes('prompt')?'. Hosted prompt objects retired. Supply model, instructions and input.':''));
@@ -579,6 +579,10 @@ function parseInvocation(invocation) {
     }
     if (markupFile && (action !== 'images.edit' || !inputFile)) throw Error('MarkupFile requires images.edit with a local InputFile.');
     if (imageActions.has(action)) {
+        if (params.size!=null && params.size!=='auto' && (typeof params.size!=='string' ||
+            !/^[1-9]\d{0,8}x[1-9]\d{0,8}$/.test(params.size))) {
+            throw Error('Image size must be auto or positive WIDTHxHEIGHT in pixels.');
+        }
         if (params.n != null && (!Number.isSafeInteger(params.n) || params.n < 1)) {
             throw Error('Image result count must be a positive integer.');
         }
@@ -638,6 +642,10 @@ function parseInvocation(invocation) {
         (params.stream_format !== undefined && !['audio', 'sse'].includes(params.stream_format)))) {
         throw Error('Use a documented speech response_format and stream_format.');
     }
+    if (action === 'embeddings.create') {
+        const problem=embeddingInputIssue(params.input);
+        if(problem)throw Error('Invalid embedding input: '+problem+'. Check the number of inputs and token IDs.');
+    }
     if (action === 'embeddings.create' &&
         ((params.dimensions != null && (!Number.isSafeInteger(params.dimensions) || params.dimensions < 1)) ||
             (params.encoding_format != null && !['float', 'base64'].includes(params.encoding_format)))) {
@@ -651,15 +659,6 @@ function parseInvocation(invocation) {
     }
     const daybreak = prepareDaybreak(action, params);
     return { operation, streaming, responseStream, params, daybreak, inputCountRequest };
-}
-
-function validImageReference(reference) {
-    if (!plainObject(reference) || Object.keys(reference).length !== 1) return false;
-    if (Object.hasOwn(reference, 'file_id')) return typeof reference.file_id === 'string' &&
-        /^file[-_][A-Za-z0-9_-]{1,250}$/.test(reference.file_id);
-    if (typeof reference.image_url !== 'string' || reference.image_url.length > 8192 || !URL.canParse(reference.image_url)) return false;
-    const url = new URL(reference.image_url);
-    return url.protocol === 'https:' && !url.username && !url.password;
 }
 
 function validDecisionQuestion(question) {
@@ -861,7 +860,7 @@ async function saveDownload(response, destination, signal, { speech, recording, 
     const temporary = path.join(target.parent, '.legatus-part-' + randomUUID());
     const file = await openStagedArtifact(temporary, speech || recording || skillZip ? 'wx+' : 'wx', target);
     const checksum = createHash('sha256');
-    let bytes = 0, media, staged;
+    let bytes = 0, media, staged, archive;
     try {
         try {
             staged = await file.stat({ bigint: true });
@@ -874,26 +873,7 @@ async function saveDownload(response, destination, signal, { speech, recording, 
             const declaredLength = response.headers.get('content-length');
             if (!response.headers.has('content-encoding') && /^\d+$/.test(declaredLength ?? '') &&
                 bytes !== Number(declaredLength)) throw Error('Downloaded file length does not match the HTTP response.');
-            if(skillZip) {
-                const magic=Buffer.alloc(4);
-                await file.read(magic,0,4,0);
-                if(bytes<22||magic.readUInt32LE()!==0x04034b50) throw Error('Expected skill ZIP signature.');
-                // Check the final directory before publishing. No entry is extracted.
-                const end=Buffer.alloc(Math.min(bytes,65535+22));
-                if((await file.read(end,0,end.length,bytes-end.length)).bytesRead!==end.length)
-                    throw Error('Short skill directory read.');
-                let offset;
-                for(let p=end.length-22;p>=0;p--){
-                    if(end.readUInt32LE(p)!==0x06054b50 || p+22+end.readUInt16LE(p+20)!==end.length)continue;
-                    const count=end.readUInt16LE(p+10), length=end.readUInt32LE(p+12), start=end.readUInt32LE(p+16);
-                    if(!count || count!==end.readUInt16LE(p+8) || end.readUInt32LE(p+4)!==0 ||
-                        length<46*count || start<30 || start+length>bytes-end.length+p)continue;
-                    offset=start;
-                    break;
-                }
-                if(offset==null || (await file.read(magic,0,4,offset)).bytesRead!==4 || magic.readUInt32LE()!==0x02014b50)
-                    throw Error('Expected a complete single-volume skill ZIP directory.');
-            }
+            if (skillZip) archive = await inspectSkillZip(file, bytes, signal, maxDownloadBytes);
             if (speech) media = { ...speech, ...await verifySpeech(file, speech.format, bytes, signal) };
             if (recording) {
                 const wave = await verifyWave(file, bytes, signal);
@@ -907,7 +887,7 @@ async function saveDownload(response, destination, signal, { speech, recording, 
         const sha256 = checksum.digest('hex');
         if(expectedDigest && expectedDigest!==sha256) throw Error('Skill version SHA-256 mismatch.');
         const publication = await publishFile(temporary, destination, { expectedBytes: bytes, expectedSha256: sha256, signal, target });
-        return { path: destination, bytes, sha256, publication, ...(media ? { media } : {}) };
+        return { path: destination, bytes, sha256, publication, ...(archive ? { archive } : {}), ...(media ? { media } : {}) };
     } finally {
         await discardStagedArtifact(temporary, staged, target);
     }
@@ -934,13 +914,9 @@ function assertRepresentation(response, statuses = [200]) {
             {code:'unexpected_http_representation'});
 }
 
-function recordResponseStorage(receipt, response) {
-    if (typeof receipt.storeRequested !== 'boolean') return;
-    if (receipt.storeVerification==='conflicting' || typeof response.store!=='boolean' && receipt.storeVerification) return;
-    if (typeof response.store === 'boolean') receipt.storeObserved = response.store;
-    receipt.storeVerification = typeof response.store !== 'boolean' ? 'not-reported'
-      : receipt.storeRequested === response.store ? 'matching' : 'conflicting';
-    if (receipt.storeVerification === 'conflicting') process.exitCode = 1;
+function recordResponseScope(receipt, request, response) {
+    observeStorage(receipt,response);
+    if(observeHistory(receipt,request,response,responseCreates.has(receipt.action)) || receipt.storeVerification==='conflicting') process.exitCode=1;
 }
 
 async function readJsonResponse(response, allowEmpty = false) {
@@ -1607,7 +1583,7 @@ function matchesVectorFilter(filter, attributes, depth = 0) {
 // Keep numeric runs, punctuation inside numbers, signs and distinct number boundaries.
 export function transcriptMatches(left,right) {
     // Preserve case in unit symbols and keep prefix/logical operators.
-    const symbols = v => Array.from(v.normalize('NFC').matchAll(/(?<!\p{L})(?:(?<=\d\s*)[yzafpnµμmkKMGTPEZY]?(?:s|g|Hz|V|A|W|J|F|L|Pa|m|B|b|mol)|[kKMmGgTµμnu][BbWVAJ](?:ps|h)?|[kKMmGgTµμnu]?Hz|(?<=\d\s?)[BbWVAJ])(?!\p{L})|!(?=[=\p{L}\d_])/gu),m=>m[0]);
+    const symbols = v => Array.from(v.normalize('NFC').matchAll(/(?<!\p{L})(?:(?<=\p{N}\s*)(?:da|[qryzafpnµμmcdhkKMGTPEZYRQ])?(?:s|g|Hz|V|A|Wh?|J|F|L|l|Pa|m|B|b|mol|Ω|N|S|Wb|T|H|K|C|eV|bar|Bq|Gy|Sv|kat|cd|lm|lx|rad|sr|°C)|[kKMmGgTµμnu][BbWVAJ](?:ps|h)?|[kKMmGgTµμnu]?Hz|(?<=\d\s?)[BbWVAJ])(?!\p{L})|!(?=[=\p{L}\d_])/gu),m=>m[0]);
     if (JSON.stringify(symbols(left))!==JSON.stringify(symbols(right))) return false;
     const normalize = value => {
         const s = value.normalize('NFC').toLowerCase().replace(/−/g,'-');
@@ -1668,12 +1644,35 @@ function bindEnvironment(receipt,environment){
 
 function verifyResult(action, id, params, result, operation, receipt) {
     bindEnvironment(receipt,result?.environment);
+    if (timeOrdered.has(action) && params.order && Array.isArray(result?.data)) {
+        const times=result.data.map(item=>item?.created_at);
+        const wrong=times.some((t,i)=>i && (params.order==='asc'?t<times[i-1]:t>times[i-1]));
+        const complete=times.every(t=>Number.isSafeInteger(t)&&t>=0);
+        receipt.listOrderVerification={state:!complete?'unverified':wrong?'mismatch':'verified',scope:'page'};
+        if(!complete||wrong) process.exitCode=1;
+    }
+    if (Array.isArray(result?.data) && (rulesActions.has(action) || action==='admin.projects.rates.list' ||
+        action==='sessions.outcomeevaluations.list' || action==='vectorstores.batches.files')) {
+        const conflict=pageLimitConflict(result,params.limit);
+        if (conflict) {
+            receipt.pagination=conflict;
+            if (receipt.listOrderVerification && receipt.listOrderVerification.state!=='verified')
+                (conflict.also??=[]).push('page-order');
+        }
+    }
     if(action.startsWith('sessions.outcomeevaluations.')){
         const list=action.endsWith('.list'), rows=list?result?.data:[result];
         if(!Array.isArray(rows)||!list&&result?.id!==id||new Set(rows.map(v=>v?.id)).size!==rows.length)
             throw Error('Expected identified outcome evaluations.');
-        receipt.evaluations=rows.map(e=>evaluationEvidence(e,params.session_id,list?id:params.outcome_id));
-        return list?verifyAnchors(result,params):undefined;
+        if (list && (result.error!=null || result.object!=='list' || typeof result.has_more!=='boolean'))
+            throw Error('Invalid outcome evaluation list envelope.');
+        const evaluations=rows.map(e=>evaluationEvidence(e,params.session_id,list?id:params.outcome_id));
+        if (new Set(evaluations.map(e=>e.turnId+':'+e.iteration)).size!==rows.length)
+            throw Error('Repeated evaluation for the same turn and iteration.');
+        const anchors=list?verifyAnchors(result,params):undefined;
+        if(receipt.pagination) return receipt.pagination;
+        receipt.evaluations=evaluations;
+        return anchors;
     }
     if(['environments.create','environments.retrieve'].includes(action) && result?.id){
         const known=['pending','ready','connected','disconnected','suspended','expired','failed'];
@@ -1701,6 +1700,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
                     !valid(row.max_requests_per_1_minute)||!valid(row.max_tokens_per_1_minute))||
                 result.last_id!=null&&result.last_id!==next||result.has_more&&!next)
                 throw Error('Invalid rate limit page, project or cursor.');
+            verifyAnchors(result,params);
+            if(receipt.pagination) return receipt.pagination;
             receipt.rateLimits={projectId:id,scope:'request-only',models:rows.length};
             return {hasMore:result.has_more,nextPage:result.has_more?next:null};
         }
@@ -1740,6 +1741,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
         if(result.object!=='page'||!Array.isArray(result.data)||result.data.some(r=>r?.object!=='health.alert_rule'||!identifier(r.id))||
             typeof result.has_more!=='boolean'||(result.has_more? !identifier(result.next)||result.next===params.page:result.next!=null))
             throw Error('Unverified alert rule list or cursor.');
+        if(new Set(result.data.map(row=>row.id)).size!==result.data.length) throw Error('Duplicate alert rule ID.');
+        if(receipt.pagination) return receipt.pagination;
         receipt.healthRules={owner:id??'organization',count:result.data.length,serviceHealth:'unknown'};
         return {hasMore:result.has_more,nextPage:result.next};
     }
@@ -1763,6 +1766,11 @@ function verifyResult(action, id, params, result, operation, receipt) {
             f.vector_store_id!==params.vector_store_id||!identifier(f.id)||params.filter && f.status!==params.filter)||
             typeof result.has_more!=='boolean'||(result.has_more && (!identifier(result.last_id)||result.last_id===params.after||
                 result.last_id!==result.data.at(-1)?.id))) throw Error('Unverified indexing files or pagination.');
+        verifyAnchors(result,params);
+        if(receipt.pagination) return receipt.pagination;
+        if(receipt.listOrderVerification && receipt.listOrderVerification.state!=='verified')
+            return {state:'unverified',reason:'page-order',hasMore:result.has_more};
+        if(params.before) return {hasMore:result.has_more,before:result.has_more?result.data[0].id:null};
         return {hasMore:result.has_more,after:result.has_more?result.last_id:null};
     }
     if (adminAlertActions.has(action)) {
@@ -1839,6 +1847,10 @@ function verifyResult(action, id, params, result, operation, receipt) {
             !Number.isSafeInteger(item.size_bytes) || item.size_bytes < 0)) {
             throw Error('Environment files page contains a file outside the requested scope or invalid file metadata.');
         }
+        if(new Set(result.data.map(f=>path.posix.normalize(f.path))).size!==result.data.length) {
+            process.exitCode=1;
+            return {state:'unverified',reason:'duplicate-path',hasMore:result.has_more};
+        }
         return tokenPagination(result.has_more, result.next, params.page);
     }
     if (action === 'vectorstores.search') {
@@ -1895,13 +1907,6 @@ function verifyResult(action, id, params, result, operation, receipt) {
             (result.object !== undefined && typeof result.object !== 'string') ||
             (result.has_more !== undefined && typeof result.has_more !== 'boolean')) {
             throw Error('Expected well-formed API list data.');
-        }
-        if(timeOrdered.has(action) && params.order){
-            const times=result.data.map(item=>item?.created_at);
-            const wrong=times.some((t,i)=>i && (params.order==='asc'?t<times[i-1]:t>times[i-1]));
-            const complete=times.every(t=>Number.isSafeInteger(t)&&t>=0);
-            receipt.listOrderVerification={state:!complete?'unverified':wrong?'mismatch':'verified',scope:'page'};
-            if(!complete||wrong) process.exitCode=1;
         }
         const limitConflict = !createsConversationItems && action !== 'models.list' && pageLimitConflict(result, params.limit);
         if (limitConflict) {
@@ -2133,6 +2138,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
             (contract.parentArgument && result[contract.parentArgument] !== id) ||
             (contract.deleted && result.deleted !== true) ||
             Object.entries(contract.parents).some(([field, parameter]) => result[field] !== params[parameter])) {
+            receipt.resourceVerification = id && contract.identity==='id' && identifier(result?.id) && result.id!==id
+                ? {state:'mismatch',reason:'unexpected-id'} : {state:'unverified',reason:'unverified-resource'};
             throw Error('API result does not identify the expected resource.');
         }
         if (contract.object === 'vector_store' && !contract.deleted) {
@@ -2225,6 +2232,8 @@ function verifyResult(action, id, params, result, operation, receipt) {
     if (result?.object !== object || !identifier(result.id) ||
         (!result.id.startsWith(prefix) && !(resource === 'files' && result.id.startsWith('file_'))) ||
         (id && result.id !== id) || (resource !== 'files' && !safeToken(result.status))) {
+        receipt.resourceVerification = id && result?.object===object && identifier(result.id) && result.id!==id
+            ? {state:'mismatch',reason:'unexpected-id'} : {state:'unverified',reason:'unverified-resource'};
         throw Error('API result does not identify the expected resource.');
     }
     if (action === 'batches.create') {
@@ -2262,6 +2271,15 @@ function eventState(event) {
     const lifecycleTurn = lifecycleTurnTypes.has(event.type);
     const turnId = eventIdentity(event, 'turn_id', event.turn, 'id', !lifecycleTurn);
     if (lifecycleTurn && !turnId) throw Error('Event has no lifecycle turn identity.');
+    if (lifecycleTurn && Object.hasOwn(event, 'turn')) {
+        const turn = event.turn, phase = event.type.split('.').at(-1);
+        if (!turn || turn.id !== turnId || (turn.object !== undefined && turn.object !== 'agent.session.turn') ||
+            (phase !== 'failed' && (turn.error != null || event.error != null)) ||
+            (phase === 'created' ? turn.status !== undefined && !['queued','created','in_progress','waiting'].includes(turn.status)
+                : turn.status !== phase)) throw Error('Lifecycle event contradicts its turn resource.');
+    }
+    if (event.session?.object !== undefined && event.session.object !== 'agent.session')
+        throw Error('Event does not describe a session resource.');
     return {
         sessionId: eventIdentity(event, 'session_id', event.session, 'id'),
         turnId,
@@ -2336,28 +2354,11 @@ function recordCacheDiagnostics(receipt, result, requestedBaseline) {
         comparisonReusableTokens: count(diagnostic?.comparison_reusable_tokens) };
 }
 
-function recordSessionBudget(receipt, session, requested) {
-    const control = session?.spend_control;
-    if (!control && requested === undefined) return;
-    const limit = control?.limit;
-    const consumed = control?.consumed;
-    const expected = requested?.limit ?? null;
-    const reported = limit === null || (Number.isSafeInteger(limit) && limit > 0);
-    receipt.sessionBudget = { currency: 'USD', unit: 'cents',
-        ...(requested !== undefined ? { requestedLimit: expected,
-            verification: reported ? (limit === expected ? 'matched' : 'mismatch') : 'not-reported' } : {}),
-        ...(reported ? { limit } : {}),
-        ...(consumed === null || (Number.isSafeInteger(consumed) && consumed >= 0) ? { consumed } : {}),
-        consumptionState: consumed == null ? 'not-reported' :
-            !Number.isSafeInteger(consumed) || consumed < 0 ? 'invalid' :
-            reported && limit !== null && consumed > limit ? 'over-limit' : 'reported',
-        consumption: 'provider-best-effort' };
-}
 
 // A successful create only acknowledges a resource. Do not retry on review.
 function recordNextStep(receipt, status, session) {
     const budget = receipt.sessionBudget;
-    if (receipt.reviewConfiguration || ['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
+    if (receipt.reviewConfiguration || receipt.sessionBudgetReview || ['unconfirmed', 'ended-without-confirmed-effect'].includes(receipt.actionEffect?.state) ||
         receipt.batchEvidenceVerification?.state === 'unverified' || receipt.batchCountVerification?.state === 'unverified' ||
         receipt.toolEvidence?.state==='review'||receipt.schemaVerification && receipt.schemaVerification.state!=='matches-checked-subset'||
         receipt.daybreak?.requestedProgram && receipt.daybreak.configurationState !== 'confirmed' ||
@@ -2367,7 +2368,7 @@ function recordNextStep(receipt, status, session) {
         receipt.responseOutputKinds?.some(kind => ['empty','approval-required', 'tool-failed', 'tool-pending', 'tool-unverified', 'tool-call'].includes(kind)) ||
         receipt.requestedModel && receipt.requestedModel !== receipt.reportedModel ||
         receipt.requestedEffort && receipt.requestedEffort !== receipt.reportedEffort ||
-        receipt.storeVerification === 'conflicting' || receipt.responseOutputVerification?.state === 'unverified' ||
+        receipt.historyIssue || receipt.storeVerification === 'conflicting' || receipt.responseOutputVerification?.state === 'unverified' ||
         receipt.responseUsageVerification?.state === 'unverified') receipt.nextStep = 'review';
     else if (['failed', 'budget_reached', 'incomplete', 'cancelled'].includes(status)) receipt.nextStep = 'blocked';
     else if (['in_progress', 'queued'].includes(status)) receipt.nextStep = 'monitor';
@@ -2446,10 +2447,10 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
     const unsupported = Object.keys(invocation).filter(key => !workspaceEnvelope.has(key) && invocation[key] != null &&
         !(invocation[key] === false && inactiveSwitches.includes(key)));
     if (unsupported.length) return emitPreflight(action, Error('Unsupported Workspace invocation fields: ' + unsupported.join(', ') + '.'), emit);
-    if (!workspaceActions.has(action) || !/^agtch_[A-Za-z0-9_-]{1,240}$/.test(id ?? '') || !plainObject(params)) {
+    if (!workspaceActions.has(action) || typeof id!=='string' || !/^agtch_[A-Za-z0-9_-]{1,240}$/.test(id ?? '') || !plainObject(params)) {
         return emitPreflight(action, Error('Workspace operations require the trigger channel ID and documented JSON parameters.'), emit);
     }
-    if (!/^[A-Za-z0-9._~+/-]{12,4096}=*$/.test(token ?? '') || token.startsWith('sk-')) {
+    if (typeof token!=='string' || !/^[A-Za-z0-9._~+/-]{12,4096}=*$/.test(token ?? '') || token.startsWith('sk-')) {
         return emitPreflight(action, Error('A separate Workspace Agents access token is required.'), emit);
     }
     const triggers = action === 'workspace.trigger';
@@ -2461,7 +2462,7 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
             return emitPreflight(action, Error('Expected input and optional conversation_key.'), emit);
         }
     } else if (idempotencyKey || Object.keys(params).length !== 1 ||
-        !/^apirun_[A-Za-z0-9_-]{1,235}$/.test(params.run_id ?? '')) {
+        typeof params.run_id!=='string' || !/^apirun_[A-Za-z0-9_-]{1,235}$/.test(params.run_id)) {
         return emitPreflight(action, Error('Workspace status requires exactly one valid run_id.'), emit);
     }
     const base = 'https://api.chatgpt.com/v1/workspace_agents/' + id;
@@ -2504,13 +2505,20 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         }
         const data = await readJsonResponse(response);
         if (triggers) {
-            if (!/^apirun_[A-Za-z0-9_-]{1,235}$/.test(data?.agent_trigger_run_id ?? '')) throw Error('Accepted trigger has no valid run ID.');
+            if (typeof data?.agent_trigger_run_id!=='string' || !/^apirun_[A-Za-z0-9_-]{1,235}$/.test(data.agent_trigger_run_id)) {
+                receipt.workspaceStatusIssue='invalid-run-id';
+                receipt.resourceStatusClassification='unverified';
+                throw Error('Accepted trigger has no valid run ID.');
+            }
             receipt.workspaceRunId = data.agent_trigger_run_id;
             const conflict = data.api_trigger_id!=null && data.api_trigger_id!==id ||
                 data.error!=null || ['failed','cancelled','expired','incomplete'].includes(data.status);
-            if (conflict) {
-                receipt.resourceStatusClassification='unverified';
-                receipt.workspaceStatusIssue='trigger-receipt-conflict';
+            // The documented 202 may omit a status. An explicit state must not
+            // turn an unknown or malformed echo into evidence of a good run.
+            const extraStatus = data.status != null && data.status !== 'accepted' && !workspaceStatuses.has(data.status);
+            if (conflict || extraStatus) {
+                receipt.resourceStatusClassification=conflict || !safeToken(data.status) ? 'unverified' : 'unknown';
+                receipt.workspaceStatusIssue=conflict ? 'trigger-receipt-conflict' : 'unexpected-trigger-status';
                 receipt.observedResourceStatus=safeToken(data.status);
                 process.exitCode=1;
             } else receipt.resourceStatus = 'accepted';
@@ -2523,10 +2531,10 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
             if (data?.object !== 'workspace_agent.trigger_run' || data.id !== params.run_id ||
                 data.api_trigger_id !== id || !safeToken(data.status)) throw Error('Workspace run identity is inconsistent.');
             if (data.error != null) receipt.workspaceErrorCode = safeToken(data.error?.code);
-            if (data.status === 'completed' && data.error != null) {
+            if (workspaceStatuses.has(data.status) && data.status !== 'failed' && data.error != null) {
                 receipt.observedResourceStatus = data.status;
                 receipt.resourceStatusClassification = 'unverified';
-                receipt.workspaceStatusIssue = 'completion-with-error';
+                receipt.workspaceStatusIssue = data.status === 'completed' ? 'completion-with-error' : 'active-run-with-error';
                 process.exitCode = 1;
             } else if (workspaceStatuses.has(data.status)) {
                 receipt.resourceStatus = data.status;
@@ -2803,14 +2811,22 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             continuation:params.previous_request_id?'stored':params.encrypted_edit_state?'encrypted':'initial'}}:{}),
         ...(action === 'images.edit' && typeof params.store === 'boolean' ?
             { storeRequested: params.store } : {}),
-        ...(trackedCreation ? { requestedModel: safeModel(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
+        ...(creatingSession ? { requestedModel: safeModel(params.agent?.model), requestedEffort: safeToken(params.agent?.reasoning?.effort) } : {}),
         ...(daybreak ? { daybreak } : {}),
         ...(inputCountRequest ? { inputCountRequest } : {}),
         inputFileId: action === 'batches.create' ? identifier(params.input_file_id) : undefined,
         containerId: identifier(params.container_id) || (action.startsWith('containers.') &&
             !operation.required.includes('container_id') ? id || undefined : undefined),
         uploadId: action.startsWith('uploads.') ? id || undefined : undefined };
+    const deadlineAt = performance.now() + invocation.timeoutSeconds * 1000;
     const signal = AbortSignal.timeout(invocation.timeoutSeconds * 1000);
+    function mediaTiming(started, phase) {
+        const now = performance.now();
+        if (!signal.aborted && now <= deadlineAt) return;
+        receipt.mediaDeadline = { phase, timeoutSeconds:invocation.timeoutSeconds,
+            elapsedMs: Math.round(now-started), overrunMs: Math.max(0, Math.ceil(now-deadlineAt)),
+            localOnly:true, retry:false };
+    }
     const options = { headers: { 'X-Client-Request-Id': clientRequestId }, signal, maxRetries: 0 };
     if (idempotencyKey) {
         receipt.requestSha256 = createHash('sha256').update(JSON.stringify({action,id,params})).digest('hex');
@@ -2969,8 +2985,10 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             stage='realtime-speech';
             await record('speech_connecting');
             const data=await renderSpeech(client.WebSocketTransport,client.apiKey,params,signal,receipt,
-                targets.get(outputFile),outputFile,()=>{dispatch='attempted';});
-            receipt.nextStep='inspect-audio';
+                targets.get(outputFile),outputFile,()=>{dispatch='attempted';},mediaTiming);
+            const review=receipt.speechUsageVerification?.state==='unverified';
+            receipt.nextStep=review?'review':'inspect-audio';
+            if(review)process.exitCode=1;
             await recordResult('speech_published',{bytes:data.bytes,sha256:data.sha256});
             finalResult={receipt,data};
             return;
@@ -2982,7 +3000,8 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     if (phase === 'live_connection_attempted') { dispatch = 'attempted'; return; }
                     if (phase === 'live_closed') return recordResult(phase, extra);
                     await record(phase, extra);
-                }, targets.get(outputFile));
+                }, targets.get(outputFile),mediaTiming);
+            if(receipt.mediaDeadline) await recordResult('audio_finalized',{outputPublished:data.outputPublished});
             finalResult = { receipt, data };
             if (!data.sessionClosed) {
                 receipt.outcomeUnconfirmed = true;
@@ -3042,7 +3061,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 skillZip, expectedDigest:skillZip?params.expected_sha256:undefined,
                 speech, recording: action === 'live.sessions.downloadrecording', target: targets.get(outputFile),
             });
-            if(skillZip) receipt.skillBundle={skillId:params.skill_id,version:id,sha256:saved.sha256,
+            if(skillZip) receipt.skillBundle={...saved.archive,skillId:params.skill_id,version:id,sha256:saved.sha256,
                 comparison:params.expected_sha256?'matched':'unverified',execution:false};
             if (saved.media?.format === 'opus') {
                 receipt.mediaCompletion = saved.media.completion;
@@ -3083,13 +3102,13 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             recordActionEffect(action, result, receipt);
             if (result?.object === 'response') {
                 recordResponseOutput(receipt, result);
-                recordResponseStorage(receipt, result);
+                recordResponseScope(receipt, params, result);
             }
             if (['sessions.create', 'sessions.retrieve', 'sessions.update'].includes(action) || responseStream) {
                 observeDaybreak(receipt, result, 'api-resource');
                 if (action === 'sessions.update' && daybreak?.requestedProgram &&
                     receipt.daybreak.configurationState !== 'confirmed') process.exitCode = 1;
-                if (receipt.daybreak && action.startsWith('sessions.')) {
+                if (creatingSession || receipt.daybreak && action.startsWith('sessions.')) {
                     if (safeModel(result?.agent?.model)) receipt.reportedModel = result.agent.model;
                     if (safeToken(result?.agent?.reasoning?.effort)) receipt.reportedEffort = result.agent.reasoning.effort;
                 }
@@ -3115,7 +3134,10 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 tierEvidence(receipt,params,result);
                 observeResponse(receipt,result,params);
             }
-            if (creatingSession) agentEvidence(receipt,params,result);
+            if (creatingSession) {
+                agentEvidence(receipt,params,result);
+                if (receipt.agentConfiguration.issues.length) process.exitCode = 1;
+            }
             if (responseStream) recordCacheDiagnostics(receipt, result, params.prompt_cache_options?.comparison_response_id);
             if (['sessions.create', 'sessions.update', 'sessions.retrieve'].includes(action)) {
                 recordSessionBudget(receipt, result, params.spend_control);
@@ -3125,7 +3147,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 recordResponseModel(receipt, result.model);
                 receipt.responseCompletion = result.status === 'completed'
                     ? receipt.responseOutputVerification?.state === 'unverified' || receipt.responseUsageVerification?.state === 'unverified' ||
-                        receipt.storeVerification === 'conflicting' ? 'review-required' : 'completed'
+                        receipt.historyIssue || receipt.storeVerification === 'conflicting' ? 'review-required' : 'completed'
                     : responseStatuses.has(result.status) ? result.status : 'unconfirmed';
             } else if (safeModel(result?.model)) receipt.reportedModel = result.model;
             if (safeToken(result?.reasoning?.effort)) receipt.reportedEffort = result.reasoning.effort;
@@ -3180,7 +3202,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             }
             if (action === 'uploads.create' || action === 'uploads.complete' || action === 'uploads.cancel') {
                 const state = { 'uploads.create': 'pending', 'uploads.complete': 'completed', 'uploads.cancel': 'cancelled' }[action];
-                checkUpload(result, id, action === 'uploads.create' ? params.bytes : undefined, state);
+                checkUpload(result, id, action === 'uploads.create' ? params.bytes : undefined, state, receipt);
                 receipt.uploadId = result.id;
                 if (action === 'uploads.complete') receipt.fileId = checkCompletedFile(result, receipt);
                 else checkUploadMetadata(result, action === 'uploads.create' ? params : undefined);
@@ -3267,7 +3289,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 }
                 if (state.resourceStatus) receipt.resourceStatus = state.resourceStatus;
                 streamContent.observe(event);
-                if (typeof event.response?.store==='boolean') recordResponseStorage(receipt,event.response);
+                if (event.response) recordResponseScope(receipt,params,event.response);
                 if (terminal && event.response?.object === 'response' && state.resourceId) {
                     // Keep the terminal evidence even if the client stops before stream_ended.
                     recordResponseModel(receipt, event.response.model);
@@ -3278,7 +3300,6 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                     if (receipt.streamContentVerification.state === 'mismatch') {
                         recordResponseOutputVerification(receipt, receipt.streamContentVerification.reason);
                     }
-                    recordResponseStorage(receipt, event.response);
                     recordResponseUsage(receipt, event.response);
                     tierEvidence(receipt,params,event.response);
                     observeResponse(receipt,event.response,params);
@@ -3413,8 +3434,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         const usageUnverified = receipt.responseUsageVerification?.state === 'unverified';
         if (usageUnverified) receipt.observedResponseOutcome = outcome;
         const storeConflict = receipt.storeVerification === 'conflicting';
-        if (storeConflict) receipt.observedResponseOutcome = outcome;
+        if (receipt.historyIssue || storeConflict) receipt.observedResponseOutcome = outcome;
         finalResult = { kind: 'result', receipt, end, outcome: storeConflict ? 'response-storage-unverified'
+            : receipt.historyIssue ? 'response-history-unverified'
             : receipt.responseOutputVerification?.state === 'unverified' ? 'response-output-unverified'
                 : usageUnverified ? 'response-usage-unverified' : outcome ?? 'unconfirmed',
             lastTerminalTurn, eventFile: eventFile || undefined,
@@ -3425,9 +3447,10 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             reconcile:receipt.streamIntegrity?.state!=='contiguous-observed'||finalResult.outcome!=='response.completed'};
         if (responseStream) recordNextStep(receipt, finalResult.outcome === 'response.completed' &&
             receipt.streamIntegrity?.state !== 'incomplete-history' ? 'completed' : undefined, false);
-        if(receipt.reviewConfiguration) receipt.nextStep='review';
+        if(receipt.reviewConfiguration || receipt.sessionBudgetReview) receipt.nextStep='review';
         await recordResult('stream_ended', { end, outcome: finalResult.outcome });
-        if (eventOutputFailed || receipt.responseOutputVerification?.state === 'unverified' ||
+        if (eventOutputFailed || receipt.sessionBudgetReview || receipt.agentConfiguration?.issues?.length ||
+            receipt.responseOutputVerification?.state === 'unverified' ||
             ['mismatch', 'not-reported'].includes(receipt.sessionBudget?.verification) || (responseStream && (outcome !== 'response.completed' ||
                 receipt.streamIntegrity?.state === 'incomplete-history')) ||
             terminalSessionTypes.has(outcome) ||
@@ -3436,6 +3459,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         if (apiDispatch && !apiDispatch.started && dispatch === 'attempted') {
             dispatch = 'not-attempted';
             stage = 'preflight';
+            if(client.legatusIdentity && signal.aborted) receipt.timeoutPhase='before-api-dispatch';
             if (daybreak) daybreak.acceptanceState = 'not-attempted';
         }
         if (error.streamTypeConflict) receipt.streamTypeConflict = error.streamTypeConflict;
@@ -3451,6 +3475,8 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         const details = errorDetails(error);
         const retainedBatchHttp = operation.kind === 'wait' && !details.httpStatus && receipt.batchReadError;
         if (receipt.httpErrorObservation) receipt.timeoutPhase=signal.aborted || error.name?.includes('Timeout') ? 'reading-error-body':'error-body-unavailable';
+        else if((signal.aborted||error.name?.includes('Timeout'))&&['live.audio','realtime.speech'].includes(action))
+            receipt.timeoutPhase=receipt.resourceStatus==='closed'||receipt.resourceStatus==='completed'?'local-audio-publication':'audio-transport';
         else if(signal.aborted || error.name?.includes('Timeout')) receipt.timeoutPhase=receipt.httpStatus?'reading-response':'before-headers';
         if (retainedBatchHttp) {
             Object.assign(details, receipt.batchReadError, { httpStatus: receipt.httpStatus, headers: receipt.headers });
@@ -3474,7 +3500,8 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             Number.isInteger(observedHttp) && observedHttp >= 400) daybreak.acceptanceState = 'rejected';
         if (daybreak) receipt.daybreak = { ...receipt.daybreak, acceptanceState: daybreak.acceptanceState, failureCategory };
         if (failureCategory === 'provider-cyber-policy') receipt.safetyOutcome = 'provider-cyber-policy';
-        const disabledTools=observedHttp===400&&responseCreates.has(action)&&
+        const disabledTools=observedHttp===400&&
+            (responseCreates.has(action)||action==='responses.inputtokens'||action==='responses.compact')&&
             Array.isArray(params.input)&&params.input.some(item=>item?.type==='configuration_update'&&item.tools)&&
             /updates to ['"]?tools['"]? are not enabled for this organization/i.test(String(error.error?.message??error.message));
         if(disabledTools)receipt.dynamicTools={state:'organization-not-enabled',autoRetry:false};
@@ -3568,12 +3595,50 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
     const { SaxesParser } = localRequire(parser);
     if (typeof SaxesParser !== 'function') throw Error('The runtime is missing the required SVG XML parser.');
     if (typeof _iterSSEMessages !== 'function') throw Error('The locked SDK is missing the required SSE framing reader.');
-    const client = new OpenAI({
+    // The pinned SDK shares one token exchange among concurrent callers, but
+    // starts its own request timeout after that exchange. Bound each waiter
+    // independently. Never bind a shared exchange to the first caller's signal.
+    const authContext=workloadIdentity?new AsyncLocalStorage():null;
+    let group;
+    class WorkloadClient extends OpenAI {
+        async bearerAuth(options){
+            const signal=options.signal;
+            signal?.throwIfAborted();
+            const wave=group??={waiters:0,controller:new AbortController()};
+            wave.waiters++;
+            let cancel;
+            const onAbort=()=>cancel(signal.reason);
+            const cancelled=signal&&new Promise((_,reject)=>{
+                cancel=reject;
+                signal.addEventListener('abort',onAbort,{once:true});
+            });
+            try{
+                const task=authContext.run({wave},()=>super.bearerAuth(options));
+                return await (signal?Promise.race([task,cancelled]):task);
+            }finally{
+                signal?.removeEventListener('abort',onAbort);
+                if(!--wave.waiters){
+                    group=undefined;
+                    if(signal?.aborted)wave.controller.abort();
+                }
+            }
+        }
+    }
+    const Client=workloadIdentity?WorkloadClient:OpenAI;
+    const client = new Client({
         apiKey, baseURL: endpoint, adminAPIKey, organization: null, project, webhookSecret: null, workloadIdentity,
         maxRetries: 0, logLevel: 'off', fetch: async (url, init) => {
             const target = new URL(url);
             if(workloadIdentity&&target.href==='https://auth.openai.com/oauth/token'&&init.method==='POST'){
-                const response=await fetcher(url,{...init,signal:AbortSignal.timeout(15000),redirect:'error'});
+                const {wave}=authContext.getStore()??{};
+                const limit=AbortSignal.timeout(15000);
+                const signal=wave?AbortSignal.any([limit,wave.controller.signal]):limit;
+                signal.throwIfAborted();
+                const response=await fetcher(url,{...init,signal,redirect:'error'});
+                if(signal.aborted){
+                    response.body?.cancel().catch(()=>{});
+                    signal.throwIfAborted();
+                }
                 if(!response.ok)throw Error('Workload token exchange failed. No key fallback.');
                 return response;
             }
@@ -3581,6 +3646,7 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
                 throw Error('Unexpected API destination.');
             }
             const scope = dispatchObservation.getStore();
+            if(workloadIdentity)init.signal?.throwIfAborted();
             if (scope?.client === client) {
                 if (scope.dispatch.before) {
                     try {
@@ -3591,6 +3657,7 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
                         throw error;
                     }
                 }
+                if(workloadIdentity)init.signal?.throwIfAborted();
                 scope.dispatch.started = true;
             }
             const response = await fetcher(url, { ...init, redirect: 'error' });

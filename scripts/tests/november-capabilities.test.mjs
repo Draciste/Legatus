@@ -655,3 +655,37 @@ test('image publication accepts valid XML and raster containers and rejects inco
         assert.equal(preflight.final.dispatch, 'not-attempted');
     } finally { await rm(folder, { recursive: true, force: true }); }
 });
+
+test('steer binds progress, storage and model to both response IDs even across overlapping lanes',async()=>{
+    for(const mode of ['overlap','store','model','early','parent','original-failed','cancelled']) {
+        const c=socketClient('ok');
+        c.WebSocketTransport=class extends c.WebSocketTransport {
+            fire(e) {
+                if(e.response?.id==='resp_initial'&&e.type==='response.incomplete') {
+                    if(mode==='overlap'){this.held=e;return}
+                    if(mode==='original-failed'){
+                        e.type='response.failed';
+                        Object.assign(e.response,{status:'failed',error:{code:'server_error'},incomplete_details:null,output:[]});
+                    }
+                    if(mode==='cancelled')e.response.incomplete_details.reason='max_output_tokens';
+                }
+                if(e.response?.id==='resp_continuation') {
+                    if(e.type==='response.created' && mode==='early') e.response.error={code:'failed'};
+                    if(e.type==='response.completed' && mode==='store')e.response.store=true;
+                    if(e.type==='response.completed' && mode==='model')e.response.model='other';
+                    if(e.type==='response.created' && mode==='parent')e.response.previous_response_id='resp_wrong';
+                }
+                super.fire(e);
+                if(e.response?.id==='resp_continuation'&&this.held){super.fire(this.held);this.held=null}
+            }
+        };
+        const {final,exitCode}=await invoke(c,'responses.steer',{response:{model:'gpt-6.2-sol',input:'Example.'},steer_input:'One more.'});
+        assert.deepEqual(c.sent.map(m=>m.type),['response.create','response.steer']);
+        assert.equal(exitCode,mode==='overlap'?0:1,mode);
+        assert.equal(final.outcome==='continuation-completed',mode==='overlap',mode);
+        if(mode==='store')assert.equal(final.receipt.storeVerification,'conflicting');
+        if(mode==='model')assert.equal(final.receipt.steerModelReview,true);
+        if(mode==='early')assert.equal(final.receipt.steerProgressIssue,'continuation');
+        if(mode==='overlap')assert.equal(final.original.id,'resp_initial');
+    }
+});

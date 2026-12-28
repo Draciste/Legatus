@@ -85,6 +85,10 @@ test('a failed, unresolved or malformed tool cannot reserve a handoff, even alon
     };
     let hostedDir=await folder(t);
     for(const items of [
+        [info,{...metadata,output:{...metadata.output,duration_seconds:3}},video,frames],
+        [video,frames,info,{...metadata,output:{...metadata.output,duration_seconds:3}}],
+        [info,metadata,{...video,modalities:['audio']},{...frames,output:{audio:{start_seconds:20}}}],
+        [video,{...frames,error:{code:'failed'}}],
         [clock],[time],[time,clock],[clock,{...time,call_id:'other'}],[{...time,output:'not a time'}],
         [clock,{...time,output:'not a time'}],[clock,{...time,output:'2026-02-29T12:00:00Z'}],
         [{...tools,execution:'client'}],[{...metadata,execution:'client',output:'diagnostic'}],
@@ -102,6 +106,8 @@ test('a failed, unresolved or malformed tool cannot reserve a handoff, even alon
     await assert.rejects(retrieve([video,{...frames,id:video.id}]),/output-duplicate-item-id/);
     await assert.rejects(receipt(hostedDir,keyFor(plan)),{code:'ENOENT'});
     for(const items of [[clock,time],[search,tools],[video,frames],[info,metadata],
+        [info,{...metadata,output:{...metadata.output,duration_seconds:60}},video,frames],
+        [{...info,file_id:'file-b'},{...metadata,output:{...metadata.output,duration_seconds:3}},video,frames],
         [clock,{...search,call_id:'call_4'},time,{...tools,call_id:'call_4'}],
         [search,tools,{...search,id:'next'},{...tools,id:'next_output'}]]){
         const {handoff}=await retrieve(items);

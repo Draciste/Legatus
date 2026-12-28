@@ -2,7 +2,8 @@
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {prepareAgent} from './openai-review.mjs';
-import {hash,archiveRoot,projectClient,publishOnce,readRemote,rootTurn,confirmPage} from './openai-recovery.mjs';
+import {hash,archiveRoot,projectClient,publishOnce,readRemote,rootTurn,confirmPage,bodyOf} from './openai-recovery.mjs';
+import {recordSessionBudget} from './openai-session-budget.mjs';
 import {existing} from './openai-handoff.mjs';
 import {parseApiJson,parseZonedTime} from './openai-json.mjs';
 import {visibleText} from './openai-stream-integrity.mjs';
@@ -32,7 +33,7 @@ export async function githubSnapshot(target,transport=fetch,token=process.env.LE
         const headers={Accept:'application/vnd.github+json','User-Agent':'Legatus-review'};
         if(token)headers.Authorization='Bearer '+token;
         const response=await transport('https://api.github.com/repos/'+repository+suffix,{redirect:'error',headers,signal});
-        check(response.status===200,'GitHub evidence unavailable ('+response.status+').');
+        check(response.status===200&&!response.headers.has('content-range'),'GitHub evidence unavailable ('+response.status+').');
         let n=0; const chunks=[];
         for await(const b of response.body){n+=b.length;check(n<=8*1024*1024,'GitHub evidence too large.');chunks.push(b);}
         return parseApiJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
@@ -241,8 +242,26 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     const request=preview.invocation.request;
     const agent=request.agent_id;
     const matchesSession=(s,id)=>s.id===id&&s.object==='agent.session'&&s.agent?.id===agent&&
+        (s.agent_id===undefined||s.agent_id===agent)&&
         s.metadata?.job_ref===digest&&s.spend_control?.limit===limitCents&&equal(s.vault_ids,[vaultId])&&
         equal(s.environment,request.environment);
+    const alerts=new Map();
+    const flags=['invalid','over-limit'];
+    const alertKey=state=>hash(['review-consumption',digest,state]);
+    // Issued under separate keys so a previous good ticket, later valid charge
+    // or an otherwise usable report cannot overwrite a spending discrepancy.
+    async function budgetOf(value,stage){
+        const row={};
+        recordSessionBudget(row,value,request.spend_control);
+        const state=row.sessionBudget?.consumptionState;
+        if(flags.includes(state)){
+            const key=alertKey(state),marker={digest,consumptionState:state,limit:limitCents};
+            await publishOnce(root,key,marker);
+            alerts.set(state,{...marker,key,stage,...row.sessionBudget});
+        }
+        return row.sessionBudget;
+    }
+    const warnings=()=>alerts.size?{nextStep:'review',sessionBudgetReview:[...alerts.values()]}:{};
     let session;
     if(approve){
         const duplicate='Prior dispatch possible. Reconcile the original session before resuming.';
@@ -252,7 +271,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
             const attempt=await publishOnce(root,intent,receipt);
             check(attempt.first,duplicate);
         };
-        const create=()=>sessions.create({...request,metadata:{job_ref:digest}},cap);
+        const create=()=>bodyOf(sessions.create({...request,metadata:{job_ref:digest}},cap),true);
         // Claim atomically after credential exchange and before any possible POST.
         // Never roll back an intent when the request could have left this process.
         try {
@@ -262,10 +281,11 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
             }},create);
             else {await claim();session=await create();}
         } catch(error) {
+            if(error?.code==='legatus_partial_creation')await publishOnce(root,ticket,{...receipt,creationIssue:'partial'});
             if(error?.code==='legatus_project_conflict')await publishOnce(root,ticket,{...receipt,scopeConflict:true});
             throw error;
         }
-        check(sessionId(session?.id)&&session.object==='agent.session','No verified session ID. Do not retry.');
+        session??={};
         // A contradictory POST is evidence even when subsequent GETs look right.
         // Persist the conflict so a supplied session ID cannot bypass it on resume.
         const conflict=(session.agent!==undefined&&session.agent?.id!==agent)||
@@ -275,13 +295,20 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
             (session.vault_ids!==undefined&&!equal(session.vault_ids,[vaultId]))||
             (session.environment!==undefined&&!equal(session.environment,request.environment));
         if(conflict){
-            await publishOnce(root,ticket,{...receipt,id:session.id,scopeConflict:true});
+            await publishOnce(root,ticket,{...receipt,...(sessionId(session.id)?{id:session.id}:{}),scopeConflict:true});
             throw Error('Session environment changed or approval conflicts with initial response. Do not retry.');
         }
+        await budgetOf(session,'creation');
+        if(session.status==='failed'||session.error!=null){
+            await publishOnce(root,ticket,{...receipt,...(sessionId(session.id)?{id:session.id}:{}),creationIssue:'failed'});
+            throw Error('Session creation reported a failed status or error. Reconcile before resuming.');
+        }
+        check(sessionId(session.id)&&session.object==='agent.session','No verified session ID. Do not retry.');
         await publishOnce(root,ticket,{...receipt,id:session.id});
     }
     const saved=await existing(file);
     check(!saved?.scopeConflict,'Initial session scope conflict. Reconcile before resuming.');
+    check(!saved?.creationIssue,'Failed or partial initial session response. Reconcile before resuming.');
     let record=saved;
     if(resume&&plan.sessionId){
         check(sessionId(plan.sessionId),'Invalid recovery session ID.');
@@ -292,28 +319,47 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     }
     check(record!==undefined,'No session ticket. Reconcile any possible prior dispatch before resuming.');
     check(sessionId(record?.id)&&equal(record,{...receipt,id:record.id}),'Session ticket mismatch.');
-    async function confirmSession(){
-        const session=await sessions.retrieve(record.id,cap);
+    if(resume)for(const state of flags){
+        const key=alertKey(state),savedAlert=await existing(path.join(root,key+'.json'));
+        if(savedAlert!==undefined){
+            check(equal(savedAlert,{digest,consumptionState:state,limit:limitCents}),'Review spending record mismatch.');
+            alerts.set(state,{...savedAlert,key,stage:'previous'});
+        }
+    }
+    async function confirmSession(stage){
+        const session=await bodyOf(sessions.retrieve(record.id,cap));
         check(matchesSession(session,record.id),'Session scope, environment, agent, vault or limit changed.');
+        await budgetOf(session,stage);
         return session;
     }
-    session=await confirmSession();
+    session=await confirmSession('before');
     const base={sessionId:record.id,agent,...receipt,remoteStatus:session.status};
-    if(session.status!=='idle')return {...base,state:'check-session'};
+    if(session.status!=='idle')return {...base,...warnings(),state:'check-session'};
     check(!session.error&&!(session.required_actions?.length),'Session requires review.');
     async function onlyTurn(){
-        const turns=await sessions.turns.list(record.id,{limit:2,order:'asc'},cap);
-        confirmPage(turns);
+        const turns=await bodyOf(sessions.turns.list(record.id,{limit:2,order:'asc'},cap));
+        confirmPage(turns,2);
         const turn=turns.data?.[0];
-        check(turns.data?.length===1&&turns.has_more===false&&turn?.session_id===record.id&&turn.agent_id===agent&&
+        check(turns.data?.length===1&&turns.has_more===false&&turn?.session_id===record.id&&turn.object==='agent.session.turn'&&turn.agent_id===agent&&
             rootTurn(turn),'Ambiguous review turn.');
         return turn;
     }
     const turn=await onlyTurn();
-    const remote=await readRemote(client,{resourceId:record.id,turnId:turn.id,expectedInput:request.input});
+    const clock=new Map();
+    function checkTimes(row){
+        for(const key of ['created_at','started_at','completed_at']){
+            if(row[key]==null)continue;
+            check(!clock.has(key)||row[key]===clock.get(key),'Review turn timestamps changed.');
+            clock.set(key,row[key]);
+        }
+        const ordered=['created_at','started_at','completed_at'].filter(k=>clock.has(k)).map(k=>clock.get(k));
+        check(ordered.every((v,i)=>!i||v>=ordered[i-1]),'Review turn timestamp order changed.');
+    }
+    checkTimes(turn);
+    const remote=await readRemote(client,{resourceId:record.id,turnId:turn.id,expectedInput:request.input},undefined,checkTimes);
     if(turn.status!==remote.status||turn.error!=null)
-        return {...base,state:'check-session',turnConflict:true};
-    if(!remote.result)return {...base,state:'turn-'+remote.status};
+        return {...base,...warnings(),state:'check-session',turnConflict:true};
+    if(!remote.result)return {...base,...warnings(),state:'turn-'+remote.status};
     check(remote.agent===agent&&remote.result.length===1,'Ambiguous report.');
     const report=parseApiJson(remote.result[0].content.map(p=>p.text).join(''));
     check(equal(report.target,target)&&visibleText(report.assessment)&&Array.isArray(report.citations),
@@ -322,15 +368,16 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
         'Each citation needs visible evidence and a PR citation needs a visible path.');
     const current=await inspect();
     if(current.digest!==digest||!equal(current.patchDigests,observation.patchDigests)||!equal(current.evidence,observation.evidence)||current.latest!==observation.latest)
-        return {...base,state:'stale-review',current:current.target};
+        return {...base,...warnings(),state:'stale-review',current:current.target};
     const githubCheckedAt=new Date().toISOString();
     const again=await onlyTurn();
     check(again.id===turn.id&&again.status==='completed'&&!again.error,'Review turn changed.');
-    const final=await confirmSession();
+    checkTimes(again);
+    const final=await confirmSession('after');
     const checks={githubCheckedAt,sessionCheckedAt:new Date().toISOString(),artifactRevision:target.head,
         turnId:turn.id,artifactVerified:false,correctnessVerified:false};
     if(final.status!=='idle'||final.error||final.required_actions?.length)
-        return {...base,...checks,remoteStatus:final.status,state:'check-session'};
+        return {...base,...checks,...warnings(),remoteStatus:final.status,state:'check-session'};
     const citationChecks=report.citations.map(c=>{
         if(!bounded(c?.evidence))return 'unverified';
         if(kind==='ci')return positive(c.step)&&current.evidence.failedSteps.some(s=>s.job===c.job&&s.step===c.step)?
@@ -340,6 +387,7 @@ export async function runReview(plan,{snapshot=githubSnapshot,client,dir}={}){
     });
     const cited=citationChecks.length>0&&!citationChecks.includes('unverified');
     if(saved===undefined)await publishOnce(root,ticket,record);
+    if(alerts.size)return {...base,...checks,...warnings(),state:'review-budget',report,citationChecks};
     const handoff=await publishOnce(root,hash(['review-output',digest]),{...base,turnId:turn.id,report});
     return {...base,...checks,report,handoff,citationChecks,verifiedScope:kind==='ci'?'job-step-only':'changed-path-only',state:cited?'scope-and-citations-matched':'review-evidence',
         correctnessVerified:false};

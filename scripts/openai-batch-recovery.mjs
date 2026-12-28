@@ -1,3 +1,4 @@
+import {observeHistory} from './openai-response-context.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -6,7 +7,8 @@ import { parseApiJson } from './openai-json.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile } from './publish-openai-file.mjs';
 import { maxArtifactBytes } from './openai-local-limits.mjs';
 import { responseOutputIssue, responseOutputKinds, visibleText, replayTool, mediaUrl, inputPart } from './openai-stream-integrity.mjs';
-import { embeddingIssue, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
+import { checkImageEdit,editSourceIssue,validImageReference } from './openai-contracts.mjs';
+import { embeddingIssue, embeddingInputIssue, embeddingLimits, embeddingProfileFor, moderationIssue, moderationProfileFor, validImageResult } from './openai-result-validation.mjs';
 import { verifyImageStructure, rasterFormat, imageSizeEvidence } from './openai-image-structure.mjs';
 
 import { responseUsageIssue } from './openai-response-usage.mjs';
@@ -80,6 +82,7 @@ async function scanArtifact(artifact, onRow, signal) {
     try {
         const info = await file.stat();
         if (!info.isFile() || info.size !== artifact.bytes) throw Error('Artifact size differs from the recorded download.');
+        signal?.throwIfAborted(); // already aborted streams can emit before the iterator attaches
         for await (const chunk of file.createReadStream({ autoClose: false, signal })) {
             bytes += chunk.length;
             if (bytes > artifact.bytes) throw Error('Artifact grew during reading.');
@@ -229,15 +232,17 @@ function batchOutput(endpoint, response, expected) {
 // Track all bindings even after the bounded example list fills. Reclassify
 // the first occurrence as well as later ones without retaining response bodies.
 function bindings() {
-    return { keys: new Map(), conflicts: new Set(), verified: new Set(), warnings: [], parameters: {}, usage: {} };
+    return { keys: new Map(), conflicts: new Set(), verified: new Set(), warnings: [], warningCounts:{missing:0,reused:0}, parameters: {}, usage: {} };
 }
 
 function recordIds(index, row, responseId) {
     const id = row.custom_id;
     for (const [kind, value] of [['line', row.id], ['request', row.response?.request_id], ['response', responseId]]) {
         if (!nonblank(value)) {
-            if (index.warnings.length < 12 && (kind === 'line' || kind === 'request' && row.response))
-                index.warnings.push({kind,customId:id,reason:'missing-or-invalid'});
+            if (kind === 'line' || kind === 'request' && row.response) {
+                index.warningCounts.missing++;
+                if(index.warnings.length<12)index.warnings.push({kind,customId:id,reason:'missing-or-invalid'});
+            }
             continue;
         }
         const key = kind + ':' + value;
@@ -246,7 +251,10 @@ function recordIds(index, row, responseId) {
         else if (kind === 'response') {
             index.conflicts.add(first);
             index.conflicts.add(id);
-        } else if (index.warnings.length < 12) index.warnings.push({ kind, first, customId: id });
+        } else {
+            index.warningCounts.reused++;
+            if(index.warnings.length<12)index.warnings.push({kind,first,customId:id,reason:'reused'});
+        }
     }
 }
 
@@ -275,11 +283,22 @@ function checkBinding(index, row, endpoint, expected) {
         index.parameters[label] = (index.parameters[label] ?? 0) + 1;
         if (state === 'different-identifier' || state === 'not-reported' || key === 'model' && state === 'not-requested') review ??= label;
     }
-    if (endpoint === '/v1/responses' && expected.previous != null) {
-        const label = body.previous_response_id === undefined ? 'previous-not-reported' :
+    if (endpoint === '/v1/responses' && (expected.previous != null || body.previous_response_id != null)) {
+        const label = expected.previous == null ? 'previous-not-requested' :
+            body.previous_response_id === undefined ? 'previous-not-reported' :
             nonblank(expected.previous) && body.previous_response_id === expected.previous ? 'previous-exact' : 'previous-mismatch';
         index.parameters[label] = (index.parameters[label] ?? 0)+1;
         if (label!=='previous-exact') review ??= label;
+    }
+    if (endpoint === '/v1/responses') {
+        const scope={};
+        const issue=observeHistory(scope,{conversation:expected.conversation,previous_response_id:expected.previous},body);
+        if (expected.conversation!=null || body.conversation!=null || issue && expected.previous==null && body.previous_response_id==null) {
+            const label=issue?'conversation-mismatch':body.conversation==null?'conversation-not-reported':
+                expected.conversation==null?'conversation-not-requested':'conversation-exact';
+            index.parameters[label]=(index.parameters[label]??0)+1;
+            if(label!=='conversation-exact')review??=label;
+        }
     }
     if (endpoint === '/v1/responses' && expected.store !== undefined) {
         const label = typeof expected.store !== 'boolean' ? 'store-invalid-request' :
@@ -296,7 +315,7 @@ function finishBindings(index, checks, issues, rows) {
         if (rows?.get(customId) === 'returned') rows.set(customId, 'reviewOutput');
         if (issues.length < 12) issues.push({ customId, issue: 'duplicate-response-id' });
     }
-    return { conflictingResponseRows: index.conflicts.size, warnings: index.warnings, parameters: index.parameters, usage: index.usage };
+    return { conflictingResponseRows: index.conflicts.size, warnings: index.warnings, warningCounts:index.warningCounts, parameters: index.parameters, usage: index.usage };
 }
 
 // Minimum input check only. Never infer retry permission from a bad output.
@@ -401,7 +420,21 @@ function retryField(endpoint,body) {
     if(endpoint==='/v1/responses'){
         if(body.background!==undefined && body.background!==false) return 'background';
     }
+    if(imageEndpoints.has(endpoint)){
+        if(!visibleText(body.prompt))return 'prompt';
+        if(endpoint.endsWith('/edits')){
+            try { checkImageEdit(body,false,false); }
+            catch { return body.encrypted_edit_state!==undefined?'encrypted_edit_state':
+                body.previous_request_id!==undefined?'previous_request_id':'store'; }
+            const issue=editSourceIssue(body);
+            if(issue)return issue;
+            if(body.markup!=null && (body.mask!=null||!validImageReference(body.markup)))return 'markup';
+            if(body.mask!=null && !validImageReference(body.mask))return 'mask';
+        }
+    }
     if(endpoint==='/v1/embeddings'){
+        const inputIssue=embeddingInputIssue(body.input);
+        if(inputIssue)return inputIssue;
         if(body.dimensions!=null && (!Number.isSafeInteger(body.dimensions)||body.dimensions<1)) return 'dimensions';
         if(body.encoding_format!=null && !['float','base64'].includes(body.encoding_format)) return 'encoding_format';
         if(Array.isArray(body.input)){
@@ -454,11 +487,10 @@ function retryShape(endpoint, body) {
         (body.model !== undefined && !nonblank(body.model)) ||
         (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(t => object(t) && nonblank(t.type)))) ||
         (body.instructions != null && typeof body.instructions !== 'string')) return false;
-    const supplied = v => nonblank(v) || Array.isArray(v) && v.length > 0 && v.every(x => x != null);
     if ((body.stream !== undefined && body.stream !== false) ||
         (body.store !== undefined && typeof body.store !== 'boolean')) return false;
     if (endpoint === '/v1/responses') {
-        if (body.background !== undefined && body.background !== false ||
+        if (observeHistory({},body) || body.background !== undefined && body.background !== false ||
             body.prompt != null && !nonblank(body.prompt.id) ||
             body.previous_response_id != null && (!nonblank(body.previous_response_id) || !/^resp_[A-Za-z0-9_-]+$/.test(body.previous_response_id)) ||
             body.reasoning != null && (!object(body.reasoning) || body.reasoning.effort != null &&
@@ -471,8 +503,7 @@ function retryShape(endpoint, body) {
     }
     if (endpoint === '/v1/moderations') return visibleText(body.input) || nonemptyRows(body.input,
         v=>visibleText(v) || v?.type==='text' && visibleText(v.text) || v?.type==='image_url' && mediaUrl(v.image_url?.url));
-    if (imageEndpoints.has(endpoint)) return nonblank(body.prompt) &&
-        (endpoint.endsWith('/generations') || supplied(body.images) || supplied(body.image));
+    if (imageEndpoints.has(endpoint)) return visibleText(body.prompt);
     if (!nonblank(body.model)) return false;
     if (chat) return (body.reasoning_effort == null || ['none','minimal','low','medium','high','xhigh','max'].includes(body.reasoning_effort)) && Array.isArray(body.messages) && body.messages.length > 0 && body.messages.every(message);
     if (endpoint === '/v1/completions') return promptCount(body.prompt) > 0;
@@ -515,7 +546,7 @@ async function batchInputs(artifact, endpoint, signal, rules) {
         else if (endpoint === '/v1/chat/completions' || endpoint === '/v1/completions') expected = {
             count: endpoint === '/v1/completions' ? (count < 1 ? -1 : count * promptCount(body.prompt)) : count,
             model: body.model, effort: body.reasoning_effort };
-        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store, previous: body.previous_response_id };
+        else if (endpoint === '/v1/responses') expected = { model: body.model, effort: body.reasoning?.effort, store: body.store, previous: body.previous_response_id, conversation:body.conversation };
         rules?.input(row);
         original.set(row.custom_id, expected);
     }, signal);
@@ -781,6 +812,8 @@ function inputFromResult(result, sourcePath) {
     assertReceipt(result);
     if (result?.receipt?.action === 'uploads.transfer' && (
         result.data?.status != null && result.data.status !== 'completed' ||
+        result.receipt.fileStatus != null && (result.receipt.fileStatus === 'error' ||
+            result.receipt.fileStatus !== result.data?.file?.status) ||
         result.data?.id != null && result.data.id !== result.receipt.uploadId ||
         result.data?.file?.bytes != null && result.data.file.bytes !== result.data.bytes ||
         result.data?.purpose != null && result.data.purpose !== 'batch')) throw Error('Conflicting Batch upload evidence.');
@@ -871,7 +904,7 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
     const temporary = target && path.join(target.parent, '.legatus-part-' + randomUUID());
     const writer = temporary && await openStagedArtifact(temporary, 'wx', target);
     const retryHash = writer && createHash('sha256');
-    let retryBytes = 0, staged;
+    let retryBytes = 0, embeddingInputs=0, longTokenVectors=0, staged;
     try {
         if (writer) staged = await writer.stat({ bigint: true });
         const total = await scanArtifact(original, async (row, text) => {
@@ -900,11 +933,18 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
             }
             if (preview) decisions.push({customId:row.custom_id,state,retryCandidate:state==='expiredUnexecuted',
                 reason:index.conflicts.has(row.custom_id) ? 'duplicate-response-id' : reasons.get(row.custom_id) ?? state});
-            if (state === 'expiredUnexecuted' && writer) {
-                const bytes = Buffer.from(text + '\n');
-                await writer.writeFile(bytes);
-                retryHash.update(bytes);
-                retryBytes += bytes.length;
+            if (state === 'expiredUnexecuted') {
+                if(batch.endpoint==='/v1/embeddings'){
+                    embeddingInputs+=embeddingProfileFor(row.body).count;
+                    if(Array.isArray(row.body.input)&&typeof row.body.input[0]==='number'&&
+                        row.body.input.length>embeddingLimits.inputsPerRequest)longTokenVectors++;
+                }
+                const bytes=Buffer.from(text+'\n');
+                retryBytes+=bytes.length;
+                if(writer && retryBytes<=200_000_000 && embeddingInputs<=embeddingLimits.inputsPerBatch){
+                    await writer.writeFile(bytes);
+                    retryHash.update(bytes);
+                }
             }
         });
         if (!total || [...observed.keys()].some(id => !seen.has(id))) throw Error('Result IDs do not match the original input.');
@@ -912,14 +952,19 @@ export async function planBatchRecovery({ wait, input, inputSourcePath, output, 
         const countsMatch = Boolean(!batchCountIssue(batch, true) &&
             counts.total === total && counts.completed === tally.returned + tally.reviewOutput &&
             Number.isSafeInteger(counts.failed) && [tally.reviewError, tally.reviewError + tally.expiredUnexecuted].includes(counts.failed));
-        const canPublish = !invalidRetryIds.length && batch.status === 'expired' && countsMatch && !tally.unresolved && tally.expiredUnexecuted > 0;
+        const limitIssues=[];
+        if(embeddingInputs>embeddingLimits.inputsPerBatch)limitIssues.push('batch-embedding-input-count');
+        if(retryBytes>200_000_000)limitIssues.push('batch-input-bytes');
+        const canPublish = !limitIssues.length && !invalidRetryIds.length && batch.status === 'expired' && countsMatch && !tally.unresolved && tally.expiredUnexecuted > 0;
         if (writer) await writer.sync();
         await writer?.close();
         const publication = canPublish && temporary ? await publishFile(temporary, retryPath,
             { expectedBytes: retryBytes, expectedSha256: retryHash.digest('hex'), target }) : undefined;
         return { batchId: batch.id, batchStatus: batch.status, inputFileId: batch.input_file_id, total, countsMatch,
             identities: reconciliation, ...(preview ? {preview:true,decisions} : {}),
-            timelineWarnings:[],
+            timelineWarnings:[], retryBytes, limitIssues,
+            ...(batch.endpoint==='/v1/embeddings'?{embeddingInputs,embeddingLimits,longTokenVectors,
+                ...(longTokenVectors?{vectorNotice:'A flat token vector is one input. Confirm provider array limits before submission.'}:{})}:{}),
             binding, retryValidation: 'minimum-endpoint-fields', invalidRetryIds, invalidRetryReasons,
             tally, examples, outputChecks, outputIssues, canPublish, retryPath: canPublish ? retryPath ?? null : null, publication, submitted: false,
             note: 'Review flagged outputs separately. The retry file only includes explicitly unexecuted expired requests.' };

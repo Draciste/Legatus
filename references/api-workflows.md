@@ -187,7 +187,11 @@ do not establish content identity. The bounded schema check does not fetch
 references or validate arbitrary instances. Check the returned annotations
 and function caller when replaying conversation items. If an observed
 stream prefix or storage claim conflicts with the final response, reconcile
-that attempt using its ID before considering any new write.
+that attempt using its ID before considering any new write. Compare a
+reported conversation ID (string or object) and previous response with
+the request. Omission gives no independent confirmation. A conflicting
+history, model or storage observation calls for review, even on HTTP 200.
+The requested storage setting alone cannot prove that a later read will work.
 
 ```powershell
 $request = @{ model = $model; input = $brief; stream = $true; store = $false }
@@ -377,7 +381,11 @@ structured error. It can omit the steering ID before acceptance. A generic
 WebSocket error after dispatch leaves the outcome unconfirmed, even when the
 continuation ID is already known. The launcher checks response and parent IDs
 against the requested context and verifies the stream ID on correlated events.
-The checkpoint keeps the known IDs and observed terminal states.
+The checkpoint keeps the known IDs and observed terminal states. If both
+responses are active, match events by response ID. An unassigned event
+cannot complete either response. For HTTP and WebSocket comparisons check
+the reported service tiers. A requested tier alone cannot establish equal
+service or equal pricing.
 The launcher checks the user message content, and rejects bound conversations
 or automatic compaction before opening a connection. If it needs client tool
 results or approval, the launcher validates the completed original response,
@@ -507,7 +515,12 @@ actual media and intended content separately.
   Preserve usage, citations, tool outputs and incomplete state before projecting
   a short result. Hosted shell and Code Interpreter run in their own environments.
   Uploaded API skills are separate resources. The catalogue supports uploading
-  a single ZIP or file, and version management. A custom function call is a
+  a single ZIP or file, and version management. For skill ZIP downloads,
+  the local check covers classic single-disk archives with stored or deflated
+  entries, matching headers, sizes and CRCs. The file and total expanded
+  data are each limited to 1 GiB. Unsupported archives (including ZIP64)
+  require separate review. Archive integrity says nothing about the safety
+  of instructions in the files. A custom function call is a
   request to the caller. Resolve it against the tools and permissions for the
   current task and associate the result with its call ID.
   [Tools](https://developers.openai.com/api/docs/guides/tools) · [API skills](https://developers.openai.com/api/docs/guides/tools-skills)
@@ -682,7 +695,10 @@ Use a fresh `.pcm` destination. Legatus requests signed 16-bit little-endian
 audio completion and a successful final response before publishing. The
 local limits are 32,000 UTF-8 bytes of text and 16 MiB of audio. A disconnect,
 duplicate event or incompatible format can leave a billable attempt without
-a published file. Reconcile before retrying. Play back the result, check the
+a published file. Check the acknowledged session, voice and response
+against the request. If finalization crosses the deadline inspect
+`mediaDeadline` and the destination before retrying. Late publication may
+already have succeeded. Play back the result, check the
 wording and disclose synthetic speech to listeners. Offline protocol tests
 cannot confirm live model access or verbatim reproduction.
 [Realtime events](https://developers.openai.com/api/docs/guides/realtime-conversations)
@@ -702,7 +718,9 @@ or video in Responses, use a supported user input part, for example
 `{"type":"input_audio","file_id":"file_example"}`. Pair `input_video_reference`
 with `video_read` using the same execution mode. Budget decoded audio and
 tool results as well as upload bytes. Inspect `receipt.toolEvidence` for
-call IDs, intervals, frame ordering and missing results. A sampled range
+call IDs, intervals, frame ordering and missing results. Inspect each
+`videoCalls` entry for a mismatched source, execution mode or duration.
+Absent source metadata cannot independently confirm a match. A sampled range
 cannot prove complete video coverage. Unqualified media combinations remain
 outside the selective Batch retry exporter.
 

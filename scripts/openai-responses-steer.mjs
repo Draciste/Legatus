@@ -1,3 +1,4 @@
+import {observeSettings} from './openai-response-context.mjs';
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -92,10 +93,43 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
     let checkpoint, socket, result, original, continuation, sentInput;
     const originalContent = trackResponseContent(), continuationContent = trackResponseContent();
     function observeContent(event) {
-        if (receipt.originalResponseId && (event.response_id === receipt.originalResponseId ||
-            !event.response_id && !original && !receipt.continuationResponseId)) originalContent.observe(event);
-        if (receipt.continuationResponseId && (event.response_id === receipt.continuationResponseId ||
-            !event.response_id && original && !continuation)) continuationContent.observe(event);
+        const id=event.response?.id ?? event.response_id;
+        if (event.response?.id!=null && event.response_id!=null && event.response.id!==event.response_id)
+            throw fail('conflicting_stream_identity');
+        const primary=id!=null ? id===receipt.originalResponseId : !original && !receipt.continuationResponseId;
+        const secondary=id!=null ? id===receipt.continuationResponseId : original && !continuation;
+        const lane=primary && receipt.originalResponseId?'original':secondary && receipt.continuationResponseId?'continuation':undefined;
+        if (!lane) {
+            if (event.response || id!=null) throw fail('unbound_stream_response');
+            return;
+        }
+        (primary?originalContent:continuationContent).observe(event);
+        if (!event.response) return;
+        if (['response.created','response.in_progress'].includes(event.type) &&
+            (event.response.error!=null || event.response.incomplete_details!=null ||
+            (event.response.status!=null && !['queued','in_progress'].includes(event.response.status)))) {
+            receipt.nextStep='review';
+            receipt.steerProgressIssue=lane;
+            throw fail('response_progress_conflict');
+        }
+        const settings=receipt[lane+'Settings']??={};
+        observeSettings(settings,{model:request.response.model,store:receipt.storeRequested,
+            conversation:null,previous_response_id:primary?request.response.previous_response_id??null:receipt.originalResponseId},
+            event.response);
+        if (settings.storeVerification==='conflicting') {
+            receipt.storeVerification='conflicting';
+            if(typeof settings.storeObserved==='boolean') receipt.storeObserved=settings.storeObserved;
+        }
+        if(settings.historyIssue)receipt.historyIssue??=settings.historyIssue;
+        if(['conflicting','invalid','different-identifier'].includes(settings.modelVerification))
+            receipt.steerModelReview=true;
+        if (settings.storeVerification==='conflicting' || settings.historyIssue || receipt.steerModelReview)
+            receipt.nextStep='review';
+    }
+    function settingsIssue(lane) {
+        const s=receipt[lane+'Settings'];
+        return s?.storeVerification==='conflicting'?'response-storage-conflict':
+            s?.historyIssue??(['conflicting','invalid','different-identifier'].includes(s?.modelVerification)?'response-model-review':undefined);
     }
     const warnings = [];
     const record = async (phase, bestEffort = true) => {
@@ -135,7 +169,12 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
             original = responseResult;
             receipt.originalStatus = original.status;
             receipt.originalStreamContent = originalContent.verify(original, false);
-            receipt.originalOutputIssue = responseOutputIssue(original) ?? receipt.originalStreamContent.reason;
+            receipt.originalOutputIssue = responseOutputIssue(original) ?? receipt.originalStreamContent.reason ?? settingsIssue('original');
+            if (original.status!=='completed' && !(original.status==='incomplete' &&
+                original.incomplete_details?.reason==='steered' && original.error==null)) {
+                receipt.originalOutputIssue??='unexpected-original-outcome';
+                receipt.nextStep='review';
+            }
             receipt.originalUsageIssue = responseUsageIssue(original.usage);
             await record('original_terminal');
         };
@@ -168,6 +207,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                 bytes += Buffer.byteLength(JSON.stringify(event));
                 if (bytes > 64 * 1024 * 1024) throw fail('steer_stream_limit');
                 if (terminalTypes.has(event?.type) && laneMatches(event) && event.response?.id === receipt.originalResponseId) {
+                    observeContent(event);
                     await observeOriginal(terminalResponse(event));
                     break;
                 }
@@ -186,6 +226,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                     socket.deliverLocal(event);
                     continue;
                 }
+                if(settingsIssue('original')) throw fail('original_settings_conflict');
                 socket.send(JSON.stringify({ type: 'response.steer', previous_response_id: receipt.originalResponseId,
                     input }), () => { receipt.steerDispatch = 'attempted'; sentInput = normalizedInput(input); }, true);
                 continue;
@@ -198,14 +239,16 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                 if (original || !socket.hasPendingEvents()) break;
                 continue;
             }
-            observeContent(event);
+            if (event.type !== 'response.created') observeContent(event);
             if (event.type === 'response.created') {
                 const id = event.response?.id;
                 if (!validId(id, 'resp_') || event.response.object !== 'response') throw fail('invalid_response_identity');
                 if (!receipt.originalResponseId) {
                     if (!matchesParent(event.response, originalParent)) throw fail('unexpected_original_parent');
                     receipt.originalResponseId = id;
+                    observeContent(event);
                     await record('original_observed');
+                    if (settingsIssue('original')) throw fail('original_settings_conflict');
                     if (scheduled !== undefined) socket.deliverLocal({ [control]: scheduled });
                     else Promise.resolve().then(receiveSteer).then(
                         steer => socket.deliverLocal({ [control]: steer }),
@@ -216,6 +259,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                         throw fail('unexpected_continuation_identity');
                     }
                     receipt.continuationResponseId = id;
+                    observeContent(event);
                     await record('continuation_observed');
                 }
                 await emit({ kind: 'event', event });
@@ -281,7 +325,7 @@ export async function runSteeredResponse(client, invocation, emit, receiveSteer)
                     continuation = responseResult;
                     receipt.continuationStatus = continuation.status;
                     receipt.continuationStreamContent = continuationContent.verify(continuation, false);
-                    receipt.continuationOutputIssue = responseOutputIssue(continuation) ?? receipt.continuationStreamContent.reason;
+                    receipt.continuationOutputIssue = responseOutputIssue(continuation) ?? receipt.continuationStreamContent.reason ?? settingsIssue('continuation');
                     receipt.continuationUsageIssue = responseUsageIssue(continuation.usage);
                     await record('continuation_terminal');
                     result = { outcome: receipt.continuationOutputIssue ? 'continuation-output-unverified' :

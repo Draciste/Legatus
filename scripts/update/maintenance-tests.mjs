@@ -11,6 +11,7 @@ import {
   realpath,
   readFile,
   copyFile,
+  cp,
   symlink,
   chmod
 } from 'node:fs/promises';
@@ -345,6 +346,7 @@ function fixtureStage(failure) {
         [product.updater + '/contract.json']: JSON.stringify({ ...contract, state: v === '0.3.4' ? 999 : 1 })
       },
       hashes = {};
+    if (failure === 'legacy') delete files[product.updater + '/cli.mjs'];
     for (const [n, b] of Object.entries(files)) {
       const f = path.join(d, n);
       await mkdir(path.dirname(f), { recursive: true });
@@ -431,7 +433,7 @@ test('managed verification rejects changed bytes before startup and accepts rest
 test('bootstrap verifies legacy releases without an SDK validator and without network access', async (t) => {
   const home = await fixtureHome(t);
   const boot = path.join(home, 'bootstrap');
-  for (const name of ['process.mjs', 'package-lock.json']) {
+  for (const name of ['process.mjs', 'package.json', 'package-lock.json', 'verifier-files.json', 'verifier-cache.mjs']) {
     await copyFile(path.join(codeDir, name), path.join(boot, name));
   }
   const { probeEntries: bootProbe } = await import(pathToFileURL(path.join(boot, 'process.mjs')).href);
@@ -449,6 +451,18 @@ test('bootstrap verifies legacy releases without an SDK validator and without ne
   await writeFile(path.join(libs, '.ready'), 'wrong-lock-digest');
   assert.equal((await bootProbe(installed, '0.1.8')).mcp.code, 'MCP_VALIDATOR_UNAVAILABLE');
   await writeFile(path.join(libs, '.ready'), hash);
+  assert.equal((await bootProbe(installed, '0.1.8')).mcp.code, 'MCP_VALIDATOR_UNAVAILABLE');
+  const { unlink } = await import('node:fs/promises');
+  await unlink(path.join(libs, 'node_modules'));
+  for (const file of ['package.json', 'package-lock.json'])
+    await copyFile(path.join(boot, file), path.join(libs, file));
+  for (const name of ['ajv', 'fast-deep-equal', 'fast-uri', 'json-schema-traverse', 'require-from-string'])
+    await cp(path.join(source, product.runtime, 'node_modules', name), path.join(libs, 'node_modules', name), { recursive: true });
+  const ajv = path.join(libs, 'node_modules', 'ajv', 'dist', 'ajv.js');
+  const valid = await readFile(ajv);
+  await writeFile(ajv, Buffer.alloc(valid.length));
+  assert.equal((await bootProbe(installed, '0.1.8')).mcp.code, 'MCP_VALIDATOR_UNAVAILABLE');
+  await writeFile(ajv, valid);
   const direct = await bootProbe(installed, '0.1.8');
   assert.equal(direct.ok, true, JSON.stringify(direct));
   assert.equal(direct.mcp.statusCall, 'unavailable-in-this-release');
@@ -1251,4 +1265,91 @@ test('SDK qualification requires the same runtime and all distinct offline cases
     assert.throws(()=>checkQualification(version,doctor,{...smoke,...delta}),{code:'SDK_QUALIFICATION_FAILED'});
   for(const delta of [{ready:'true'},{actionCount:0},{liveWebSocket:false},{responsesWebSocketPilot:false}])
     assert.throws(()=>checkQualification(version,{...doctor,...delta},smoke),{code:'SDK_QUALIFICATION_FAILED'});
+});
+
+test('conditional rollback identifies the direction and rejects stale selection without a second switch',async t=>{
+  const home=await fixtureHome(t),stage=fixtureStage();
+  await seed(home,stage);
+  await activate(home,'0.3.2',{stage,smoke:goodSmoke});
+  const options={expect:'0.3.2',selection:(await marker(home)).selectionId,smoke:goodSmoke};
+  const down=await rollback(home,options);
+  assert.deepEqual([down.from,down.to,down.direction,down.rollbackHold],['0.3.2','0.3.1','downgrade',true]);
+  const stored=await marker(home),last=await readFile(journalAt(home));
+  assert.equal(down.selectionId,stored.selectionId);
+  assert.ok(down.selectionId);
+  await assert.rejects(rollback(home,options),{code:'SELECTION_CHANGED'});
+  assert.deepEqual(await marker(home),stored);
+  assert.deepEqual(await readFile(journalAt(home)),last);
+  const up=await rollback(home,{smoke:goodSmoke,expect:'0.3.1',selection:stored.selectionId});
+  assert.deepEqual([up.from,up.to,up.direction,up.rollbackHold],['0.3.1','0.3.2','upgrade',true]);
+  await assert.rejects(rollback(home,options),{code:'SELECTION_CHANGED'});
+  assert.equal((await marker(home)).active,'0.3.2');
+  const args=parse(['rollback','--expect','0.3.2','--selection',up.selectionId]);
+  assert.equal(args.opts.selection,up.selectionId);
+  assert.throws(()=>parse(['rollback','--selection','../other']));
+  assert.throws(()=>parse(['rollback','--expect','bad']));
+});
+
+test('plan distinguishes series compatibility, mode, selection and a rollback hold',async t=>{
+  const {ctx,run}=await offerFixture(t);
+  const notify=await run('plan');
+  assert.equal(notify.seriesEligible,true);
+  assert.equal(notify.automaticAllowed,false);
+  assert.equal(notify.automaticBlock,'mode-not-auto');
+  await run('configure','--mode','auto');
+  const yes=await run('plan');
+  assert.equal(yes.automaticAllowed,true);
+  assert.equal(yes.automaticBlock,null);
+  await atomic(path.join(ctx.managed,'managed.json'),{...await marker(ctx.managed),selectionId:'prior-123',rollbackHold:true});
+  const held=await run('plan');
+  assert.equal(held.selectionId,'prior-123');
+  assert.deepEqual([held.seriesEligible,held.automaticAllowed,held.automaticBlock,held.automaticSeries],[true,false,'held-after-rollback',false]);
+  assert.equal(held.versions.running,ctx.local);
+  assert.equal(held.versions.selected,ctx.local);
+  assert.equal(held.versions.latestObserved,'1.2.4');
+  assert.equal(held.versions.lastSucceededAt,held.lastSuccess);
+  assert.equal((await run('tick')).active,ctx.local);
+});
+
+test('standalone bootstrap handles a release without an updater or a sibling watch module', async t => {
+  const {bootstrapFiles} = await import('./managed.mjs');
+  const home = await fixtureHome(t);
+  const boot = path.join(home, 'bootstrap');
+  await mkdir(path.join(boot, 'portable-node'));
+  for(const name of bootstrapFiles) await copyFile(path.join(codeDir, name), path.join(boot, name));
+  await activate(home, '0.1.8', { initial: true, stage: fixtureStage('legacy'), smoke: goodSmoke });
+  // This parent is outside the installation. Loading anything from it is a bug.
+  await writeFile(path.join(home,'openai-watch.mjs'), 'throw Error("untrusted parent")');
+  const report = JSON.parse(await run(process.execPath,[path.join(home, 'launch.mjs'), 'update','status']));
+  assert.equal(report.versions.selected,'0.1.8');
+  assert.equal(report.modelWatch.unavailable,'legacy-manager');
+  assert.equal(report.fundingDiscovery,null);
+});
+
+test('npm success with no portable Node cannot publish a ready marker or replace a prior cache', async t => {
+  const {ensurePackage} = await import('./verifier-cache.mjs');
+  const from = path.join(codeDir,'portable-node');
+  const hash = digest(await readFile(path.join(from,'package-lock.json')));
+  const dest = path.join(await temp(t),'libraries','selected');
+  let calls = 0, executions = 0;
+  const opts = { from, hash, dest, portable: 'node-linux-x64',
+    ci: async (place, flags) => {
+      assert.equal(flags.optional,true);
+      calls++;
+      await mkdir(path.join(place,'node_modules'));
+    }, run: async () => { executions++; } };
+  await assert.rejects(ensurePackage(opts),{code:'VERIFIER_INCOMPLETE'});
+  assert.deepEqual(await readdir(path.dirname(dest)),[]);
+  await mkdir(dest);
+  for (const name of ['package.json','package-lock.json']) await copyFile(path.join(from,name),path.join(dest,name));
+  await writeFile(path.join(dest,'.ready'),hash);
+  await writeFile(path.join(dest,'prior'),'still here');
+  await assert.rejects(ensurePackage(opts),{code:'VERIFIER_INCOMPLETE'});
+  await assert.rejects(ensurePackage({...opts,portable:'node-some-unsupported-arch'}),{code:'VERIFIER_PLATFORM'});
+  assert.equal(calls,2);
+  assert.equal(executions,0);
+  assert.equal(await readFile(path.join(dest,'prior'),'utf8'),'still here');
+  assert.deepEqual(await readdir(path.dirname(dest)),['selected']);
+  await assert.rejects(ensurePackage({...opts,hash:'x'}),/manifest or lock mismatch/);
+  assert.equal(calls,2);
 });

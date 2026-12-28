@@ -122,11 +122,28 @@ Point the AI host at the stable `SKILL.md` and the MCP command `node /absolute/p
 
 `auto` is opt-in. It checks release identity, compatibility, the current source inventory, the candidate CLI and an MCP handshake before changing the active version. Within 0.x it follows patch releases in the same minor series. Later major series stay separate. A pin limits the selected version. Rollback rechecks a retained release and pauses automatic reactivation until `configure --unpin` or an explicit successful forward switch. Running clients keep their release. To recover work through a previously qualified version, use `node launch.mjs --release X.Y.Z cli …` or `mcp …`.
 
+For a guarded rollback, read `active` and `selectionId` from `update status`.
+Pass both to `node launch.mjs update rollback --expect X.Y.Z --selection ID`.
+The check runs while holding the installation lock. If the selection changed,
+review the new status. An unguarded rollback swaps the active and previous
+versions, so repeating it can reverse the first switch. Inspect `from`, `to`,
+`direction` and the new `selectionId` after a successful switch.
+
+For an update plan, `seriesEligible` considers versions only. Use
+`automaticAllowed` and `automaticBlock` for the actual policy decision.
+A rollback hold, pin or notification mode can keep an eligible release inactive.
+
 Checkpoints and supplied result paths stay with their owner. Candidate qualification uses the local SDK fixture and an MCP handshake. It does not submit an OpenAI task. During a first installation, the candidate can identify its running version while returning `clientObservation.selection: "no-active-release"`. The installer verifies the selected CLI and MCP again through the stable launcher. Existing PowerShell-selected SDKs retain their runtime installer and settings.
 
 ## Trust, recovery and tools
 
 The update client fetches the named ZIP and manifest over HTTPS and verifies GitHub’s immutable release attestation, signer, signed timestamp, repository ID, tag object, commit and asset digests. Extraction checks every listed file and rejects duplicate, missing, oversized or nonportable entries. The old selection stays available after an interrupted download, failed candidate test or incompatible state contract. A private npm lock selects the verifier libraries. On older Node.js the apply operation can install a pinned verifier-only Node in user storage. Set `LEGATUS_VERIFIER_NODE` to an absolute compatible local Node if desired, for example on a musl system. The application keeps its original Node. The bundled GitHub TUF bootstrap root comes from [GitHub CLI](https://github.com/cli/cli/blob/529111a21612ff1e29dc45e567a157df24e0e243/pkg/cmd/attestation/verification/embed/tuf-repo.github.com/root.json). [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+
+Before reusing a private verifier, Legatus checks locked package files and
+the required exports or runtime. A marker alone cannot validate a cache.
+Explicit preparation can rebuild a damaged cache under the install lock.
+Maintainers regenerate the file inventory with `scripts/verifier-inventory.py`
+from the exact locked npm archives and review the resulting changes.
 
 ### If installation, a restart or reconnection looks incomplete
 

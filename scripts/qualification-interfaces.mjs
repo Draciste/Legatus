@@ -20,8 +20,11 @@ export function compareInterfaces(){
     }
     function run(command,args,input){
         const p=spawnSync(command,args,{cwd,input,encoding:'utf8',env,timeout:60000,maxBuffer:8*1024*1024,windowsHide:true});
-        assert.ifError(p.error);
-        assert.equal(p.status,0,p.stderr.slice(0,200));
+        assert.ifError(p.error && new Error(p.error.code==='ETIMEDOUT'
+            ? command+' exceeded the 60 second interface probe timeout.'
+            : command+' interface probe could not start: '+p.error.code,{cause:p.error}));
+        if (p.signal) throw Error(command+' interface probe stopped by '+p.signal);
+        assert.equal(p.status,0,command+' exited '+p.status+': '+p.stderr.slice(0,200));
         return p.stdout.replace(/^\uFEFF/,'');
     }
     const actions=measure('module',()=>JSON.parse(JSON.stringify(operationCatalog())));

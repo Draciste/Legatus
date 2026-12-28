@@ -16,7 +16,11 @@ node scripts/openai-workbench.mjs judges.review references/judgments.json
 ```
 
 You should see a supported finding, two matching answers in reverse order,
-one gain alongside one loss, and two shared errors with a missing reference.
+one gain alongside one loss, and two shared errors with two missing references.
+Of five rows, three have matching binary decisions. Both reviewed agreements
+(`one` and `three`) disagree with their reference. The other agreement (`two`)
+and the nonbinary row (`five`) have no reference. Some strata are unsampled,
+so these counts do not give a point estimate for the whole population.
 Exit zero means the command produced an assessment. Inspect the JSON even
 on success. Invalid inputs can give a nonzero exit. Never submit another job
 just because an answer fails a check. The read-only MCP can discover these

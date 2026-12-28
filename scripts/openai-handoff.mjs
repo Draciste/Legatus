@@ -2,6 +2,8 @@
 // independent, immutable sequence numbers. A new process can finish a stopped
 // writer. A compact completion marker keeps the slot reserved permanently.
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {isDeepStrictEqual} from 'node:util';
 import {lstatSync,unlinkSync} from 'node:fs';
 import {lstat,readFile} from 'node:fs/promises';
 import {parseApiJson} from './openai-json.mjs';
@@ -35,19 +37,42 @@ export async function trackStage(tmp,handle){
 
 // A damaged installation may have no updater. Keep the durable read path
 // self-contained even when qualifying that partial installation.
-async function compact(file,marker){
+async function compact(file,decision,hash){
+    const marker={index:decision.index,done:true,digest:decision.digest};
     const tmp=path.join(path.dirname(file),randomUUID()+'.tmp');
-    const handle=await open(tmp,'wx',0o600);
-    let release;
+    const unchanged=row=>row?.index===marker.index&&row.digest===marker.digest&&
+        Object.keys(row).length===3&&Array.isArray(row.records)&&hash(row.records)===marker.digest;
+    let handle,release;
     try{
+        handle=await open(tmp,'wx',0o600);
         try{release=await trackStage(tmp,handle);await handle.writeFile(JSON.stringify(marker));await handle.sync();}finally{await handle.close();}
-        await rename(tmp,file);
+        // A concurrent Windows reader can briefly block replacement. Only
+        // retry this local marker, and only while our original decision is
+        // still present. Another writer can complete it during the backoff.
+        const backoff=[6,12,24,48,96];
+        for(let attempt=0;;attempt++){
+            const current=await existing(file,6*1024*1024);
+            if(isDeepStrictEqual(current,marker)) return;
+            if(!unchanged(current)) throw conflict();
+            try { await rename(tmp,file); return; }
+            catch(error){
+                if(attempt<backoff.length&&['EPERM','EBUSY'].includes(error.code)){
+                    await delay(backoff[attempt]);
+                    continue;
+                }
+                const last=await existing(file,6*1024*1024);
+                if(isDeepStrictEqual(last,marker)) return;
+                if(!unchanged(last)) throw conflict();
+                throw error;
+            }
+        }
     }catch(error){
-        await unlink(tmp).catch(()=>{});
-        // Another helper might already have finalized this exact decision.
-        const current=await existing(file,6*1024*1024);
-        if(current?.index!==marker.index||current?.done!==true||current?.digest!==marker.digest)throw error;
-    }finally{release?.();}
+        if(error.code==='HANDOFF_CONFLICT')throw error;
+        throw Object.assign(Error('Receipt publication is unconfirmed. Reconcile the original ID by read only. Do not resubmit.',{cause:error}),
+            {code:'HANDOFF_PENDING',localCode:error.code});
+    }finally{
+        try{if(handle)await unlink(tmp).catch(()=>{});}finally{release?.();}
+    }
 }
 
 export const conflict=()=>Object.assign(Error('Existing receipt conflicts with this handoff. Inspect the stored receipt before retrying.'),{code:'HANDOFF_CONFLICT'});
@@ -82,7 +107,11 @@ export async function commitRecords(dir,records,{hash,publishOnce,observe=()=>{}
     }
     async function finish(index,decision){
         if(!decision||decision.index!==index)throw Error('Invalid recovery journal.');
-        if(decision.done===true)return;
+        if(decision.done===true){
+            if(!/^[a-f0-9]{64}$/.test(decision.digest)||Object.keys(decision).length!==3)
+                throw Error('Invalid recovery marker.');
+            return;
+        }
         if(!validEntries(decision.records)||decision.digest!==hash(decision.records))
             throw Error('Invalid recovery transaction.');
         for(const {key,value} of decision.records){
@@ -91,7 +120,7 @@ export async function commitRecords(dir,records,{hash,publishOnce,observe=()=>{}
         }
         // Keep one name for every decision. Helpers can only materialize the
         // same immutable receipts and compact the same transaction.
-        await compact(file(index),{index,done:true,digest:decision.digest});
+        await compact(file(index),decision,hash);
     }
     for(let n=0;n<64;n++,lo++){
         if(lo)await finish(lo,await existing(file(lo),6*1024*1024));

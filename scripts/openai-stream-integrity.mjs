@@ -1,3 +1,5 @@
+import {wellFormed,visibleText,dictionary,urlTarget,encodedData,mediaUrl,videoShape} from './openai-media-values.mjs';
+export {visibleText,urlTarget,mediaUrl};
 import { rasterFormat, verifyImageStructure } from './openai-image-structure.mjs';
 import {createHash} from 'node:crypto';
 import { parseApiJson } from './openai-json.mjs';
@@ -505,19 +507,6 @@ export function responseOutputIssue(response, { allowReplayMessages = false } = 
 }
 
 
-const wellFormed = text => typeof text === 'string' && text.isWellFormed();
-export const visibleText = text => wellFormed(text) && /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\p{M}\u2800]/u.test(text);
-const dictionary = v => !!v && typeof v === 'object' && !Array.isArray(v);
-export const urlTarget = url => visibleText(url) && /^https?:\/\/[^/\\?#]/i.test(url) &&
-    !/[\p{White_Space}\p{Cc}\\]|%(?![\da-f]{2})/iu.test(url) && URL.canParse(url);
-function encodedData(value, allowBare=false) {
-    if (!visibleText(value)) return false;
-    const prefix = /^data:[\w.+-]+\/[\w.+-]+;base64,/i.exec(value);
-    if (!prefix && !allowBare) return false;
-    const raw = value.slice(prefix?.[0].length ?? 0);
-    return /^[A-Za-z0-9+/]+={0,2}$/.test(raw) && (raw.endsWith('=') ? raw.length%4===0 : raw.length%4!==1);
-}
-export const mediaUrl = v => urlTarget(v) || encodedData(v);
 export const inputPart = p =>
     p?.type==='input_audio' && (p.audio_url==null ? identified(p.file_id) : p.file_id==null && mediaUrl(p.audio_url)) ||
     p?.type==='input_video_reference' && (p.execution==='server' && identified(p.file_id) && p.video_id==null ||
@@ -581,8 +570,6 @@ const validResult = v => dictionary(v) && ['text','file_id','filename'].every(k 
     (v.score === undefined || Number.isFinite(v.score) && v.score >= 0 && v.score <= 1) &&
     (v.attributes == null || dictionary(v.attributes) && Object.values(v.attributes).every(x=>typeof x==='string' || typeof x==='boolean' || Number.isFinite(x))) && [v.text,v.file_id,v.filename].some(visibleText);
 const contentOutput = v => visibleText(v) || Array.isArray(v) && v.length > 0 && v.every(inputPart);
-const videoShape = o => dictionary(o) && Number.isFinite(o.duration_seconds) && o.duration_seconds>=0 && typeof o.has_audio==='boolean' &&
-    [o.width,o.height].every(n=>Number.isSafeInteger(n) && n>0) && (o.source_fps===undefined || Number.isFinite(o.source_fps) && o.source_fps>0);
 function returnedKind(item) {
     const bad = 'tool-unverified', good = 'structured';
     if (!identified(item.id)) return bad;
@@ -700,7 +687,7 @@ function hostedKinds(output){
         kinds.set(item,'tool-unverified');
         if(!identified(item.id)||!identified(key)&&!(search&&key===null)||
             execution!=='server'&&!(clock&&execution===undefined)||
-            (clock||type.startsWith('video_read_'))&&evidence.toolEvidence?.state!=='observed')continue;
+            (clock||type.startsWith('video_'))&&evidence.toolEvidence?.state!=='observed')continue;
         if(resultType){
             if(pending.has(key)||search&&(item.status!=='completed'||!Object.hasOwn(item,'arguments')))continue;
             if(type.startsWith('video_')&&(item.video_id!=null||item.file_id!=null&&!identified(item.file_id)))continue;

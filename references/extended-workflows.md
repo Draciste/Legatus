@@ -143,7 +143,12 @@ An unknown nested File size is allowed. If the metadata conflict, use
 `observedFileId` in the error receipt, PowerShell inventory or MCP `list_jobs`
 as a recovery lead. A single observed ID enables a follow-up metadata read.
 Conflicting IDs leave no specific read recommendation. `fileId` is set after
-the consistency checks pass.
+the consistency checks pass. An error in a successful HTTP envelope or its
+nested File can stop the transfer at any step. Preserve the checkpoint
+and reconcile the last confirmed step before repeating a part or upload.
+A past upload or file expiry raises `uploadClockWarning` or `fileClockWarning`.
+A nonempty status detail sets `fileStatusNotice` without copying the message
+into the checkpoint. Recheck the file's current availability before using it.
 
 **Upload compatibility.** Our earlier test of a matching MD5 returned HTTP 500
 `complete_upload_failed`. [OpenAI OpenAPI #597](https://github.com/openai/openai-openapi/issues/597)
@@ -257,7 +262,10 @@ $body = @{input=$task;conversation_key=$conversationKey}
 HTTP 202 acknowledges submission. Status returns progress or terminal state
 for the confirmed run ID. The API returns a ChatGPT conversation link for
 reading the actual answer under the applicable workspace permissions.
-A new or unrecognized state is preserved as `observedResourceStatus` with
+The 202 trigger receipt can omit status. Even a `completed` echo there
+confirms acceptance only. Check it with the separate run lookup. Invalid
+status data signals review while preserving the run ID. A new or unrecognized
+status token is preserved as `observedResourceStatus` with
 an unknown classification and a nonzero exit. Inspect it before deciding
 whether the run is pending or terminal. `completed` with an embedded error
 is an unverified observation. Local job inventory and MCP retain the run ID,

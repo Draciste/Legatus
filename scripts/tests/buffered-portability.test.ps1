@@ -45,6 +45,8 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     $Operation = 'Responses'
     $BatchAction = $null
     $tier = 'default'
+    $storeRequested = $null
+    $requestHistory = @{}
     $modelName = 'gpt-6.3-astra'
     $requestedWindow = '8h'
     $reported = '{"object":"response","id":"resp_fixture","status":"completed","output":[],"service_tier":"fast"}'
@@ -54,6 +56,39 @@ $helper = Join-Path $scripts 'openai-api.ps1'
     Assert-Equal (Write-LocalApiResult $reported @{} 'application/json' $null).receipt.tierVerification 'project-selected' 'Soonest can use the project tier'
     $requestedWindow = $tier = $modelName = $null
     $known = '{"object":"response","id":"resp_fixture","status":"completed","output":[]}'
+    $storeRequested = $false
+    $modelName = 'gpt-6.2-sol'
+    $goodScope = $known.Replace('[]','[],"model":"gpt-6.2-sol","store":false,"conversation":{"id":"conv_a"}')
+    $requestHistory = @{}
+    $unexpectedScope = $null
+    try { $null = Write-LocalApiResult $goodScope @{} 'application/json' $null }
+    catch { $unexpectedScope = $_.Exception.Data['OpenAiLocalApi'] }
+    Assert-Equal $unexpectedScope.historyIssue 'conversation-not-requested' 'A new independent request unexpectedly used an existing conversation.'
+    Assert-Equal $unexpectedScope.nextStep 'review' 'Review the response before reusing its output.'
+    $requestHistory = @{conversation='conv_a'}
+    $checkedScope = (Write-LocalApiResult $goodScope @{} 'application/json' $null).receipt
+    Assert-Equal $checkedScope.historyVerification 'matching' 'String and object conversation IDs agree.'
+    Assert-Equal $checkedScope.storeObserved $false 'The response confirmed disabled storage.'
+    $alias = (Write-LocalApiResult ($goodScope.Replace('sol','sol-2026-01-02')) @{} 'application/json' $null).receipt
+    Assert-Equal $alias.modelVerification 'different-identifier' 'Different model IDs must remain visible for alias review.'
+    Assert-Equal $alias.nextStep 'review' 'A different model calls for review.'
+    $missing = (Write-LocalApiResult $known @{} 'application/json' $null).receipt
+    Assert-Equal $missing.storeVerification 'not-reported' 'Missing storage echo is not a contrary claim.'
+    Assert-Equal $missing.historyVerification 'not-reported' 'Missing history echo is not a contrary claim.'
+    foreach ($row in @(
+        @($goodScope.Replace('false','true'),'storeVerification'),
+        @($goodScope.Replace('conv_a','conv_b'),'historyVerification'),
+        @($goodScope.Replace('{"id":"conv_a"}','null'),'historyVerification'),
+        @($goodScope.Replace('{"id":"conv_a"}','["conv_a"]'),'historyVerification')
+    )) {
+        $failure = $null
+        try { $null = Write-LocalApiResult $row[0] @{} 'application/json' $null } catch { $failure = $_.Exception.Data['OpenAiLocalApi'] }
+        Assert-Equal $failure[$row[1]] 'conflicting' 'The conflicting echo must reach the buffered receipt.'
+        Assert-Equal $failure.responseId 'resp_fixture' 'Conflicting evidence must preserve the response ID.'
+        Assert-Equal $failure.responseCompletion 'review-required' 'Conflicting evidence cannot confirm a completed output.'
+    }
+    $storeRequested = $modelName = $null
+    $requestHistory = @{}
     Assert-Equal (Write-LocalApiResult $known @{} 'application/json' $null).receipt.responseStatus 'completed' 'An empty output array is valid.'
     foreach ($fixture in @(
         @('{"type":"mcp_list_tools","id":"mcp_a","server_label":"catalog","tools":[{"name":"search","input_schema":{}}]}','structured'),
@@ -294,13 +329,14 @@ function Write-FixtureProgram([string]$Path, [string]$Source) {
 $temp = [IO.Directory]::CreateTempSubdirectory('legatus-buffered-test-').FullName
 $oldLocation = $PWD
 $environment = @{}
-foreach ($name in 'PATH', 'XDG_STATE_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_CLI_INPUT_MODE',
+foreach ($name in 'PATH', 'LEGATUS_NODE_EXECUTABLE', 'XDG_STATE_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_CLI_INPUT_MODE',
     'HTTPS_PROXY', 'SSL_CERT_FILE', 'CODEX_SECURITY_STATE_DIR', 'CODEX_SECURITY_PROJECT_CONFIG',
     'CODEX_CLI_PATH', 'LD_LIBRARY_PATH', 'BASH_ENV', 'NODE_OPTIONS', 'LEGATUS_BUFFERED_FIXTURE', 'LEGATUS_STATE_DIR') {
     $environment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
     $env:PATH = $temp
+    $env:LEGATUS_NODE_EXECUTABLE = $null
     $env:XDG_STATE_HOME = Join-Path $temp 'xdg state'
     $env:LEGATUS_BUFFERED_FIXTURE = $temp
     $env:OPENAI_API_KEY = $null
@@ -432,6 +468,12 @@ printf '%s\n' 'v22.1.0'
 
     Assert-Equal (Find-LegatusProgram 'openai') $openAi 'Unix did not resolve the fixture executable on PATH.'
     Assert-Equal (Get-LegatusNode) (Join-Path $temp 'node') 'Unix did not resolve Node on PATH.'
+    $env:LEGATUS_NODE_EXECUTABLE = Join-Path $temp 'missing-node'
+    $invalidNode = try { Get-LegatusNode } catch { $_.Exception.Message }
+    Assert-Equal $invalidNode 'LEGATUS_NODE_EXECUTABLE must name an existing absolute Node executable.' 'Invalid Node override was accepted.'
+    $env:LEGATUS_NODE_EXECUTABLE = $openAi
+    Assert-Equal (Get-LegatusNode) $openAi 'Explicit absolute Node override lost to PATH.'
+    $env:LEGATUS_NODE_EXECUTABLE = $null
     $inventory = & $helper -Operation Doctor -CheckReadiness
     Assert-Equal $inventory.readiness.cli.version '1.56.0' 'Doctor did not use an isolated CLI version probe.'
     Assert-Equal $inventory.readiness.node.version '22.1.0' 'Doctor did not probe the PATH Node executable.'

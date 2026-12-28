@@ -13,8 +13,11 @@ function Get-LegatusNode {
         return $env:LEGATUS_NODE_EXECUTABLE
     }
     if ($IsWindows) {
-        $installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'nodejs/node.exe'
-        if (Test-Path -LiteralPath $installed -PathType Leaf) { return $installed }
+        $base = [Environment]::GetFolderPath('ProgramFiles')
+        if ([IO.Path]::IsPathFullyQualified($base)) {
+            $installed = Join-Path $base 'nodejs/node.exe'
+            if (Test-Path -LiteralPath $installed -PathType Leaf) { return $installed }
+        }
     }
     $node = Find-LegatusProgram 'node'
     if (!$node) { throw 'Install Node.js 22 or later and make node available on PATH.' }
@@ -31,7 +34,9 @@ function Get-LegatusStateRoot {
         return [IO.Path]::GetFullPath($env:LEGATUS_STATE_DIR)
     }
     if ($IsWindows) {
-        return Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenAI/Legatus'
+        $base = [Environment]::GetFolderPath('LocalApplicationData')
+        if (![IO.Path]::IsPathFullyQualified($base)) { throw 'LocalApplicationData unavailable. Set LEGATUS_STATE_DIR to a private absolute directory.' }
+        return Join-Path $base 'OpenAI/Legatus'
     }
     $profileDirectory = [Environment]::GetFolderPath('UserProfile')
     if (![IO.Path]::IsPathFullyQualified($profileDirectory)) { throw 'Could not resolve the user profile directory.' }

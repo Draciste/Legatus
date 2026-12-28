@@ -153,13 +153,14 @@ test('lifecycle and tool evidence preserve the boundary between absent and confi
 test('Realtime speech publishes only complete audio from the matching response',async t=>{
     const dir=await mkdtemp(join(tmpdir(),'legatus-řeč-'));
     t.after(()=>rm(dir,{recursive:true,force:true}));
-    for(const mode of ['failed','other','replayed','dropped','ok']){
+    for(const mode of ['failed','other','replayed','dropped','early-voice','late-voice','both-voice','late-model',
+        'bound','bad-item','bad-mode','array-like','error','late-expiry','matching','ok']){
         const outputFile=join(dir,mode+'.pcm'), sent=[];
         const request={model:'gpt-realtime-2.1-mini',voice:'marin',input:'Řeč 日本語'};
         class Socket extends EventTarget{
             constructor(){
                 super();
-                setImmediate(()=>this.frame('session.created',{session:{model:request.model,id:'s'}}));
+                setImmediate(()=>this.frame('session.created',{session:{model:request.model,id:'s',...(mode==='late-expiry'?{expires_at:1}:{})}}));
             }
             close(){}
             frame(type,body){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type,event_id:'e_'+type.replaceAll('.','_'),...body})}));}
@@ -167,22 +168,43 @@ test('Realtime speech publishes only complete audio from the matching response',
                 sent.push(JSON.parse(text));
                 const response={id:'r',audio:{output:{format:{type:'audio/pcm',rate:24000}}}};
                 const link={response_id:mode==='other'?'other':'r',item_id:'i',output_index:0,content_index:0};
-                this.frame('response.created',{response});
+                const first=structuredClone(response);
+                if(mode==='early-voice'||mode==='both-voice')first.audio.output.voice='ash';
+                if(mode==='matching')first.audio.output.voice=request.voice;
+                this.frame('response.created',{response:first});
+                if(mode==='bad-item')this.frame('response.output_item.added',{response_id:'r',output_index:0,item:{id:'another',type:'message'}});
+                if(mode==='matching')this.frame('response.output_item.added',{response_id:'r',output_index:0,item:{id:'i',type:'message'}});
                 this.frame('response.output_audio.delta',{...link,delta:'AQI='});
                 if(mode==='replayed')this.frame('response.output_audio.delta',{...link,delta:'AQI='});
                 this.frame('response.output_audio.done',link);
                 if(mode==='dropped')return this.dispatchEvent(new Event('close'));
+                if(mode==='late-voice'||mode==='both-voice')response.audio.output.voice='cedar';
+                if(mode==='matching')response.audio.output.voice=request.voice;
+                if(mode==='late-model')response.model='other';
+                if(mode==='bound')response.conversation_id='conv_actual';
+                if(mode==='error')response.error={code:'bad'};
+                if(mode==='bad-mode')response.output_modalities=['text'];
+                const item={id:'i',status:'completed',type:'message',role:'assistant',content:[{type:'output_audio'}]};
                 this.frame('response.done',{response:{...response,status:mode==='failed'?'failed':'completed',
-                    output:[{id:'i',status:'completed',type:'message',role:'assistant',content:[{type:'output_audio'}]}]}});
+                    output:mode==='array-like'?{0:item,length:1}:[item]}});
             }
         }
         const result=await exercise({action:'realtime.speech',request,outputFile},null,Socket);
-        assert.equal(sent.length,1,JSON.stringify(result.last));
-        assert.equal(sent[0].response.input[0].content[0].text,request.input);
-        assert.equal(result.code,mode==='ok'?0:1,JSON.stringify(result.last));
-        if(mode==='ok'){
+        assert.equal(sent.length,mode==='late-expiry'?0:1,JSON.stringify(result.last));
+        if(sent.length){
+            assert.equal(sent[0].response.input[0].content[0].text,request.input);
+            assert.equal(sent[0].response.audio.output.voice,request.voice);
+            assert.equal(sent[0].response.conversation,'none');
+        }
+        const accepted=['ok','matching'].includes(mode);
+        assert.equal(result.code,accepted?0:1,mode+' '+JSON.stringify(result.last));
+        if(mode.endsWith('-voice'))assert.equal(result.last.receipt.speechSettings.issue,'voice-mismatch');
+        if(mode==='bound')assert.equal(result.last.receipt.speechSettings.issue,'conversation-conflict');
+        if(accepted){
+            assert.equal(result.last.receipt.speechSettings.reported.voice,mode==='ok'?'not-reported':'matching');
             assert.equal(result.last.data.verbatimVerified,false);
             assert.deepEqual([...await readFile(outputFile)],[1,2]);
+            await rm(outputFile);
         } else assert.deepEqual(await readdir(dir),[]);
     }
 });
@@ -263,4 +285,12 @@ test('schema assertions distinguish structural mismatches from unresolved keywor
     assert.equal(run('{"ok":true}',{anyOf:[]}),'unsupported');
     assert.equal(run(null),'refused');
     assert.equal(run('{"ok":true,"ok":false}'),'invalid-or-unverified-json');
+});
+
+test('transcript comparison preserves case of measured quantities across SI prefixes and scripts',()=>{
+    for(const symbol of ['Ω','N','eV','bar','V','Wh','Hz','Pa','C','F','Wb','H','K','Bq','Sv','Gy','T']){
+        for(const n of ['1 ','٢ ','3.5'])assert.equal(transcriptMatches(n+'m'+symbol,n+'M'+symbol),false,n+symbol);
+    }
+    assert.equal(transcriptMatches('Žlutý   ČAS.', 'žlutý čas'.normalize('NFD')),true);
+    assert.equal(transcriptMatches('1   mΩ', '1 mΩ'),true);
 });

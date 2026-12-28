@@ -25,6 +25,9 @@ if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select a filesystem working di
 if ($Action -eq 'Submit') {
     $requestedExecution = $null
     $requestJson = ConvertTo-OpenAiDelegationRequest $Request ([ref]$requestedExecution)
+    $doc = [Text.Json.JsonDocument]::Parse($requestJson)
+    try { $schemaDigest = Get-OpenAiStrictSchemaDigest $doc.RootElement } finally { $doc.Dispose() }
+    if ($schemaDigest -eq 'invalid') { throw 'A strict response requires an object schema.' }
     $stableText = if ($StableInstructionsPath) {
         Read-OpenAiStableInstructions $StableInstructionsPath
     } else { '' }
@@ -301,6 +304,7 @@ function Show-Current([string]$State, $Submitted = $false) {
         $State = 'local_result_pending'
     }
     $outputVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Output' }
+    $checks = if ($verifiedPath) { Get-OpenAiQueueChecks $current $fileResult } else { @{ schema=$null; reasons=@() } }
     $reviewTools = $verifiedPath -and @($fileResult.receipt['responseOutputKinds'] |
         Where-Object { $_ -cin 'tool-unverified','tool-pending','tool-failed','approval-required','tool-call' }).Count -gt 0
     $usageVerification = if ($verifiedPath) { Get-OpenAiResponseVerification $fileResult.receipt 'Usage' }
@@ -326,6 +330,17 @@ function Show-Current([string]$State, $Submitted = $false) {
             observedAt = if ($observed) { $current['executionObservedAt'] }
         }
     }
+    $failedRead = $current['retrievalFailure']
+    $identityIssue = $failedRead -is [Collections.IDictionary] -and $failedRead['category'] -ceq 'resource_identity'
+    $reasons = @(
+        $checks.reasons
+        if ($identityIssue) { 'resource-identity' }
+        elseif ($failedRead) { 'retrieval-failed' }
+        if ($current['storageVerification'] -eq 'conflicting') { 'storage-conflict' }
+        if ($State -eq 'terminal_observation_conflict') { 'status-conflict' }
+        if ($execution -and ($execution.parameterComparison.model -eq 'different' -or
+            $execution.parameterComparison.reasoningEffort -eq 'different')) { 'execution-conflict' }
+    )
     [pscustomobject]@{
         pool = $Pool; state = $State; submitted = $Submitted
         attempt = $current.attempt; responseId = $current.responseId
@@ -351,20 +366,27 @@ function Show-Current([string]$State, $Submitted = $false) {
             ,@($fileResult.receipt['responseOutputKinds'])
         }
         nextStep = if ($State -in 'terminal','existing_work' -and $current.state -eq 'terminal' -and $current.responseStatus -ceq 'completed' -and $resultState -eq 'verified' -and
-            !$reviewTools -and !$current.providerError -and $outputVerification -and $outputVerification.state -ceq 'verified' -and
+            !$reasons.Count -and !$reviewTools -and !$current.providerError -and $outputVerification -and $outputVerification.state -ceq 'verified' -and
             (!$usageVerification -or $usageVerification.state -cne 'unverified') -and $execution -and
             $execution.parameterComparison.model -ceq 'exact-match' -and
             (!$execution.requested['reasoningEffort'] -or $execution.parameterComparison.reasoningEffort -ceq 'exact-match')) { 'inspect-output' }
             elseif ($execution -and $execution.phase -in 'running','accepted-queued' -and
                 $execution.parameterComparison.model -cne 'different' -and $execution.parameterComparison.reasoningEffort -cne 'different') { 'monitor' }
             else { 'review' }
+        schemaVerification = $checks.schema
+        reviewReasons = $reasons
         responseOutputVerification = $outputVerification
         responseUsageVerification = $usageVerification
         retrievalFailure = $current['retrievalFailure']
         next = if ($State -eq 'local_result_pending') { 'Recover the saved Response by ID using Status after resolving the local destination.' }
             elseif ($State -eq 'review_storage') { 'The provider reported conflicting storage evidence. Check the same Response or reconcile the original attempt before any new submission.' }
             elseif ($State -eq 'local_result_unverified') { 'Retain the identity-only result for review. After moving that copy aside, use Status to retrieve the same Response by its saved ID.' }
+            elseif ($identityIssue) { 'The retrieved record did not verify the original Response ID. Reconcile this attempt with Status before submitting anything else.' }
+            elseif ($State -eq 'terminal_observation_conflict') { 'Review the conflicting terminal status against the original Response ID. Do not replay.' }
+            elseif ($State -eq 'retry_retrieval') { 'Check the retrieval failure and retry Status on the same Response ID. Do not resubmit.' }
             elseif ($State -eq 'review_retrieval') { 'Review the effective project, authorization and Response availability, then use Status on the same attempt.' }
+            elseif ($reasons -ccontains 'execution-conflict') { 'Check the observed model and reasoning against the original request before continuing.' }
+            elseif ($checks.reasons.Count) { 'Review the recorded decision, schema and output on the same Response. Do not replay automatically.' }
             elseif ($reviewTools) { 'Review tool outcomes or approvals in the saved result before continuing. Do not replay automatically.' }
             elseif (($outputVerification -and $outputVerification.state -eq 'unverified') -or
                 ($usageVerification -and $usageVerification.state -eq 'unverified')) {
@@ -383,7 +405,14 @@ function Read-KnownResponse {
         if (!$wire) {
             $failure = $_.Exception.Data['OpenAiLocalAgents']
             $status = if ($failure) { $failure['httpStatus'] }
-            $category = if ($status -in 401,403,404,410) { 'access_or_availability_review' }
+            $source = if ($failure) { $failure['receipt'] }
+            $binding = if ($source -is [Collections.IDictionary] -and $source['action'] -ceq 'responses.retrieve') {
+                if ($null -eq $status) { $status = $source['httpStatus'] }
+                $source['resourceVerification']
+            }
+            $category = if ($binding -is [Collections.IDictionary] -and
+                $binding['reason'] -cin 'unexpected-id','unverified-resource') { 'resource_identity' }
+                elseif ($status -in 401,403,404,410) { 'access_or_availability_review' }
                 elseif ($failure) { Get-OpenAiQuotaCategory $failure['apiCode'] $failure['apiType'] $status }
             $current['retrievalFailure'] = @{
                 category = if ($category) { $category } else { 'retryable_or_unclassified' }
@@ -392,7 +421,7 @@ function Read-KnownResponse {
             }
             try { Save-Current } catch { $current['observationPersistence'] = 'reconcile-local-state' }
             Write-Warning 'Could not retrieve the known Response. Its local record is retained.'
-            return (Show-Current $(if ($category -in 'access_or_availability_review','billing') { 'review_retrieval' } else { 'retry_retrieval' }))
+            return (Show-Current $(if ($category -in 'access_or_availability_review','billing','resource_identity') { 'review_retrieval' } else { 'retry_retrieval' }))
         }
     }
     $observed = Get-OpenAiResponseObservation $wire
@@ -629,7 +658,7 @@ try {
     $current = [ordered]@{ version = 1; attempt = [Guid]::NewGuid().ToString('N'); state = 'dispatching'
         responseId = $null; responseStatus = $null; providerError = $null; rateHeaders = $null
         observedAt = $null; capacityReview = $false; workId = $WorkId; projectHint = $ProjectHint
-        requestedExecution = $requestedExecution
+        requestedExecution = $requestedExecution; strictSchemaSha256 = $schemaDigest
         dispatchOutcome = 'effect_unknown'; requestKey=$requestKey; requestKeyVersion=1; clientRequestId=[Guid]::NewGuid().ToString('N') }
     $attemptDirectory = [IO.Directory]::CreateDirectory((Join-Path $root $current.attempt)).FullName
     $checkpoint = Join-Path $attemptDirectory 'submit.jsonl'

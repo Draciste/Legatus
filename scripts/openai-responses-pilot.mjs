@@ -1,3 +1,4 @@
+import {observeSettings,tierName} from './openai-response-context.mjs';
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
@@ -205,6 +206,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                     ? `Remember the benchmark code ${expectedText}. Return it now.\n\n${referenceText}`
                     : 'Repeat the benchmark code requested in the first turn.' };
                 const row = { pilotArm: name, pilotTurn: index + 1, attemptId: randomUUID(),
+                    requestedServiceTier:common.service_tier,storeRequested:common.store,requestedModel:model,
                     clientRequestId: wsClientRequestId ?? randomUUID() };
                 arm.turns.push(row);
                 const payload = websocket
@@ -237,6 +239,11 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         const response = raw ?? parsed.response;
                         row.httpStatus = response.status;
                         row.requestId = safeToken(parsed?.request_id ?? response.headers.get('x-request-id'));
+                        if (row.httpStatus!==200 || response.headers.has('content-range')) {
+                            if(raw) await raw.body?.cancel().catch(()=>{});
+                            else parsed.data?.controller?.abort();
+                            throw pilotError('unexpected_http_representation');
+                        }
                         if (!/^text\/event-stream(?:[;\s]|$)/i.test(response.headers.get('content-type') ?? '')) {
                             throw pilotError('unexpected_http_content_type');
                         }
@@ -268,23 +275,27 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         if (event.type !== 'response.created' && event.type !== 'response.in_progress' && !terminal) continue;
                         const response = event.response;
                         const id = response?.id;
-                        if (response?.object !== 'response' || !/^resp_[A-Za-z0-9_-]{1,235}$/.test(id ?? '') ||
+                        if (response?.object !== 'response' || typeof id!=='string' || !/^resp_[A-Za-z0-9_-]{1,235}$/.test(id ?? '') ||
                             (row.responseId && row.responseId !== id) ||
                             (!row.responseId && observedIds.has(id))) throw pilotError('response_identity_mismatch');
                         const firstId = !row.responseId;
                         row.responseId = id;
                         observedIds.add(id);
-                        // Only the WebSocket arm asks for continuation by ID. An absent
-                        // echo is permissible. An explicit, different parent is not.
-                        if (Object.hasOwn(response, 'previous_response_id') && response.previous_response_id !== expectedParent)
-                            throw pilotError('response_parent_mismatch');
+                        observeSettings(row,{...common,previous_response_id:expectedParent,conversation:null},response);
+                        if(row.storeVerification==='conflicting') throw pilotError('response_storage_conflict');
+                        if(row.historyIssue) throw pilotError('response_parent_mismatch');
+                        if (!terminal && (response.error!=null || response.incomplete_details!=null ||
+                            (response.status!=null && !['queued','in_progress'].includes(response.status)))) {
+                            row.protocolIssue='inconsistent-progress';
+                            throw pilotError('response_progress_conflict');
+                        }
                         if (!terminal && Object.hasOwn(response,'model') && response.model!==model)
                             row.earlyModelState='different-identifier';
                         if (terminal) {
                             if (response.status !== terminal) throw pilotError('response_status_mismatch');
                             row.elapsedMs = Math.round(performance.now() - startedAt);
                             row.resourceStatus = terminal;
-                            row.reportedModel = safeToken(response.model);
+                            row.reportedModel = safeToken(response.model) ?? row.reportedModel;
                             row.modelState = !row.reportedModel ? 'not-reported' :
                                 row.reportedModel === model ? 'exact' : 'different-identifier';
                             const issue = responseUsageIssue(response.usage);
@@ -315,7 +326,7 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
                         const disconnectedAt=performance.now();
                         const {measureRecovery}=await import('./openai-recovery.mjs');
                         row.recovery=await measureRecovery({resourceId:row.responseId,stored:common.store,disconnectedAt,expectedParent,
-                            conflictingWitness:row.earlyModelState==='different-identifier'||['response_parent_mismatch','response_identity_mismatch'].includes(error.pilotCode),
+                            conflictingWitness:!!row.protocolIssue||row.storeVerification==='conflicting'||!!row.historyIssue||row.earlyModelState==='different-identifier'||['response_parent_mismatch','response_identity_mismatch'].includes(error.pilotCode),
                             project:recoveryProject,signal,expectedText,expectedModel:model},client);
                     }
                     if (error.streamTypeConflict) row.streamTypeConflict = error.streamTypeConflict;
@@ -367,9 +378,18 @@ export async function runResponsesPilot(client, apiKey, invocation, emit, onDisp
     data.expectedOutputsMatched = data.transportCompleted ? arms.every(arm => arm.turns.every(row => row.expectedOutput)) : null;
     const rows = arms.flatMap(arm => arm.turns);
     data.transportComparable = data.expectedOutputsMatched === true;
-    data.modelState = rows.some(row => row.modelState === 'different-identifier') ? 'different-identifier' :
+    data.modelState = rows.some(row => ['conflicting','invalid'].includes(row.modelVerification)) ? 'conflicting' :
+        rows.some(row => row.modelState === 'different-identifier') ? 'different-identifier' :
         !data.transportCompleted || rows.some(row => row.modelState !== 'exact') ? 'unconfirmed' : 'exact';
-    data.comparisonAvailable = data.transportComparable && data.modelState === 'exact';
+    const tiers=new Set(rows.map(r=>tierName(r.reportedServiceTier)).filter(t=>t!==undefined));
+    data.tierState=rows.some(r=>['conflicting','invalid'].includes(r.tierVerification))||tiers.size>1?
+        'inconsistent':!data.transportCompleted||rows.some(row=>row.reportedServiceTier===undefined)?'not-reported':'consistent';
+    data.storageState=rows.some(r=>r.storeVerification==='conflicting')?'conflicting':
+        !data.transportCompleted||rows.some(r=>r.storeVerification!=='matching')?'not-reported':'matching';
+    data.comparisonBasis=data.tierState==='consistent'&&data.storageState==='matching'?'reported':
+        data.tierState==='inconsistent'||data.storageState==='conflicting'?'conflicting':'requested-only';
+    data.pricingVerified=false;
+    data.comparisonAvailable = data.transportComparable && data.modelState === 'exact' && data.comparisonBasis!=='conflicting';
     data.usageState = arms.some(arm => arm.turns.some(row => row.usageVerification?.state === 'unverified')) ? 'unverified'
         : arms.every(arm => arm.totals.usage.total !== null) ? 'verified' : 'incomplete';
     if (!data.transportCompleted || data.checkpointWriteFailed) data.status = 'partial';

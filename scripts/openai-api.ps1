@@ -63,6 +63,14 @@ function Write-LocalApiCheckpoint {
     if ($Operation -eq 'Batch') { $entry.batchAction = $BatchAction }
     if ($Operation -eq 'Batch' -and $BatchAction -eq 'Cancel') { $entry.batchId = $BatchTarget }
     if ($Operation -eq 'Responses' -and $storeRequested -is [bool]) { $entry.storeRequested = $storeRequested }
+    if ($Details) {
+        if ($Details['storeObserved'] -is [bool]) { $entry.storeObserved = $Details['storeObserved'] }
+        foreach ($name in 'requestedModel','reportedModel') {
+            if ($Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}\z') {
+                $entry[$name] = $Details[$name]
+            }
+        }
+    }
     if ($CheckpointProject) { $entry.projectHint = $CheckpointProject }
     if ($effectiveClientRequestId) { $entry.clientRequestId = $effectiveClientRequestId }
     if ($batchInputEvidence) {
@@ -71,6 +79,8 @@ function Write-LocalApiCheckpoint {
     }
     foreach ($name in 'kind', 'requestId', 'responseId', 'responseStatus', 'batchId', 'batchStatus',
         'observedBatchStatus', 'observedResponseStatus', 'resourceStatusClassification', 'responseOutputIssue', 'responseUsageIssue',
+        'storeVerification','modelVerification','historyIssue','historyVerification','previousResponseRequested',
+        'previousResponseObserved','conversationRequested','conversationObserved',
         'responseCompletion', 'requestedServiceTier', 'reportedServiceTier', 'tierVerification', 'requestedWindow',
         'inputFileId', 'batchCreateState', 'scanId', 'scanStatus') {
         if ($Details -and $Details[$name] -is [string] -and $Details[$name] -cmatch '\A[A-Za-z0-9_-]{1,240}\z') {
@@ -213,10 +223,10 @@ function Remove-LocalApiBatchSnapshot {
 }
 
 function Invoke-LocalApiReadinessProbe {
-    param([string]$Executable, [string[]]$Arguments, [string]$Expected)
+    param([string]$Executable, [string[]]$Arguments, [string]$Expected, [switch]$Tokenizer)
     if (!$Executable -or !(Test-Path -LiteralPath $Executable -PathType Leaf)) { return [pscustomobject]@{ status = 'missing' } }
     $start = [Diagnostics.ProcessStartInfo]::new($Executable)
-    $start.WorkingDirectory = $nativeHome
+    $start.WorkingDirectory = if ($nativeHome) { $nativeHome } else { $PSScriptRoot }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
@@ -236,6 +246,12 @@ function Invoke-LocalApiReadinessProbe {
         $match = [regex]::Match($result.Output.Trim(), $Expected)
         if ($result.ExitCode -eq 0 -and $match.Success) {
             return [pscustomobject]@{ status = 'passed'; version = $match.Groups['version'].Value }
+        }
+        if ($Tokenizer) {
+            $reason = $capture.Snapshot($true).Item1
+            if ($reason -and $reason.Trim() -cin 'tokenizer-cache-corrupt','tokenizer-cache-missing','tokenizer-wrong-answer') {
+                return [pscustomobject]@{ status = 'failed'; exitCode = $result.ExitCode; reason = $reason.Trim() }
+            }
         }
         return [pscustomobject]@{ status = 'failed'; exitCode = $result.ExitCode }
     } catch {
@@ -268,26 +284,19 @@ function Test-LocalApiReadiness {
             codexSecurityWindowsBuild = $false
         }
     }
-    $python = Join-Path $programs 'OpenAI-Tiktoken/.venv/Scripts/python.exe'
-    $cache = Join-Path $programs 'OpenAI-Tiktoken/encodings'
-    $knownAnswer = @'
-import os, sys
-os.environ["TIKTOKEN_CACHE_DIR"] = sys.argv[1]
-from unittest.mock import patch
-import tiktoken
-with patch("tiktoken.load.read_file", side_effect=RuntimeError("Offline cache required")):
-    enc = tiktoken.get_encoding("o200k_base")
-    assert enc.encode_ordinary("hello") == [24912]
-print("tiktoken " + tiktoken.__version__)
-'@
+    $python = if ($programs) { Join-Path $programs 'OpenAI-Tiktoken/.venv/Scripts/python.exe' }
+    $cache = if ($programs) { Join-Path $programs 'OpenAI-Tiktoken/encodings' }
+    $tokenProbe = if ($programs) {
+        Invoke-LocalApiReadinessProbe $python @('-I', '-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'offline_tokens.py'), $cache, '--probe') '\Atiktoken (?<version>[A-Za-z0-9.+-]+)\z' -Tokenizer
+    } else { [pscustomobject]@{ status = 'unavailable'; reason = 'LocalApplicationData unavailable' } }
     $nodeProbe = Invoke-LocalApiReadinessProbe $node @('--version') '\Av(?<version>\d+\.\d+\.\d+)\z'
     [pscustomobject]@{
         scope = 'offline executable checks, build entrypoints and one cached tokenizer known answer'
         tokenizerEnvironment = 'OpenAI-Tiktoken private venv (independent of update inventory)'
         cli = Invoke-LocalApiReadinessProbe $openAiCli @('--version') '\Aopenai version (?<version>[A-Za-z0-9.+-]+)\z'
         node = $nodeProbe
-        tokenizerO200kBase = Invoke-LocalApiReadinessProbe $python @('-I', '-c', $knownAnswer, $cache) '\Atiktoken (?<version>[A-Za-z0-9.+-]+)\z'
-        codexSecurityWindowsBuild = $nodeProbe.status -eq 'passed' -and
+        tokenizerO200kBase = $tokenProbe
+        codexSecurityWindowsBuild = $nodeProbe.status -eq 'passed' -and $securityEntry -and
             (Test-Path -LiteralPath $securityEntry -PathType Leaf) -and
             (Test-Path -LiteralPath (Join-Path $securityRoot 'dist/cli.js') -PathType Leaf)
 
@@ -986,6 +995,13 @@ function Test-LocalApiList([System.Text.Json.JsonElement]$Root, [string]$ItemTyp
         if ($item.ValueKind -ne 'Object') { return $false }
         Assert-OpenAiJsonMembers $item
         $field = [System.Text.Json.JsonElement]::new()
+        if ($ItemType -ceq 'model') {
+            $created = 0L
+            if ($item.TryGetProperty('created',[ref]$field) -and ($field.ValueKind -ne 'Number' -or
+                !$field.TryGetInt64([ref]$created) -or $created -lt 0 -or $created -gt 9007199254740991L)) { return $false }
+            if ($item.TryGetProperty('owned_by',[ref]$field) -and ($field.ValueKind -ne 'String' -or
+                [string]::IsNullOrWhiteSpace($field.GetString()))) { return $false }
+        }
         if (!$item.TryGetProperty('object', [ref]$field) -or $field.ValueKind -ne 'String' -or
             $field.GetString() -cne $ItemType -or !$item.TryGetProperty('id', [ref]$field) -or
             $field.ValueKind -ne 'String' -or !$field.GetString().Length -or
@@ -1013,7 +1029,8 @@ function Write-LocalApiResult {
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($property in $root.EnumerateObject()) {
                 if ($property.Name -iin 'object', 'id', 'status', 'data', 'has_more', 'input_tokens', 'output', 'completion_window',
-                    'input_file_id', 'usage', 'error', 'incomplete_details' -and !$seen.Add($property.Name)) {
+                    'input_file_id', 'usage', 'error', 'incomplete_details', 'store', 'model', 'service_tier',
+                    'previous_response_id','conversation' -and !$seen.Add($property.Name)) {
                     throw 'Ambiguous response fields.'
                 }
             }
@@ -1034,8 +1051,8 @@ function Write-LocalApiResult {
                     }
                 }
                 default {
-                    (!$root.TryGetProperty('object', [ref]$value) -or
-                        ($value.ValueKind -eq 'String' -and $value.GetString() -ceq 'response')) -and
+                    $root.TryGetProperty('object', [ref]$value) -and
+                        $value.ValueKind -eq 'String' -and $value.GetString() -ceq 'response' -and
                         $root.TryGetProperty('id', [ref]$value) -and $value.ValueKind -eq 'String' -and
                         $value.GetString() -cmatch '\Aresp_[A-Za-z0-9_-]{1,200}\z' -and
                         $root.TryGetProperty('status', [ref]$value) -and $value.ValueKind -eq 'String' -and
@@ -1070,6 +1087,11 @@ function Write-LocalApiResult {
                             elseif ($equivalent -or $tier -ceq $actual) { 'matched' } else { 'mismatch' }
                     }
                 }
+                Set-OpenAiResponseScope $Receipt $root $requestHistory $storeRequested $modelName ($Operation -eq 'Responses')
+                if ($Receipt['historyIssue'] -or $Receipt['storeVerification'] -eq 'conflicting' -or
+                    $Receipt['modelVerification'] -in 'different-identifier','invalid-report','not-reported') {
+                    $Receipt.nextStep = 'review'
+                }
                 $responseStatus = $root.GetProperty('status').GetString()
                 if ($responseStatus -cin 'completed','failed','in_progress','cancelled','queued','incomplete') {
                     $Receipt.responseStatus = $responseStatus
@@ -1093,6 +1115,11 @@ function Write-LocalApiResult {
                     $Receipt.responseCompletion = 'review-required'
                     $Receipt.responseUsageIssue = $issue
                     throw 'The Response usage is unverified.'
+                }
+                if ($Receipt['historyIssue'] -or $Receipt['storeVerification'] -eq 'conflicting' -or
+                    $Receipt['modelVerification'] -eq 'invalid-report') {
+                    $Receipt.responseCompletion = 'review-required'
+                    throw 'Conflicting Response settings or history.'
                 }
                 $Receipt.responseCompletion = $Receipt['responseStatus'] ?? 'unconfirmed'
                 if ($responseStatus -ceq 'completed') {
@@ -1146,7 +1173,7 @@ function Write-LocalApiResult {
                 Add-LocalApiRecoveryEvidence $Receipt (Get-LocalApiCapturedSources $Receipt $Capture -Http:($Transport -eq 'Http'))
             }
             $retainedBody = if ($Receipt['responseOutputIssue'] -or $Receipt['responseUsageIssue'] -or
-                $Receipt['batchCountIssue'] -or $Receipt['actionEffect']) { $Body }
+                $Receipt['batchCountIssue'] -or $Receipt['actionEffect'] -or $Receipt['responseCompletion'] -eq 'review-required') { $Body }
             Stop-LocalApiCall "$Operation returned an invalid response body. Inspect the receipt before repeating a paid or state-changing request." $Receipt $retainedBody
         } finally {
             if ($null -ne $document) { $document.Dispose() }
@@ -1181,6 +1208,7 @@ $storeRequested = $null
 $tier = $null
 $requestedWindow = $null
 $modelName = $null
+$requestHistory = @{}
 if ($usesJson) {
     if ([string]::IsNullOrWhiteSpace($Json)) {
         Stop-LocalApiSetup "$Operation requires a JSON request object in -Json."
@@ -1237,6 +1265,8 @@ if ($usesJson) {
             Stop-LocalApiSetup 'Use conversation or previous_response_id, not both.'
         }
         if ($Operation -eq 'Responses') {
+            try { $requestHistory = Get-OpenAiResponseHistory $argsObject }
+            catch { Stop-LocalApiSetup 'Invalid or ambiguous response history.' }
             $modelName = if ($argsObject.TryGetProperty('model',[ref]$nodeValue)) { $nodeValue.ToString() }
             $astra63 = $modelName -cmatch '^gpt-6\.3-astra(?:-\d{4}-\d\d-\d\d)?$'
             $tier = if ($argsObject.TryGetProperty('service_tier',[ref]$nodeValue)) { $nodeValue.ToString() }
@@ -1393,13 +1423,24 @@ $effectiveClientRequestId = if ($Operation -in 'Models', 'Responses', 'RetrieveR
 $openAiCli = $null
 $nativeSecurity = $null
 if ($IsWindows) {
-    $nativeHome = [Environment]::GetFolderPath('LocalApplicationData')
-    $programs = Join-Path $nativeHome 'Programs'
-    $openAiCli = Join-Path $programs 'OpenAI-CLI/bin/openai.exe'
-    $node = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'nodejs/node.exe'
-    $securityRoot = Join-Path $programs 'Codex-Security/node_modules/@openai/codex-security'
-    $securityEntry = Join-Path $securityRoot 'bin/codex-security.mjs'
-    $wsl = Join-Path ([Environment]::GetFolderPath('System')) 'wsl.exe'
+    $nativeHome = $programs = $node = $securityRoot = $securityEntry = $wsl = $null
+    if ($Operation -eq 'Doctor' -or $usesOpenAiCli -or ($Operation -in 'Security','SecurityLogin' -and $Transport -ne 'Wsl')) {
+        $nativeHome = [Environment]::GetFolderPath('LocalApplicationData')
+        if ([IO.Path]::IsPathFullyQualified($nativeHome)) {
+            $programs = Join-Path $nativeHome 'Programs'
+            $openAiCli = Join-Path $programs 'OpenAI-CLI/bin/openai.exe'
+            $securityRoot = Join-Path $programs 'Codex-Security/node_modules/@openai/codex-security'
+            $securityEntry = Join-Path $securityRoot 'bin/codex-security.mjs'
+        } elseif ($Operation -ne 'Doctor') {
+            Stop-LocalApiSetup 'LocalApplicationData is unavailable. Use a complete Windows profile for this CLI.' 'dependency'
+        }
+        $installedPrograms = [Environment]::GetFolderPath('ProgramFiles')
+        if ([IO.Path]::IsPathFullyQualified($installedPrograms)) { $node = Join-Path $installedPrograms 'nodejs/node.exe' }
+    }
+    if ($Operation -eq 'Doctor' -or $Transport -eq 'Wsl') {
+        $system = [Environment]::GetFolderPath('System')
+        if ([IO.Path]::IsPathFullyQualified($system)) { $wsl = Join-Path $system 'wsl.exe' }
+    }
 } else {
     $nativeHome = $HOME
     if ($usesOpenAiCli -or $Operation -eq 'Doctor') { $openAiCli = Find-LegatusProgram 'openai' }
@@ -1412,11 +1453,12 @@ if ($Operation -eq 'Doctor') {
         agentsEntry = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openai-agents.ps1') -PathType Leaf
         cli = $openAiCli -and (Test-Path -LiteralPath $openAiCli -PathType Leaf)
         codexSecurity = if ($IsWindows) {
-            (Test-Path -LiteralPath $node -PathType Leaf) -and (Test-Path -LiteralPath $securityEntry -PathType Leaf)
+            $node -and $securityEntry -and (Test-Path -LiteralPath $node -PathType Leaf) -and (Test-Path -LiteralPath $securityEntry -PathType Leaf)
         } else { [bool]$nativeSecurity }
-        wslExecutable = $IsWindows -and (Test-Path -LiteralPath $wsl -PathType Leaf)
-        tokenizer = $IsWindows -and (Test-Path -LiteralPath (Join-Path $programs 'OpenAI-Tiktoken/.venv/Scripts/python.exe') -PathType Leaf)
+        wslExecutable = $IsWindows -and $wsl -and (Test-Path -LiteralPath $wsl -PathType Leaf)
+        tokenizer = $IsWindows -and $programs -and (Test-Path -LiteralPath (Join-Path $programs 'OpenAI-Tiktoken/.venv/Scripts/python.exe') -PathType Leaf)
     }
+    if ($IsWindows -and !$programs) { $inventory.profileWarning = 'LocalApplicationData unavailable. User-scoped CLI, security and tokenizer presence are unknown.' }
     if ($CheckReadiness) { $inventory.readiness = Test-LocalApiReadiness }
     return [pscustomobject]$inventory
 }
@@ -1453,6 +1495,7 @@ if ($Operation -eq 'Batch') {
         default { Stop-LocalApiSetup 'Batch requires -BatchAction Submit, List, Get, Cancel or File.' }
     }
 } elseif ($Operation -in 'Security', 'SecurityLogin' -and $Transport -eq 'Wsl') {
+    if (!$wsl) { Stop-LocalApiSetup 'Cannot resolve the Windows System directory for WSL.' 'dependency' }
     $cli = $wsl
     $cleanEnvironment = @('/usr/bin/env', '-u', 'OPENAI_API_KEY', '-u', 'OPENAI_ADMIN_KEY',
         '-u', 'OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN', '-u', 'CODEX_API_KEY', '-u', 'NODE_OPTIONS', '-u', 'NODE_PATH')
@@ -1464,6 +1507,7 @@ if ($Operation -eq 'Batch') {
         @('/home/node/.local/opt/codex-security/run-codex-security') + $SecurityArgs
 } elseif ($Operation -in 'Security', 'SecurityLogin') {
     if ($IsWindows) {
+        if (!$node) { Stop-LocalApiSetup 'Cannot resolve the Windows ProgramFiles directory for Node.' 'dependency' }
         $cli = $node
         if (!(Test-Path -LiteralPath $securityEntry -PathType Leaf)) {
             Stop-LocalApiSetup 'The user-scoped Codex Security installation is missing.' 'dependency'

@@ -236,15 +236,42 @@ class PowerShellUnavailable extends Error {}
 class ToolInputError extends Error {}
 const recordObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function validJobCursor(cursor) {
+// PowerShell returns one local filename and its directory binding, ordered
+// by descending .NET ticks and then ascending ordinal filename. Compare the
+// decoded boundary before adding the MCP source and filter prefix.
+function jobBoundary(cursor) {
     if (typeof cursor !== 'string' || cursor.length > 2048 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cursor))
-        return false;
+        return null;
     const bytes = Buffer.from(cursor, 'base64');
-    if (bytes.toString('base64') !== cursor) return false;
+    if (bytes.toString('base64') !== cursor) return null;
     try {
-        const match = /^(\d{1,19})\n([\s\S]+)$/.exec(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-        return !!match && BigInt(match[1]) <= 3155378975999999999n;
-    } catch { return false; }
+        const match = /^(\d{1,19})\n([A-F0-9]{64})\n([\s\S]+)$/.exec(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        if (!match || BigInt(match[1]) > 3155378975999999999n || !jobFileName(match[3])) return null;
+        return {ticks:BigInt(match[1]), binding:match[2], name:match[3]};
+    } catch { return null; }
+}
+
+function jobFileName(name) {
+    return name && name !== '.' && name !== '..' && !name.includes('\0') && path.basename(name) === name;
+}
+
+function validJobPage(page, root, limit, cursor, sourceId) {
+    if (!recordObject(page) || page.error != null || page.isError || !Array.isArray(page.jobs) ||
+        page.jobs.length > limit || typeof page.hasMore !== 'boolean') return false;
+    const names = new Set();
+    for (const job of page.jobs) {
+        if (!recordObject(job) || typeof job.checkpoint !== 'string' || !path.isAbsolute(job.checkpoint)) return false;
+        const name = path.basename(job.checkpoint);
+        if (!jobFileName(name) || names.has(name) || path.join(root, name) !== job.checkpoint) return false;
+        names.add(name);
+    }
+    if (!page.hasMore) return page.nextCursor == null && page.scan?.state !== 'budget-limited';
+    const next = jobBoundary(page.nextCursor);
+    if (!next || sourceId.length + 1 + page.nextCursor.length > 2048) return false;
+    if (!cursor) return true;
+    const previous = jobBoundary(cursor);
+    return previous && previous.binding === next.binding &&
+        (next.ticks < previous.ticks || (next.ticks === previous.ticks && next.name > previous.name));
 }
 
 function powerShellCandidates(explicit) {
@@ -289,8 +316,8 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
     });
     if (checkpoints) tools.push({
         name: 'list_jobs', description: 'Read local checkpoints and suggest how to verify or resume. Entries do not attest to server state.',
-        inputSchema: { type: 'object', properties: { resourceId:{type:'string',pattern:'^(resp|batch|sess)_[A-Za-z0-9_-]{1,240}$',
-            description:'Filter this page by accepted API ID. Continue with the same ID and nextCursor.'}, limit: { type: 'integer', minimum: 1, maximum: 30 }, cursor: { type:'string', minLength:1, maxLength:2048 } }, additionalProperties: false },
+        inputSchema: { type: 'object', properties: { resourceId:{type:'string',pattern:'^(?:(?:resp|batch|sess)_[A-Za-z0-9_-]{1,240}|apirun_[A-Za-z0-9_-]{1,235})$',
+            description:'Filter this page by Response, Batch, session or Workspace run ID. Continue with the same ID and nextCursor.'}, limit: { type: 'integer', minimum: 1, maximum: 30 }, cursor: { type:'string', minLength:1, maxLength:2048 } }, additionalProperties: false },
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
     if (results) tools.push({
@@ -356,6 +383,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 const {recover}=await import('./openai-recovery.mjs');
                 try{return await recover({project:remoteProject,...args},remoteClient);}
                 catch(error){
+                    if(error.code==='HANDOFF_PENDING')throw new LocalTextError('handoff_pending',error.message);
                     if(error.code==='UNVERIFIED_RESPONSE'||error.code==='HANDOFF_CONFLICT')
                         throw new ToolInputError(error.message);
                     throw error;
@@ -380,8 +408,10 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             }
             case 'list_jobs': {
                 if (Object.keys(args).some(key => !['limit','cursor','resourceId'].includes(key)) ||
-                    args.resourceId!==undefined && (typeof args.resourceId!=='string'||!/^(resp|batch|sess)_[A-Za-z0-9_-]{1,240}$/.test(args.resourceId)))
+                    args.resourceId!==undefined && (typeof args.resourceId!=='string'||!/^(?:(?:resp|batch|sess)_[A-Za-z0-9_-]{1,240}|apirun_[A-Za-z0-9_-]{1,235})$/.test(args.resourceId)))
                     throw new ToolInputError('Use an accepted resourceId, limit and cursor.');
+                const changed = () => new LocalTextError('checkpoint_source_changed',
+                    'Checkpoint directory, filter or page boundary changed. Restart list_jobs without a cursor and keep the original API ID.');
                 const source = async () => {
                     const identity = await lstat(checkpoints, { bigint: true });
                     if (!identity.isDirectory() || !identity.ino || await realpath(checkpoints) !== checkpoints)
@@ -391,7 +421,8 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 const sourceId = await source();
                 const cursor = typeof args.cursor === 'string' && args.cursor.startsWith(sourceId + '.')
                     ? args.cursor.slice(sourceId.length + 1) : '';
-                if (Object.hasOwn(args,'cursor') && (!validJobCursor(cursor) || args.cursor.length > 2048))
+                if (!cursor && typeof args.cursor==='string' && /^[a-f0-9]{64}\./.test(args.cursor) && jobBoundary(args.cursor.slice(65))) throw changed();
+                if (Object.hasOwn(args,'cursor') && (!jobBoundary(cursor) || args.cursor.length > 2048))
                     throw new ToolInputError('Invalid cursor or checkpoint source changed. Restart listing without a cursor.');
                 const limit = Object.hasOwn(args, 'limit') ? args.limit : 10;
                 if (!Number.isInteger(limit) || limit < 1 || limit > 30) throw new ToolInputError('Choose a limit of 1–30.');
@@ -403,25 +434,39 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                     LEGATUS_MCP_JOB_LIMIT: String(limit),
                     LEGATUS_MCP_JOB_CURSOR: cursor,
                 });
-                const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
-                    '& $env:LEGATUS_MCP_JOBS_SCRIPT -Directory $env:LEGATUS_MCP_CHECKPOINT_DIR -Limit $env:LEGATUS_MCP_JOB_LIMIT -Page -Cursor $env:LEGATUS_MCP_JOB_CURSOR -WithNext';
+                const command = "if ($PSVersionTable.PSVersion -lt [version]'" + (process.platform === 'win32' ? '7.2' : '7.4') + "') { exit 75 }; " +
+                    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
+                    'try { & $env:LEGATUS_MCP_JOBS_SCRIPT -Directory $env:LEGATUS_MCP_CHECKPOINT_DIR -Limit $env:LEGATUS_MCP_JOB_LIMIT -Page -Cursor $env:LEGATUS_MCP_JOB_CURSOR -WithNext } ' +
+                    "catch { if ($_.Exception.Data['LegatusSourceChanged']) { exit 74 }; throw }";
                 for (const executable of powerShellCandidates(powerShell)) {
                     try {
                         const { stdout } = await exec(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
                             { env, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 256 * 1024 });
                         if (await source() !== sourceId)
-                            throw new ToolInputError('Checkpoint source changed during listing. Restart without a cursor.');
-                        const page = JSON.parse(stdout);
-                        if (validJobCursor(page.nextCursor)) page.nextCursor = sourceId + '.' + page.nextCursor;
+                            throw changed();
+                        let page;
+                        try { page=JSON.parse(stdout); } catch { /* reported below */ }
+                        if (!validJobPage(page,checkpoints,limit,cursor,sourceId))
+                            throw new LocalTextError('checkpoint_scan_invalid','PowerShell returned an invalid checkpoint page. No jobs can be inferred.');
+
+                        if (page.hasMore) page.nextCursor = sourceId + '.' + page.nextCursor;
                         if(args.resourceId){
-                            page.jobs=page.jobs.filter(j=>j.next?.id===args.resourceId);
+                            page.jobs=page.jobs.filter(j=>j.acceptedResourceId===args.resourceId);
                             page.match=page.jobs.length?'checkpoint-found':'unverified-on-page';
                             page.remoteStatusVerified=false;
                         }
                         return page;
                     } catch (error) {
-                        if (error.killed) throw new LocalTextError('checkpoint_scan_timeout',
-                            'Checkpoint listing did not finish in time. Use a smaller dedicated directory, or inspect a specific file.');
+                        if (error.code===74 && cursor) throw changed();
+                        if (error.code===75) throw new LocalTextError('powershell_version',
+                            'Checkpoint listing requires PowerShell 7.2+ on Windows or 7.4+ on Unix.');
+
+                        if (error.killed || error.code==='ETIMEDOUT') throw new LocalTextError('checkpoint_scan_timeout',
+                            'Checkpoint listing timed out, including PowerShell startup. Try a smaller directory or run openai-jobs.ps1 directly with -Page and follow each -Cursor. Remote status remains unknown.');
+                        if (typeof error.code === 'number' || error.signal || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+                            throw new LocalTextError('checkpoint_scan_failed',
+                                'PowerShell started but did not return a usable list. Check the directory and run openai-jobs.ps1 directly.',
+                                { exitCode: Number.isInteger(error.code) ? error.code : null, signal: error.signal ?? null });
                         // Try the next installation only when the process could not start.
                         if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOEXEC'].includes(error.code)) throw error;
                     }
@@ -556,7 +601,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                     };
                     const failed={isError:true,content:[{type:'text',text:'Task failed. Check identity and read permissions.'}]};
                     item.done=request({...message,params:normal}).then(r=>finish(r?.result??failed),()=>finish(failed));
-                    return reply({task:{...item.task}});
+                    return reply({task:{...item.task},_meta:{'io.modelcontextprotocol/related-task':{taskId}}});
                 }
                 const result = await callTool(params);
                 return reply({ content: [{ type: 'text', text: JSON.stringify(result) }] });
@@ -607,6 +652,35 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         if (replies.length) await emit(replies);
     }
 
+    // Keep progress queries live while a result waiter or a slow read holds stdin.
+    // Ordinary calls stay ordered. Waiting for the same task never re-dispatches it.
+    const waiters=new Set();
+    let lane=Promise.resolve(), pendingReads=0, failedWrite;
+    async function route(message) {
+        if(failedWrite) throw failedWrite;
+        const method=message?.method;
+        if(!Array.isArray(message) && method==='tasks/result' && canTask && Object.hasOwn(message,'id')){
+            if(waiters.size>=32) return emit({jsonrpc:'2.0',id:message.id,
+                error:{code:-32000,message:'Too many result waiters. Use tasks/get and retain your task ID.'}});
+            const work=dispatch(message).catch(error=>{failedWrite=error;}).finally(()=>waiters.delete(work));
+            waiters.add(work);
+            return;
+        }
+        const read=method==='tools/call' && ['list_jobs','recover_remote'].includes(message.params?.name) &&
+            !Object.hasOwn(message.params,'task');
+        if(protocolVersion && !Array.isArray(message) && (read || pendingReads && method==='tools/call' && !message.params?.task)){
+            if(pendingReads>=16) {
+                if(Object.hasOwn(message,'id')) await emit({jsonrpc:'2.0',id:message.id,
+                    error:{code:-32000,message:'Too many pending calls. Wait for the current reads.'}});
+                return;
+            }
+            pendingReads++;
+            lane=lane.then(()=>dispatch(message)).catch(error=>{failedWrite=error;}).finally(()=>{pendingReads--;});
+            return;
+        }
+        return dispatch(message);
+    }
+
     let parts = [];
     let bytes = 0;
     let oversized = false;
@@ -638,10 +712,12 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 await emit({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
                 continue;
             }
-            await dispatch(message);
+            await route(message);
         }
         if (chunk.length > start) collect(chunk.subarray(start));
     }
+    await Promise.all([lane,...waiters]);
+    if(failedWrite) throw failedWrite;
 }
 
 const [checkpointDir, resultDir, explicitPowerShell, ...unexpected] = process.argv.slice(2);

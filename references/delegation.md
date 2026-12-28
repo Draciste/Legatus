@@ -38,6 +38,14 @@ location.
 Optional `-ProjectHint` records the caller's expected identity for recovery.
 Use the same effective project key when retrieving the Response.
 The full terminal response is kept even when `failed` or `incomplete`.
+Check `nextStep` and the output verification before using a completed
+response. An empty answer or a mismatch with the submitted structured
+output schema can require review after recovery. Keep the original request,
+checkpoint and remote ID together. An echoed schema cannot replace the
+submission evidence. For a strict request, a later read without its schema
+reports `unbound` with source `unavailable`, even if the answer looks right.
+A different returned schema is a conflict, including when that answer passes
+the new schema. Reconcile this work ID before considering another.
 `resultPath` identifies a published envelope whose Response ID and terminal
 status match. New envelopes also record `resultSha256`. Older envelopes may
 report `resultIntegrity=identity-only`. The summary also carries
@@ -76,6 +84,9 @@ After interruption use `Status`. A unique matching checkpoint ID lets it
 retrieve the existing response. A complete negative receipt can establish
 an explicit rejection or a preflight failure. A retrieval error retains the
 slot and keeps its HTTP status and safe API codes in `retrievalFailure`.
+Even a successful HTTP response may carry the wrong resource. The queue
+then reports `resource_identity`, retains the original ID and requires
+review. A new read with `Status` does not submit a replacement job.
 `review_retrieval` calls for checking the effective project, access or
 availability before using `Status` again on the same Response. A 404 can have
 several causes. If dispatch is uncertain and no trustworthy ID can be recovered, reconcile the

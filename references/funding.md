@@ -185,6 +185,9 @@ positive estimate, reconcile the account before submission. A zero balance
 can be a valid observation without covering any work. A separate grant
 requires its own identity. A newer confirmed expiration supersedes an older
 positive row for the same grant, even if the positive row appears last.
+When the newer observation ages out, the old positive amount remains
+superseded. This also applies to a newer confirmed zero. Refresh the
+specific balance before relying on it again.
 An observed extension with a later effective time can restore eligibility.
 The field `estimateFits` compares one row numerically. Use
 `eligibleEstimateFits` to see whether a current, identified, observed
