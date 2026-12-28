@@ -2498,6 +2498,13 @@ async function emitStdout(value) {
     });
 }
 
+// A pending checkpoint records intent only. Its flush (or another local step)
+// can consume the whole budget before the abort callback gets an event-loop turn.
+function checkDispatchDeadline(signal, deadlineAt) {
+    if (signal.aborted || performance.now() >= deadlineAt)
+        throw new DOMException('Local deadline reached before dispatch.', 'TimeoutError');
+}
+
 const workspaceEnvelope = new Set(['action', 'id', 'request', 'rawRequest', 'idempotencyKey',
     'checkpointPath', 'timeoutSeconds', 'projectHint', 'includeApiMessage']);
 
@@ -2542,6 +2549,7 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         if(created_at)receipt.workspaceCreatedAt=String(created_at);
         if(conversation_sha256)receipt.workspaceConversationSha256=conversation_sha256;
     }
+    const deadlineAt = performance.now() + timeoutSeconds * 1000;
     const signal = AbortSignal.timeout(timeoutSeconds * 1000);
     let checkpoint;
     async function record(phase, data = {}) {
@@ -2559,6 +2567,7 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         if (triggers) Object.assign(headers, { 'OpenAI-Beta': 'workspace_agent_runs=v1',
             'Idempotency-Key': receipt.idempotencyKey, 'Content-Type': 'application/json' });
         await record('dispatch_pending');
+        checkDispatchDeadline(signal,deadlineAt);
         dispatched = true;
         const response = await fetcher(base + (triggers ? '/trigger' : '/runs/' + params.run_id), {
             method: triggers ? 'POST' : 'GET', headers, signal, redirect: 'error',
@@ -2632,10 +2641,12 @@ export async function runWorkspace(token, invocation, emit = emitStdout, fetcher
         const outcomeUnconfirmed = triggers && dispatched && !receipt.workspaceRunId && !billing &&
             (!receipt.httpStatus || (receipt.httpStatus >= 200 && receipt.httpStatus < 300) ||
                 [408, 409, 425].includes(receipt.httpStatus) || receipt.httpStatus >= 500);
-        await record('error', { outcomeUnconfirmed, apiCode: details.apiCode }).catch(() => {});
+        if (!dispatched && error.name==='TimeoutError') receipt.timeoutPhase='before-api-dispatch';
+        await record('error', { outcomeUnconfirmed, apiCode: details.apiCode,
+            dispatch: receipt.httpStatus ? 'response-received' : dispatched ? 'attempted' : 'not-attempted' }).catch(() => {});
         finalResult = { kind: 'error', stage: 'workspace', receipt, outcomeUnconfirmed,
             dispatch: receipt.httpStatus ? 'response-received' : dispatched ? 'attempted' : 'not-attempted',
-            ...(signal.aborted ? { localDeadlineReached: true } : {}),
+            ...(signal.aborted || receipt.timeoutPhase==='before-api-dispatch' ? { localDeadlineReached: true } : {}),
             ...(invocation.includeApiMessage ? { apiMessage: apiMessage(error, token) } : {}),
             ...details };
         process.exitCode = 1;
@@ -2744,7 +2755,7 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
             return emitPreflight(action, error, emit);
         }
     }
-    if (client?.legatusIdentity && client.legatusDispatch) {
+    if (client?.legatusDispatch && !['live.audio','realtime.speech','realtime.translate'].includes(action)) {
         const dispatch = {};
         return client.legatusDispatch(dispatch, () => runApiInvocation(client, invocation, emit, dispatch));
     }
@@ -2978,6 +2989,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         uploadId: action.startsWith('uploads.') ? id || undefined : undefined };
     const deadlineAt = performance.now() + invocation.timeoutSeconds * 1000;
     const signal = AbortSignal.timeout(invocation.timeoutSeconds * 1000);
+    const checkDispatch = () => checkDispatchDeadline(signal, deadlineAt);
+    // SDK serialization and identity exchange may also take time after preflight.
+    if (apiDispatch) apiDispatch.before = checkDispatch;
     function mediaTiming(started, phase) {
         const now = performance.now();
         if (!signal.aborted && now <= deadlineAt) return;
@@ -3131,13 +3145,15 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             throw Error('Missing local upload content.');
         let targets;
         [checkpoint, eventOutput, targets, releaseOutputs] = await preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings);
+        checkDispatch();
         if (operation.kind === 'transfer') {
             const data = await transferUpload(client, inputHandle, inputFile, params, options, async (name, makeRequest) => {
+                checkDispatch();
                 stage = name;
                 dispatch = 'attempted';
                 delete receipt.httpStatus;
                 delete receipt.headers;
-                const response = await makeRequest.asResponse();
+                const response = await makeRequest().asResponse();
                 dispatch = 'response-received';
                 receipt.httpStatus = response.status;
                 receipt.headers = headersOf(response.headers);
@@ -3151,8 +3167,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         if(action==='realtime.translate'){
             stage='realtime-translation';
             await record('translation_connecting');
+            checkDispatch();
             const data=await translate(client.WebSocketTransport,client.apiKey,params,inputHandle,signal,receipt,
-                targets.get(outputFile),outputFile,()=>{dispatch='attempted';},mediaTiming);
+                targets.get(outputFile),outputFile,()=>{checkDispatch(); dispatch='attempted';},mediaTiming);
             receipt.nextStep='inspect-audio-and-translation';
             await recordResult('translation_published',{bytes:data.bytes,sha256:data.sha256});
             finalResult={receipt,data};
@@ -3161,8 +3178,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         if(action==='realtime.speech'){
             stage='realtime-speech';
             await record('speech_connecting');
+            checkDispatch();
             const data=await renderSpeech(client.WebSocketTransport,client.apiKey,params,signal,receipt,
-                targets.get(outputFile),outputFile,()=>{dispatch='attempted';},mediaTiming);
+                targets.get(outputFile),outputFile,()=>{checkDispatch(); dispatch='attempted';},mediaTiming);
             const review=receipt.speechUsageVerification?.state==='unverified';
             receipt.nextStep=review?'review':'inspect-audio';
             if(review)process.exitCode=1;
@@ -3174,7 +3192,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             stage = 'live-audio';
             const data = await runLiveAudio(client.WebSocketTransport, client.apiKey, inputHandle, outputFile,
                 params, signal, receipt, async (phase, extra) => {
-                    if (phase === 'live_connection_attempted') { dispatch = 'attempted'; return; }
+                    if (phase === 'live_connection_attempted') { checkDispatch(); dispatch = 'attempted'; return; }
                     if (phase === 'live_closed') return recordResult(phase, extra);
                     await record(phase, extra);
                 }, targets.get(outputFile),mediaTiming);
@@ -3190,8 +3208,10 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         }
         if (operation.kind === 'wait') {
             await record('wait_started');
+            checkDispatch();
             const result = await waitForBatch(client, invocation, options, receipt, (phase, fields) =>
                 phase === 'downloaded' ? record(phase, fields) : recordResult(phase, fields), state => {
+                if (state==='attempted') checkDispatch();
                 stage = 'batch-wait';
                 dispatch = state;
             }, warnings, targets);
@@ -3205,6 +3225,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             await record('dispatch_pending');
             const call=async(name,resource,query)=>{
                 const fn=resolveOperation(client,operations.get(name));
+                checkDispatch();
                 dispatch='attempted';
                 const response=await fn(resource,query,{...options,headers:{'X-Client-Request-Id':randomUUID()}}).asResponse();
                 dispatch='response-received';
@@ -3231,10 +3252,11 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         const args = call?[...(operation.id?[id]:[]),...(operation.method==='hangup'?[]:[call.body]),options]:
             action==='models.list' ? [{...options,query:modelQuery(params)}] :
             [...(operation.id ? [id] : []), ...(operation.params&&action!=='skills.content.retrieve' ? [wireParams] : []), options];
+        await record('dispatch_pending');
+        checkDispatch();
         stage = 'request';
         if(action==='environments.create'&&params.environment?.type==='openai_hosted')
             receipt.prewarm={submittedAt:new Date().toISOString(),unattachedSeconds:300,keyRetentionSeconds:86400};
-        await record('dispatch_pending');
         dispatch = 'attempted';
         if (daybreak) daybreak.acceptanceState = 'unconfirmed';
         const transport = {};
@@ -3698,7 +3720,12 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         if (apiDispatch && !apiDispatch.started && dispatch === 'attempted') {
             dispatch = 'not-attempted';
             stage = 'preflight';
-            if(client.legatusIdentity && signal.aborted) receipt.timeoutPhase='before-api-dispatch';
+            delete receipt.prewarm;
+            if (daybreak) daybreak.acceptanceState = 'not-attempted';
+        }
+        if (dispatch==='not-attempted' && (error.name==='TimeoutError' || signal.aborted)) {
+            stage = 'preflight';
+            receipt.timeoutPhase='before-api-dispatch';
             if (daybreak) daybreak.acceptanceState = 'not-attempted';
         }
         if (error.streamTypeConflict) receipt.streamTypeConflict = error.streamTypeConflict;
@@ -3714,9 +3741,9 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
         const details = errorDetails(error);
         const retainedBatchHttp = operation.kind === 'wait' && !details.httpStatus && receipt.batchReadError;
         if (receipt.httpErrorObservation) receipt.timeoutPhase=signal.aborted || error.name?.includes('Timeout') ? 'reading-error-body':'error-body-unavailable';
-        else if((signal.aborted||error.name?.includes('Timeout'))&&['live.audio','realtime.speech','realtime.translate'].includes(action))
+        else if(dispatch!=='not-attempted'&&(signal.aborted||error.name?.includes('Timeout'))&&['live.audio','realtime.speech','realtime.translate'].includes(action))
             receipt.timeoutPhase=receipt.resourceStatus==='closed'||receipt.resourceStatus==='completed'?'local-audio-publication':'audio-transport';
-        else if(signal.aborted || error.name?.includes('Timeout')) receipt.timeoutPhase=receipt.httpStatus?'reading-response':'before-headers';
+        else if(!receipt.timeoutPhase && (signal.aborted || error.name?.includes('Timeout'))) receipt.timeoutPhase=receipt.httpStatus?'reading-response':'before-headers';
         if (retainedBatchHttp) {
             Object.assign(details, receipt.batchReadError, { httpStatus: receipt.httpStatus, headers: receipt.headers });
         }
@@ -3758,7 +3785,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
             ...(invocation.includeApiMessage&&!operation.call&&action!=='realtime.translate' ? { apiMessage: apiMessage(error) } : {}),
             ...(stage === 'download' ? { localArtifact: { state: 'not-confirmed', publication: error.publication,
                 next: operation.kind === download ? 'Recover the requested artifact by ID' : 'Inspect the provider and local outcome before repeating' } } : {}),
-            ...(signal.aborted ? { localDeadlineReached: true } : {}),
+            ...(signal.aborted || receipt.timeoutPhase==='before-api-dispatch' ? { localDeadlineReached: true } : {}),
             ...(eventOutput ? { eventFile, observedEventsSaved: false,
                 ...(!eventOutputFailed && observedEventPrefix ? { savedEventPrefixCount: observedEventPrefix } : {}) } : {}),
             ...(streaming && dispatch !== 'not-attempted'

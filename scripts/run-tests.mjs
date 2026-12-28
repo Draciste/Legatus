@@ -47,7 +47,10 @@ if (!args.includes('--list')) {
             '--test-reporter=' + new URL('test-qualification.mjs', import.meta.url).href,
             '--test-reporter-destination=stderr');
     }
-    const child = spawnSync(process.execPath, ['--test', ...reporters, ...files], {
+    // On Windows each parallel suite can start a cold PowerShell process.
+    // Bound contention without changing test selection or application deadlines.
+    const concurrency = process.platform==='win32' ? ['--test-concurrency=2'] : [];
+    const child = spawnSync(process.execPath, ['--test', ...concurrency, ...reporters, ...files], {
         cwd: root, env, stdio: 'inherit', windowsHide: true,
     });
     if (child.error) throw child.error;

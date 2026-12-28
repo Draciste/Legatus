@@ -76,7 +76,7 @@ export async function transferUpload(client, handle, filename, params, options, 
     }
     const requestedMetadata = { filename: path.basename(filename), purpose };
     await record('upload_create_pending', { bytes: original.size });
-    const upload = await call('upload_create', client.uploads.create({
+    const upload = await call('upload_create', () => client.uploads.create({
         bytes: original.size, ...requestedMetadata, mime_type,
         ...(expires_after ? { expires_after } : {}),
     }, options));
@@ -110,7 +110,7 @@ export async function transferUpload(client, handle, filename, params, options, 
         checksum.update(data);
         optionalMd5?.update(data);
         await record('part_dispatch_pending', { offset, bytes });
-        const part = await call('upload_part', client.uploads.parts.create(upload.id, {
+        const part = await call('upload_part', () => client.uploads.parts.create(upload.id, {
             data: new File([data], 'part.bin'),
         }, options));
         if (part?.object !== 'upload.part' || part.error != null || part.upload_id !== upload.id || typeof part.id !== 'string' ||
@@ -125,7 +125,7 @@ export async function transferUpload(client, handle, filename, params, options, 
     await verifySource();
     receipt.sourceSha256 = checksum.digest('hex');
     await record('upload_complete_pending', { partCount: partIds.length });
-    const result = await call('upload_complete', client.uploads.complete(upload.id, {
+    const result = await call('upload_complete', () => client.uploads.complete(upload.id, {
         part_ids: partIds, ...(optionalMd5 ? { md5: optionalMd5.digest('hex') } : {}),
     }, options));
     checkUpload(result, upload.id, original.size, 'completed');

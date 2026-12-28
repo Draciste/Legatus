@@ -49,7 +49,7 @@ function mcpReplies(dir, requests, { isolatedPath = false, powerShell = '', enve
         }
     }
     const result = spawnSync(process.execPath, argv,
-        { input: messages, encoding: 'utf8', timeout: 20_000, env });
+        { input: messages, encoding: 'utf8', timeout: 45_000, env });
     requireProcess(result, 'MCP tool process');
     return result.stdout.trim().split('\n').map(line => {
         const message = JSON.parse(line);
@@ -128,7 +128,7 @@ test('result inventory is read-only, scoped, searchable and truthfully paginated
     for (const name of data) await writeFile(path.join(dir, name), 'body requires explicit read');
     function list(args) {
         const [, result] = mcpReplies(dir, [['tools/call', { name: 'list_results', arguments: args }]]);
-        assert.equal(result.isError, undefined);
+        assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
         return JSON.parse(result.content[0].text);
     }
     const first = list({ contains: '日本', limit: 1 });
@@ -167,7 +167,12 @@ test('result scan cursors advance even over empty pages and reject a changed sou
         assert.equal(reply.id, id);
         return reply.result;
     }
-    const list = async args => JSON.parse((await request('tools/call', { name: 'list_results', arguments: args })).content[0].text);
+    const list = async (args,expectedError) => {
+        const reply=await request('tools/call', { name: 'list_results', arguments: args });
+        assert.equal(reply.isError,expectedError ? true : undefined,JSON.stringify(reply.structuredContent));
+        assert.equal(reply.structuredContent?.code,expectedError);
+        return JSON.parse(reply.content[0].text);
+    };
     try {
         await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
         const first = await list({ contains: target });
@@ -182,10 +187,10 @@ test('result scan cursors advance even over empty pages and reject a changed sou
         }
         assert.equal(next.complete, true);
         assert.deepEqual(names, [target]);
-        assert.equal((await list({ cursor: first.nextCursor })).code, 'result_cursor_expired');
+        assert.equal((await list({ cursor: first.nextCursor },'result_cursor_expired')).code, 'result_cursor_expired');
         const stale = await list({ contains: 'absent' });
         await writeFile(path.join(dir, 'new-result.txt'), '');
-        assert.equal((await list({ cursor: stale.nextCursor })).code, 'result_source_changed');
+        assert.equal((await list({ cursor: stale.nextCursor },'result_source_changed')).code, 'result_source_changed');
     } finally {
         mcp.stdin.end();
         await finish;
@@ -1551,5 +1556,51 @@ test('The planner exposes the same local-only evidence through the library, exec
     for(const result of [JSON.parse(child.stdout),JSON.parse(reply.content[0].text)]){
         assert.ok(Number.isFinite(Date.parse(result.checkedAt)));
         assert.deepEqual({...result,checkedAt:null},{...JSON.parse(JSON.stringify(direct)),checkedAt:null});
+    }
+}));
+
+test('Result timestamps distinguish unavailable native evidence from an empty page',()=>fixture(async dir=>{
+    const name='Čas ⏳.txt';
+    await writeFile(path.join(dir,name),'unchanged');
+    const cmd=`import cp from 'node:child_process';
+    import {promisify} from 'node:util';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {PassThrough} from 'node:stream';
+    const orig=promisify(cp.execFile);
+    const fake=()=>{};
+    fake[promisify.custom]=(exe,args,options)=>{
+        if (!args.at(-1)?.includes('LastWriteTimeUtc.Ticks')) return orig(exe,args,options);
+        const value=JSON.parse(process.env.PROBE_REPLY);
+        if (options.timeout!==30000) throw Error('Wrong time budget');
+        const result=value.code ? Promise.reject(Object.assign(Error('local-only detail'),value)):Promise.resolve(value);
+        result.child={stdin:new PassThrough()};
+        return result;
+    };
+    cp.execFile=fake;
+    syncBuiltinESMExports();
+    await import('node:url').then(u=>import(u.pathToFileURL(process.argv[1]).href));`;
+    const input=[['initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'probe',version:'1'}}],
+        ['tools/call',{name:'list_results',arguments:{}}]].map(([method,params],id)=>JSON.stringify({jsonrpc:'2.0',method,params,id})).join('\n')+'\n';
+    for (const [value,code] of [[{code:'ETIMEDOUT'},'timestamp_timeout'],[{code:'ENOENT'},'timestamp_unverified'],
+        [{stdout:'bad tick'},'timestamp_unverified'],[{stdout:'123\n456'},'timestamp_unverified'],
+        [{stdout:'638359424780000000'},null]]) {
+        const run=spawnSync(process.execPath,['--input-type=module','-e',cmd,mcpEntry,dir,dir],{input,
+            timeout:15000,windowsHide:true,encoding:'utf8',env:{...mcpTestEnv,PROBE_REPLY:JSON.stringify(value)}});
+        assert.ifError(run.error);
+        assert.equal(run.status,0,run.stderr);
+        assert.doesNotMatch(run.stdout,/local-only detail/);
+        const result=JSON.parse(run.stdout.trim().split('\n').at(-1)).result;
+        if(process.platform==='win32' && code){
+            assert.equal(result.isError,true);
+            assert.equal(result.structuredContent.code,code);
+            assert.equal(JSON.parse(result.content[0].text).code,code);
+        } else {
+            assert.equal(result.isError,undefined);
+            const page=JSON.parse(result.content[0].text);
+            assert.deepEqual(page.items.map(row=>row.name),[name]);
+            assert.equal(page.complete,true);
+            assert.equal(page.unreadable,0);
+            if(process.platform==='win32')assert.ok(JSON.stringify(page).includes('2023-11-18T22:14:38.000000000Z'));
+        }
     }
 }));

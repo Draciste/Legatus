@@ -10,7 +10,7 @@ import { parseApiJson, exactZonedTime } from './openai-json.mjs';
 import { legatusVersion } from './openai-agents.mjs';
 import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, localText } from './openai-workbench.mjs';
 
-import { provisionTasks, taskExtension } from './openai-mcp-tasks.mjs';
+import { directoryRoot, provisionTasks, taskExtension } from './openai-mcp-tasks.mjs';
 
 const modernVersion='2026-07-28';
 const metaName = key => 'io.modelcontextprotocol/'+key;
@@ -52,7 +52,10 @@ async function observeDates(root,names,scan) {
         } catch { /* Missing evidence is handled as unreadable below. */ }
     }
     const system=process.env.SystemRoot;
-    if (!pending.length || !system) return;
+    if (!pending.length) return;
+    const unverified = () => new LocalTextError('timestamp_unverified',
+        'Native Windows result timestamps are unavailable. Check Windows PowerShell before restarting the scan.');
+    if (!system) throw unverified();
     const command = '$ErrorActionPreference="Stop"; while ($null -ne ($line=[Console]::ReadLine())) { '+
         'try { $path=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)); '+
         '$f=[IO.FileInfo]::new($path); if (!$f.Exists -or ($f.Attributes -band 1024)) {throw "unavailable"}; '+
@@ -60,12 +63,17 @@ async function observeDates(root,names,scan) {
         'catch { [Console]::WriteLine("-") } }';
     const proc=exec(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),
         ['-NoLogo','-NoProfile','-NonInteractive','-Command',command],
-        {env:{SystemRoot:system},windowsHide:true,timeout:10000,maxBuffer:256*1024});
-    proc.child.stdin.on('error',()=>{}); // Early exit leaves no usable timestamp.
-    proc.child.stdin.end(pending.map(([file])=>Buffer.from(file).toString('base64')+'\n').join(''));
-    const {stdout}=await proc;
+        {env:{SystemRoot:system},windowsHide:true,timeout:30000,maxBuffer:256*1024});
+    proc.child.stdin?.on('error',()=>{}); // Early exit leaves no usable timestamp.
+    proc.child.stdin?.end(pending.map(([file])=>Buffer.from(file).toString('base64')+'\n').join(''));
+    const {stdout}=await proc.catch(error=>{
+        if (error.killed || error.code==='ETIMEDOUT')
+            throw new LocalTextError('timestamp_timeout',
+                'Windows PowerShell did not return result timestamps within 30 seconds. Restart the scan.');
+        throw unverified();
+    });
     const dates=stdout.trim().split(/\r?\n/);
-    if (dates.length!==pending.length) return;
+    if (dates.length!==pending.length || dates.some(v=>!/^(?:-|\d{1,19})$/.test(v))) throw unverified();
     dates.forEach((value,i)=>{
         const [,version,name]=pending[i];
         if (/^\d+$/.test(value)) scan.dates.set(name+':'+version,(BigInt(value)-621355968000000000n)*100n);
@@ -300,6 +308,8 @@ function emit(message) {
 }
 
 export async function serve(checkpoints, results, powerShell,remoteClient) {
+    checkpoints = await directoryRoot(checkpoints);
+    results = await directoryRoot(results);
     const remoteProject=process.env.LEGATUS_MCP_REMOTE_PROJECT;
     const remoteIds=new Set((process.env.LEGATUS_MCP_REMOTE_IDS??'').split(',').map(s=>s.trim()).filter(Boolean));
     const remoteEnabled=/^proj_[\w-]{1,190}$/.test(remoteProject??'') && remoteIds.size>0;
@@ -811,7 +821,7 @@ async function configuredDirectory(directory) {
     return canonical;
 }
 
-if(process.argv[1] && await realpath(process.argv[1]).catch(()=>null)===fileURLToPath(import.meta.url)) try {
+if(process.argv[1] && await realpath(process.argv[1]).catch(()=>null)===await realpath(fileURLToPath(import.meta.url))) try {
     if (unexpected.length) throw Error('Supply checkpoint directory, result directory and optional PowerShell executable.');
     if (explicitPowerShell && !path.isAbsolute(explicitPowerShell)) throw Error('PowerShell path must be absolute.');
     await serve(await configuredDirectory(checkpointDir), await configuredDirectory(resultDir), explicitPowerShell);

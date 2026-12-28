@@ -14,9 +14,9 @@ test('same consumer questions agree across module API, CLI, PowerShell and fresh
 });
 
 test('reviewed suites and substantive Battleground variants survive independent deletion controls',()=>{
-    assert.equal(verifyEvidence().scenarioCount,163);
+    assert.equal(verifyEvidence().scenarioCount,166);
     const load=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
-    for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m,/^\| O41 .*$/m,/^\| O50 .*$/m,/^\| O63 .*$/m,/^\| O68 .*$/m,/^\| O69 .*$/m,/^\| O70 .*$/m,/^\| O99 .*$/m,/^\| O100 .*$/m,/^\| O101 .*$/m,/^\| O102 .*$/m])
+    for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m,/^\| O41 .*$/m,/^\| O50 .*$/m,/^\| O63 .*$/m,/^\| O68 .*$/m,/^\| O69 .*$/m,/^\| O70 .*$/m,/^\| O99 .*$/m,/^\| O100 .*$/m,/^\| O101 .*$/m,/^\| O102 .*$/m,/^\| O103 .*$/m,/^\| O104 .*$/m,/^\| O105 .*$/m])
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(pattern,'| S39a | | |'):load(f)),/scenario/i);
     assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(/^\| O\d\d .*$/gm,''):load(f)),/scenario/i);
     assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?

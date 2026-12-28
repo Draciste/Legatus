@@ -172,7 +172,8 @@
     "provider access errors and uncertain dispatch receive distinct Daybreak classifications with no retry"
   ],
   "scripts/tests/deadline-039.test.mjs": [
-    "A deadline just before opening a file stream returns one result and releases reservations"
+    "A deadline just before opening a file stream returns one result and releases reservations",
+    "Pending flush expiry sends nothing, sent writes retain uncertainty, and pending intent survives locally"
   ],
   "scripts/tests/decision-boundaries.test.mjs": [
     "panel selection preserves sign and rejects mixed accounts, stale data and ambiguous labels",
@@ -334,7 +335,8 @@
     "MCP cancellation does not resurrect a durable task or emit the cancelled RPC result",
     "MCP persisted read survives graceful stdio EOF before polling",
     "Actual stdio lookup returns the intended action for the full valid multilingual set",
-    "Modern local reads reserve capacity before directory IO and expire without touching unrelated data"
+    "Modern local reads reserve capacity before directory IO and expire without touching unrelated data",
+    "The MCP entry answers on the native directory identity and durable reads reject redirects and overlap"
   ],
   "scripts/tests/mcp-queue-039.test.mjs": [
     "Both new and retrieved Tasks bind the same task ID, regardless of incoming metadata",
@@ -675,6 +677,7 @@
     "MCP inventory separates invalid Unix bytes and historical Windows times from ordinary results",
     "benchmark repetition counts preserve sparse groups, original ordering and literal keys",
     "list_jobs distinguishes an abnormal shell exit, a timeout and a malformed checkpoint page",
-    "The planner exposes the same local-only evidence through the library, executable and MCP"
+    "The planner exposes the same local-only evidence through the library, executable and MCP",
+    "Result timestamps distinguish unavailable native evidence from an empty page"
   ]
 }

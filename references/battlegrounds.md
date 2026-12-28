@@ -307,6 +307,9 @@ claims about real access, media delivery, billing or remote effects.
 | O100 | Replay an exec with a failed command inside a completed turn. Change a single byte of the file read back after a successful patch. | Check item and turn separately. Keep the failed item and the readback conflict even after a later attempt. |
 | O101 | Change the payer of a provider route. Resume a ChatKit thread with the right job and a different user. | No inherited authority, account, grade or funding. |
 | O102 | Compare pre-negotiation with the default WebRTC path, interrupt the first reply and return to standard. Swap device, repeat a session ID and echo an SDP offer. | Record the actual symptoms. No automatic reconnect, claimed WARP speedup or invented first sound. |
+| O103 | Start the MCP script and its imported entry through alternate Windows case and 8.3 paths. Replace a parent with a junction or overlap the store and results. | Require a real reply and the original job identity. Reject linked or overlapping private storage. A zero exit alone is insufficient. |
+| O104 | Slow a native timestamp read, then time it out or return malformed output. | Preserve precise times under bounded delay. Surface missing evidence separately from an empty directory. |
+| O105 | Stall a pending checkpoint flush before a read, write, Batch wait, multipart transfer or Workspace trigger. Then lose a response after an actual write. | Count transport calls and compare the final receipt and checkpoint. The first case sends nothing. The second keeps the effect unconfirmed. |
 
 ## Repeatable starting points
 

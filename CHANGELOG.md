@@ -13,6 +13,7 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.41](#changes-in-0141) | 2026-12-28 | Expand API, MCP, media and funding checks. Fix Windows startup and result discovery. Separate local timeouts from unconfirmed API writes. |
 | [0.1.40](#changes-in-0140) | 2026-12-28 | Check MCP tasks, citations and media sessions. Expand API coverage, review workflows, funding checks, portable setup and regression tests. |
 | [0.1.39](#changes-in-0139) | 2026-12-28 | Check job identity, review scope and Live session changes before accepting results. Strengthen Batch and file recovery, cost and credit checks, verifier repair, rollback and offline tests. |
 | [0.1.38](https://github.com/Draciste/Legatus/releases/tag/v0.1.38) | 2026-12-26 | Stop expired Live media and mismatched review sessions. Bind CI attempts, branch names, program results, time evidence and Batch inputs. Preserve partial counts and file references. Check pagination, cache context, individual request pricing and credit evidence. Improve Czech and English discovery. |
@@ -54,6 +55,23 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.41
+
+This is the public successor to 0.1.38. It includes the
+[0.1.39 checkpoint](#changes-in-0139) and the [0.1.40 candidate](#changes-in-0140).
+The 0.1.40 tag failed Windows qualification and has no published release.
+
+- Expand the API catalog, verify citations and media output, and check model,
+  project and funding evidence. Support the 2026-07-28 MCP protocol
+  alongside four earlier versions.
+- Resolve alternate Windows path spellings at startup. Verify directory
+  identities during scans and keep task storage isolated. Report unavailable
+  Windows timestamps separately from an empty result page.
+- Check time budgets after local writes and before dispatch. Preserve evidence
+  of uncertain effects if an API write already started.
+- Cover native directory aliases, delayed timestamp collection, slow checkpoint
+  writes and missing responses in the regression suite.
 
 ## Changes in 0.1.40
 

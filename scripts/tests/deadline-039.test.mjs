@@ -21,6 +21,10 @@ const output={id:'line1',custom_id:'line_1',error:null,response:{status_code:200
 globalThis.fetch=async (url,options)=>{
     const route=new URL(url).pathname;
     note(options.method+' '+route);
+    if(point==='sent'){
+        await hold('sent');
+        throw new DOMException('Response not observed','TimeoutError');
+    }
     if(route==='/v1/batches/batch_t')return Response.json({object:'batch',id:'batch_t',status:'completed',
         endpoint:'/v1/responses',input_file_id:'file-in',output_file_id:'file-out',error_file_id:null,
         request_counts:{total:1,completed:1,failed:0}});
@@ -35,16 +39,18 @@ async function hold(tag){
     if(blocked||point!==tag)return;
     blocked=true;
     note('wait '+tag);
-    await new Promise(resolve=>setTimeout(resolve,1150));
+    await new Promise(resolve=>setTimeout(resolve,point==='pending' && process.env.SLOW_FLUSH ? 2200 : 1150));
 }
 fs.open=async(...args)=>{
     const h=await original(...args), file=String(args[0]);
-    if(file===path.join(dir,'checkpoint.jsonl')){
+    if(file===path.join(dir,'checkpoint.jsonl') || file===path.join(dir,'İ.jsonl')){
         const sync=h.sync.bind(h);
         h.sync=async()=>{
             await sync();
             const last=(await fs.readFile(file,'utf8')).trim().split('\n').at(-1);
             if(last&&JSON.parse(last).phase==='downloaded')await hold('batch');
+            if(last&&['dispatch_pending','upload_create_pending','wait_started'].includes(JSON.parse(last).phase))
+                await hold('pending');
         };
     }
     if(path.basename(file).startsWith('.legatus-part-')){
@@ -106,5 +112,50 @@ test('A deadline just before opening a file stream returns one result and releas
         const target=point==='batch'?join(dir,'error.jsonl'):outputFile;
         const resumed=run({...retrieval,outputFile:target},'');
         assert.equal(resumed.data.bytes,(await fs.stat(target)).size);
+    }
+});
+
+test('Pending flush expiry sends nothing, sent writes retain uncertainty, and pending intent survives locally',{timeout:100000},async t=>{
+    const temp=await fs.mkdtemp(join(tmpdir(),'legatus-čekání-'));
+    const hook=join(temp,'local.mjs');
+    t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+    await fs.writeFile(hook,stub);
+    const inputFile=join(temp,'data.txt');
+    await fs.writeFile(inputFile,'test');
+    for (const spec of [
+        {action:'responses.retrieve',id:'resp_test',request:{stream:true,starting_after:1}},
+        {action:'environments.create',request:{environment:{type:'openai_hosted'}},idempotencyKey:'idem_1'},
+        {action:'batches.wait',id:'batch_t'},
+        {action:'uploads.transfer',inputFile,request:{purpose:'user_data',mime_type:'text/plain'}},
+        {action:'workspace.trigger',id:'agtch_fixture',request:{input:'hello'}},
+        {action:'responses.create',request:{model:'fixture',input:'ok'}},
+    ]) {
+        const sent=spec.action==='responses.create', stream=spec.action==='responses.retrieve';
+        const dir=await fs.mkdtemp(join(temp,'job'));
+        const checkpointPath=join(dir,stream?'İ.jsonl':'checkpoint.jsonl');
+        const inv={...spec,checkpointPath,timeoutSeconds:stream?2:1,...(stream?{eventFile:join(dir,'events-日本.jsonl')}:{})};
+        const child=spawnSync(process.execPath,['--import',pathToFileURL(hook).href,cli],{windowsHide:true,
+            encoding:'utf8',timeout:24000,input:JSON.stringify(inv),
+            env:{...Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(OPENAI_|NODE_|LEGATUS_|CODEX_|SLOW_FLUSH)/i.test(k))),
+                LEGATUS_UPDATE_MODE:'manual',OPENAI_API_KEY:'sk-'+'OFFLINE'.repeat(4),
+                OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN:'fixture-token-0123456789',LEGATUS_FIXTURE_DIR:dir,
+                LEGATUS_FIXTURE_WAIT:sent?'sent':'pending',SLOW_FLUSH:stream?'yes':''}});
+        assert.ifError(child.error);
+        assert.equal(child.status,1,child.stderr);
+        const row=JSON.parse(child.stdout.trim()),info=spec.action+' '+JSON.stringify(row);
+        assert.equal(row.dispatch,sent?'attempted':'not-attempted',info);
+        assert.equal(row.receipt.timeoutPhase,sent?'before-headers':'before-api-dispatch',info);
+        assert.equal(row.receipt.prewarm,undefined);
+        assert.equal(row.localDeadlineReached,true);
+        assert.equal(row.outcomeUnconfirmed,sent);
+        assert.equal(row.stage,sent?'request':spec.action==='workspace.trigger'?'workspace':'preflight');
+        const calls=(await fs.readFile(join(dir,'requests.txt'),'utf8')).trim().split('\n');
+        assert.deepEqual(calls,sent?['POST /v1/responses','wait sent']:['wait pending']);
+        const lines=(await fs.readFile(checkpointPath,'utf8')).trim().split('\n').map(l=>JSON.parse(l));
+        assert.ok(lines.some(x=>['dispatch_pending','upload_create_pending','wait_started'].includes(x.phase)));
+        assert.equal(lines.at(-1).phase,'error');
+        assert.equal(lines.at(-1).timeoutPhase,row.receipt.timeoutPhase);
+        assert.equal(lines.at(-1).dispatch,row.dispatch);
+        assert.equal(lines.at(-1).outcomeUnconfirmed,sent);
     }
 });

@@ -162,3 +162,41 @@ test('Modern local reads reserve capacity before directory IO and expire without
     assert.equal(await tasks.access(id),null);
     assert.deepEqual(await readdir(store),['private.done']);
 });
+
+test('The MCP entry answers on the native directory identity and durable reads reject redirects and overlap',async t=>{
+    const {directoryRoot}=await import('../openai-mcp-tasks.mjs');
+    const {symlink}=await import('node:fs/promises');
+    const {spawnSync}=await import('node:child_process');
+    const [jobs,store,other]=await directories(t);
+    const windows=process.platform==='win32';
+    const name=windows?join(jobs,'..','JOBS'):jobs;
+    const alias=await realpath(name).then(c=>c===jobs?name:jobs,()=>jobs);
+    assert.equal(await directoryRoot(alias),jobs);
+    await assert.rejects(directoryRoot('relative'),/absolute/);
+    const entry=fileURLToPath(new URL('../openai-workbench-mcp.mjs',import.meta.url));
+    const spelling=windows?entry.replace('openai-workbench-mcp.mjs','OPENAI-WORKBENCH-MCP.mjs'):entry;
+    const script=await realpath(spelling).then(async v=>v===await realpath(entry)?spelling:entry,()=>entry);
+    const input=JSON.stringify({jsonrpc:'2.0',id:71,method:'server/discover',params:modern()})+'\n';
+    const launch=argv=>{
+        const run=spawnSync(process.execPath,argv,{windowsHide:true,encoding:'utf8',timeout:30000,input,
+            env:{...process.env,LEGATUS_MCP_TASK_DIR:store,LEGATUS_UPDATE_MODE:'manual',
+                LEGATUS_MCP_REMOTE_PROJECT:'',LEGATUS_MCP_REMOTE_IDS:''}});
+        assert.ifError(run.error);
+        assert.equal(run.status,0,run.stderr);
+        assert.ok(run.stdout.trim(),'MCP exited successfully without answering');
+        const reply=JSON.parse(run.stdout);
+        assert.equal(reply.id,71);
+        assert.deepEqual(reply.result.supportedVersions,[version]);
+    };
+    launch([script,alias,other]);
+    launch(['--input-type=module','-e',
+        "import {serve} from "+JSON.stringify(new URL('../openai-workbench-mcp.mjs',import.meta.url).href)+
+        ";await serve("+JSON.stringify(alias)+","+JSON.stringify(other)+",null)"]);
+    const mirror=join(other,'entrance'),inner=join(store,'inner');
+    await mkdir(inner,{mode:0o700});
+    await symlink(store,mirror,windows?'junction':'dir');
+    await assert.rejects(provisionTasks(mirror,jobs),/unlinked/);
+    await assert.rejects(provisionTasks(join(mirror,'inner'),jobs),/unlinked/);
+    await assert.rejects(provisionTasks(jobs,alias),/separate/);
+    await assert.rejects(provisionTasks(inner,jobs,store),/separate/);
+});

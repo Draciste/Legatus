@@ -12,16 +12,43 @@ const ttlMs = 120000;
 const taskPattern = /^(\d{13})-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const failed = {status:'failed',error:{code:-32603,message:'Checkpoint read interrupted. Start a new local read.'}};
 
+// Windows can spell the same directory with an 8.3 segment or different
+// casing. Normalize once at startup. Never loosen identity checks on a cursor.
+export async function directoryRoot(directory) {
+    if (!directory) return null;
+    if (!path.isAbsolute(directory)) throw Error('Pass absolute paths for local directories.');
+    const requested = path.resolve(directory);
+    const canonical = await realpath(requested);
+    const failure = () => Error('Use an unlinked local directory with a stable identity.');
+    if (canonical !== requested) {
+        if (process.platform !== 'win32') throw failure();
+        // Reject junctions and symlinks, including a redirect in an ancestor.
+        for (let part=requested; path.dirname(part)!==part; part=path.dirname(part)) {
+            const info=await lstat(part);
+            if (!info.isDirectory() || info.isSymbolicLink()) throw failure();
+        }
+    }
+    const original=await lstat(requested,{bigint:true});
+    const actual=await lstat(canonical,{bigint:true});
+    if (!original.isDirectory() || !actual.isDirectory() || !actual.ino ||
+        original.dev!==actual.dev || original.ino!==actual.ino || await realpath(requested)!==canonical)
+        throw failure();
+    return canonical;
+}
+
 export async function provisionTasks(directory, checkpoints, results) {
     if (!directory) return null;
-    const root = path.resolve(directory);
+    const root = await directoryRoot(directory);
     const contains=(parent,child)=>{
         const childPath=path.relative(parent,child);
         return !path.isAbsolute(childPath) && !/^\.\.(?:[\\/]|$)/.test(childPath);
     };
-    if (!checkpoints || !path.isAbsolute(directory) || await realpath(root) !== root ||
-        [checkpoints,results].filter(Boolean).some(path=>contains(root,path)||contains(path,root)))
-        throw Error('Configure checkpoints and use a separate absolute private task directory outside results.');
+    const overlaps = (a,b) => contains(a,b) || contains(b,a);
+    const invalid = () => Error('Configure checkpoints and use a separate absolute private task directory outside results.');
+    if (!checkpoints || [checkpoints,results].some(dir => dir && overlaps(directory,dir))) throw invalid();
+    checkpoints = await directoryRoot(checkpoints);
+    results = await directoryRoot(results);
+    if (overlaps(root,checkpoints) || (results && overlaps(root,results))) throw invalid();
     const source = await pinPublicationTarget(path.join(checkpoints,'scope'));
     const store = await pinPublicationTarget(path.join(root,'scope'));
     if (source.identity.dev===store.identity.dev && source.identity.ino===store.identity.ino)

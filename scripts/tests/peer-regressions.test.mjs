@@ -301,8 +301,10 @@ test('WAV validates declared lengths and linear frame metadata before publicatio
 
 test('Windows checks ordinary name aliases according to the actual directory', { skip: process.platform !== 'win32' }, async () => {
     await scratch(async directory => {
+        // Test actual name equivalence independently of checkpoint flush latency.
+        // deadline-039 covers expiration on both sides of the dispatch boundary.
         const action = { action: 'responses.retrieve', id: 'resp_test',
-            request: { stream: true, starting_after: 1 }, timeoutSeconds: 2 };
+            request: { stream: true, starting_after: 1 }, timeoutSeconds: 30 };
         for (const [first, second] of [['ITEM.jsonl', 'item.jsonl'], ['İ.jsonl', 'i\u0307.jsonl']]) {
             await scratch(async control => {
                 const { open } = await import('node:fs/promises');
@@ -317,8 +319,15 @@ test('Windows checks ordinary name aliases according to the actual directory', {
                         return events([{ type: 'response.completed', sequence_number: 2,
                             response: { object: 'response', status: 'completed', id: 'resp_test', output: [] } }]);
                     });
-                assert.equal(result.exit, distinct ? 0 : 1);
+                assert.equal(result.exit, distinct ? 0 : 1, JSON.stringify(result.result));
                 assert.equal(dispatches, distinct ? 1 : 0);
+                if (distinct) {
+                    assert.equal(result.result.receipt.resourceStatus,'completed');
+                    const line=JSON.parse((await readFile(path.join(directory,second),'utf8')).trim());
+                    assert.equal(line.responseId,'resp_test');
+                    assert.equal(line.event.sequence_number,2);
+                    assert.equal(line.event.response.status,'completed');
+                } else assert.equal(result.result.dispatch,'not-attempted');
             });
         }
     });

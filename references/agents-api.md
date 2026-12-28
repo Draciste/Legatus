@@ -164,8 +164,9 @@ select a specific turn, including a child. A passive watcher reports
 `lastTerminalTurn` separately from whether watching reached an identified
 end condition. Child and unattributed events remain available. A local
 timeout or closed stream can leave remote work running. Check a terminal
-turn event or retrieve the turn and its saved items. HTTP 202 from
-The catalog gives `events` as a required array for `sessions.events.create`.
+turn event or retrieve the turn and its saved items.
+
+`sessions.events.create` requires an `events` array.
 The idempotency key is a local option. The service acknowledges input
 acceptance with an empty HTTP 202 response. Check `receipt.eventAcceptance`
 for the validated acknowledgement. An unexpected status or body leaves the
@@ -195,6 +196,11 @@ $message = @{
 
 Store the session ID and use a new checkpoint path per attempt when recovery
 matters. The local JSONL checkpoint flushes dispatch and identity evidence.
+A `dispatch_pending` row records intent. If a timeout occurs during that
+flush, check the last row. A final `not-attempted` with
+`timeoutPhase=before-api-dispatch` confirms no call to the API for this
+operation. A pending row alone cannot prove this. For `attempted` without
+confirmation, reconcile the existing request before submitting another write.
 Keep the message and its original submission key together. After an uncertain
 result, inspect session state, turns, items, and pending actions in the same
 project. For a create with no ID, look for the unique job marker in the project
@@ -279,7 +285,8 @@ evaluation. With a matching goal a `pass` calls for artifact inspection.
 A final `needs_revision` is unsatisfied. Missing, interrupted, cleared or
 failed evaluation evidence cannot establish success. Do not assign a late
 verdict to another turn or a replacement goal. Check that the turn and goal
-match. A duplicate verdict cannot satisfy a new evaluation. After a disconnect use
+match. A duplicate verdict cannot satisfy a new evaluation. After a disconnect,
+list the evaluations and retrieve the one that matches the original goal.
 
 ~~~powershell
 & $agents sessions.outcomeevaluations.list -Id $goalId -Request @{session_id=$sessionId}

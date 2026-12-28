@@ -394,6 +394,13 @@ On Windows the server prefers `Program Files/PowerShell/7` and then checks
 `PATH`. On Linux and macOS it checks `PATH` for `pwsh`. An explicit absolute
 executable path takes precedence. If PowerShell is unavailable, the job tool
 reports the missing dependency while the other configured tools still work.
+Windows can use 8.3 paths or alternate casing for the same directory.
+Legatus resolves the configured location on startup and checks the directory
+identity again during pagination. Keep the private task directory separate
+and free of links and junctions. For `list_results`, a Windows PowerShell
+timestamp timeout (`timestamp_timeout` after 30 seconds) or an invalid
+observation (`timestamp_unverified`) requires checking that helper and
+starting a fresh scan. Neither establishes that the directory is empty.
 
 For a full setup, install a supported PowerShell version and use two dedicated
 directories for data you want the MCP client to read. The commands below start
