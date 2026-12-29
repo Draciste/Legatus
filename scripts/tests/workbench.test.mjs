@@ -1616,7 +1616,9 @@ test('Minimal work plans and field errors agree at CLI and MCP boundaries',()=>f
     };
     const bad=[[{scope:{}},'scope.organization'],[{forecast:null},'forecast'],
         [{forecast:{inputTokens:'private value',outputTokens:1}},'forecast.inputTokens'],
-        [{forecast:{inputTokens:9}},'forecast.outputTokens']];
+        [{forecast:{inputTokens:9}},'forecast.outputTokens'],
+        [{forecast:{inputTokens:9,outputTokens:0,singleRequest:true,single_request:false}},'forecast.single_request'],
+        [{forecast:{inputTokens:9,outputTokens:0,multi_step:'private value'}},'forecast.multi_step']];
     const [,tools,reply,...errors]=mcpReplies(dir,[['tools/list',{}],...[args,...bad.map(([patch])=>({...args,...patch}))].map(value=>
         ['tools/call',{name:'plan_work',arguments:value}])]);
     const schema=tools.tools.find(t=>t.name==='plan_work').inputSchema;
@@ -1624,6 +1626,10 @@ test('Minimal work plans and field errors agree at CLI and MCP boundaries',()=>f
     assert.deepEqual(schema.properties.scope.required,['organization','project']);
     const forecast=schema.properties.forecast;
     assert.deepEqual(forecast.required,['inputTokens','outputTokens']);
+    for(const [key,value] of [['singleRequest',true],['single_request',true],['multiStep',false],['multi_step',false]]){
+        assert.equal(forecast.properties[key]?.type,'boolean',key);
+        assert.deepEqual(forecast.properties[key].enum,[value],key);
+    }
     for(const [key,min] of [['inputTokens',1],['outputTokens',0]]){
         assert.equal(forecast.properties[key].type,'integer');
         assert.equal(forecast.properties[key].minimum,min);

@@ -24,6 +24,11 @@ const costTypes='tools files storage service additional-rounds media other'.spli
 const organization=/^org[-_][\w-]{1,190}$/;
 const project=/^proj_[\w-]{1,190}$/;
 const fields=names=>Object.fromEntries(names.split(' ').map(key=>[key,{type:'object'}]));
+const requestFlags=[['singleRequest','single_request',true],['multiStep','multi_step',false]];
+const flagFields=Object.fromEntries(requestFlags.flatMap(([key,alias,value])=>[
+    [key,{type:'boolean',enum:[value]}],
+    [alias,{type:'boolean',enum:[value],description:'Alternate spelling of '+key+'.'}]
+]));
 export const workPlanSchema={
     type:'object',required:['action','request','scope'],additionalProperties:false,
     properties:{
@@ -37,7 +42,7 @@ export const workPlanSchema={
             properties:{
                 inputTokens:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},
                 outputTokens:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER,description:'Include reasoning tokens.'},
-                singleRequest:{type:'boolean',enum:[true]},multiStep:{type:'boolean',enum:[false]}
+                ...flagFields
             }},
         ...fields('options context pricing batchPricing flexPricing routing capacity modelDetail settings reservation funding'),
         expectedFinish:{type:'string'},otherCosts:{type:'array',items:{type:'object'},maxItems:costTypes.length},freeOnly:{type:'boolean'}
@@ -65,9 +70,12 @@ function validatePlan(plan){
     if(forecast===undefined)return;
     requirePlan(qty(forecast.inputTokens)&&forecast.inputTokens>0,'Use a positive safe integer for forecast.inputTokens.');
     requirePlan(qty(forecast.outputTokens),'Use a nonnegative safe integer for forecast.outputTokens, including reasoning.');
-    for(const [key,alias,expected] of [['singleRequest','single_request',true],['multiStep','multi_step',false]]){
-        requirePlan([key,alias].every(k=>!has(forecast,k)||forecast[k]===expected),
-            'Plan one request. Set forecast.'+key+' to '+expected+' or omit it.');
+    for(const [key,alias,expected] of requestFlags){
+        for(const field of [key,alias]){
+            const name='forecast.'+field+(field===alias?' (alternate spelling of forecast.'+key+')':'');
+            requirePlan(!has(forecast,field)||forecast[field]===expected,
+                'Plan one request. Set '+name+' to '+expected+' or omit it.');
+        }
     }
 }
 function keys(o,allowed){return obj(o)&&Object.keys(o).every(k=>allowed.split(' ').includes(k));}

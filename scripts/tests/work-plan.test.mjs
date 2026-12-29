@@ -270,4 +270,11 @@ test('Explicit malformed forecasts never enter the no-forecast branch or echo su
     await assert.rejects(inspect({scope:{project:'proj_example'}}),/scope\.organization/);
     await assert.rejects(inspect({scope:{organization:'org-example'}}),/scope\.project/);
     await assert.rejects(inspect({forecats:plan.forecast,forecast:undefined}));
+    const compatible=await inspect({forecast:{...plan.forecast,single_request:true,multi_step:false}});
+    const canonical=await inspect({forecast:{...plan.forecast,singleRequest:true,multiStep:false}});
+    assert.deepEqual({...compatible,checkedAt:null},{...canonical,checkedAt:null});
+    for(const [key,value] of [['single_request',false],['multi_step',true]]){
+        const forecast={...plan.forecast,singleRequest:true,multiStep:false,[key]:value};
+        await assert.rejects(inspect({forecast}),e=>e.message.includes('forecast.'+key));
+    }
 });

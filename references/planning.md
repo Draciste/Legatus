@@ -53,6 +53,11 @@ integers. Omit the whole object if either is unknown. An empty object,
 `null` or a partial count is an input error. A forecast is required for
 the separate `estimate` command. Both commands are advisory.
 
+The optional flags `singleRequest` and `multiStep` can only be `true` and
+`false` respectively. The same rules apply to `single_request` and
+`multi_step`, even when both spellings occur. For several calls, plan
+each request separately.
+
 Replace the contents of `plan.json` with the following example and run
 the same command. The counts and context window here are illustrative.
 
