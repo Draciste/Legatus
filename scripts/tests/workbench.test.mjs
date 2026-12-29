@@ -1604,3 +1604,46 @@ test('Result timestamps distinguish unavailable native evidence from an empty pa
         }
     }
 }));
+
+test('Minimal work plans and field errors agree at CLI and MCP boundaries',()=>fixture(async dir=>{
+    const args={action:'responses.create',scope:{organization:'org-1',project:'proj_example'},
+        request:{model:'gpt-6-luna',input:[{role:'user',content:'Soukromá zkouška 🦉'}],max_output_tokens:128,store:false}};
+    const filename=path.join(dir,'plán bez odhadu 🦉.json');
+    const cli=async value=>{
+        await writeFile(filename,JSON.stringify(value,null,2).replaceAll('\n','\r\n'));
+        return spawnSync(process.execPath,[fileURLToPath(new URL('../openai-workbench.mjs',import.meta.url)),'work.plan',filename],
+            {env:mcpTestEnv,encoding:'utf8',timeout:15000});
+    };
+    const bad=[[{scope:{}},'scope.organization'],[{forecast:null},'forecast'],
+        [{forecast:{inputTokens:'private value',outputTokens:1}},'forecast.inputTokens'],
+        [{forecast:{inputTokens:9}},'forecast.outputTokens']];
+    const [,tools,reply,...errors]=mcpReplies(dir,[['tools/list',{}],...[args,...bad.map(([patch])=>({...args,...patch}))].map(value=>
+        ['tools/call',{name:'plan_work',arguments:value}])]);
+    const schema=tools.tools.find(t=>t.name==='plan_work').inputSchema;
+    assert.deepEqual(schema.required,['action','request','scope']);
+    assert.deepEqual(schema.properties.scope.required,['organization','project']);
+    const forecast=schema.properties.forecast;
+    assert.deepEqual(forecast.required,['inputTokens','outputTokens']);
+    for(const [key,min] of [['inputTokens',1],['outputTokens',0]]){
+        assert.equal(forecast.properties[key].type,'integer');
+        assert.equal(forecast.properties[key].minimum,min);
+        assert.equal(forecast.properties[key].maximum,Number.MAX_SAFE_INTEGER);
+    }
+    assert.ok(!reply.isError);
+    const child=await cli(args);
+    assert.equal(child.status,0,child.stderr);
+    const actual=JSON.parse(child.stdout);
+    assert.equal(actual.state,'review');
+    assert.equal(actual.dispatch,false);
+    assert.ok(actual.unresolved.includes('token-forecast'));
+    assert.deepEqual({...JSON.parse(reply.content[0].text),checkedAt:null},{...actual,checkedAt:null});
+    for(const [i,[patch,field]] of bad.entries()){
+        const result=await cli({...args,...patch}),error=errors[i];
+        assert.equal(result.status,1);
+        assert.equal(error.isError,true);
+        assert.equal(error.structuredContent.code,'invalid_tool_input');
+        assert.ok(error.structuredContent.message.includes(field),field);
+        assert.ok(result.stderr.includes(error.structuredContent.message),result.stderr);
+        assert.doesNotMatch(JSON.stringify(error)+result.stderr+result.stdout,/private value|Soukromá/);
+    }
+}));

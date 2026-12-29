@@ -689,7 +689,11 @@
     "Dynamic tools, references and first-class tools share the same planning controls",
     "Dynamic MCP still has its own data lifetime and exposure even when store is false",
     "Plan advice measures the actual UTF-8 input boundary and checks a count projection without disclosing or sending text",
-    "A Flex comparison requires a listed family and separately dated rates. It never inherits a Batch discount"
+    "A Flex comparison requires a listed family and separately dated rates. It never inherits a Batch discount",
+    "An omitted forecast preserves the input counter projection without inventing token evidence",
+    "Neither a price card nor a reservation, output ceiling or generous limits substitute for a forecast",
+    "Missing tokens do not suppress independent blocks, deadline warnings, retention or service scope",
+    "Explicit malformed forecasts never enter the no-forecast branch or echo supplied data"
   ],
   "scripts/tests/workbench.test.mjs": [
     "MCP inventories real checkpoints with legacy names and ignores unrelated files",
@@ -735,6 +739,7 @@
     "benchmark repetition counts preserve sparse groups, original ordering and literal keys",
     "list_jobs distinguishes an abnormal shell exit, a timeout and a malformed checkpoint page",
     "The planner exposes the same local-only evidence through the library, executable and MCP",
-    "Result timestamps distinguish unavailable native evidence from an empty page"
+    "Result timestamps distinguish unavailable native evidence from an empty page",
+    "Minimal work plans and field errors agree at CLI and MCP boundaries"
   ]
 }

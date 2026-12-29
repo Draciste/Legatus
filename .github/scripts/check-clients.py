@@ -34,6 +34,8 @@ def verify_mcp(rows, python):
         require(row["protocol" if python else "version"] == protocol and
                 row["version" if python else "release"] == RELEASE and
                 sorted(row["tools"]) == sorted(TOOLS[profile]), f"Wrong MCP content for {key}")
+        require(row["planning"] == ["not-supplied", "declared-forecast", "invalid_tool_input"],
+                f"Wrong plan_work behavior for {key}")
         if python:
             require(row["sdk"] == (CLIENTS / "requirements.in").read_text(encoding="utf-8").strip(), "Wrong SDK")
         else:

@@ -52,7 +52,25 @@ async def check(mode, profile):
             answer = await client.call_tool("find_action", {"query": "models.retrieve", "limit": 1})
             assert not answer.is_error
             assert json.loads(answer.content[0].text)["matches"][0]["action"] == "models.retrieve"
-            return dict(version=VERSION, protocol=protocol, sdk=PIN, mode=mode, tools=sorted(required), profile=profile)
+            plan = {"action": "responses.create", "scope": {"organization": "org-example", "project": "proj_example"},
+                    "request": {"model": "gpt-6-luna", "input": "Kontrola 🦉", "max_output_tokens": 128, "store": False}}
+            result = await client.call_tool("plan_work", plan)
+            assert not result.is_error
+            preview = json.loads(result.content[0].text)
+            assert preview["state"] == "review" and preview["dispatch"] is False
+            assert preview["costs"]["subtotalUsd"] is None and "token-forecast" in preview["unresolved"]
+            result = await client.call_tool("plan_work", {
+                **plan, "forecast": {"inputTokens": 9, "outputTokens": 5}, "freeOnly": True})
+            assert not result.is_error
+            counted = json.loads(result.content[0].text)
+            assert counted["state"] == "blocked" and "no-guaranteed-free-reservation" in counted["unresolved"]
+            assert "token-forecast" not in counted["unresolved"]
+            invalid = await client.call_tool("plan_work", {**plan, "forecast": {"inputTokens": 9}})
+            assert invalid.is_error and "forecast.outputTokens" in invalid.content[0].text
+            planning = [preview["inputCounting"]["basis"], counted["inputCounting"]["basis"],
+                        invalid.structured_content["code"]]
+            return dict(version=VERSION, protocol=protocol, sdk=PIN, mode=mode, tools=sorted(required),
+                        profile=profile, planning=planning)
 
 
 async def main():

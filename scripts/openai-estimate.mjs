@@ -83,6 +83,16 @@ export function estimateWork(input) {
         return {items,currency:items.every(i=>i.currency===currency)?currency:null,
             estimatedTokenCost:validMoney(total)?total:null,scope:'individual-requests',advisoryOnly:true};
     }
+    return estimateOne(input,false);
+}
+
+// Only the work planner can review a route before a count is available.
+// The estimate command (including its requests array) still needs actual counts.
+export function assessWorkPlan(input) {
+    return estimateOne(input,input.forecast===undefined);
+}
+
+function estimateOne(input,routeOnly) {
     const {model,mode,pricing,background,background_options,service_tier,stream}=input;
     let {scope,capacity={},forecast,usage,context}=input;
     const unusedFields=[];
@@ -185,6 +195,31 @@ export function estimateWork(input) {
             if (candidate) throw Error('Unknown planning field '+section+'.'+key+'. Check '+section+'.'+candidate+'.');
         }
     }
+    const routeWarnings=partialRequest=>[
+        ...publicWarnings,...routing.issues,
+        ...(evidence.familyRisk?['family-risk']:[]),
+        ...(evidence.omitted?['retirement-record-omitted']:[]),
+        ...(evidence.withdrawn?['retirement-withdrawn']:[]),
+        ...(euEnd?['eu-fast-transition']:[]),
+        ...(partialRequest?['partition-smaller-than-request']:[]),
+        ...(['invalid-date','different-model','date-reached'].includes(lifetime.state) || lifetime.overlapsShutdownDate || lifetime.overlapsWarningDate ||
+            evidence.conflict || lifetime.retirementEvidence?.observationConflict
+            ? ['review-model-lifecycle']:[]),
+        ...(input.expectedFinish!=null && horizon==null ? ['invalid-finish-time']:[]),
+        ...(!windowValid?['unsupported-background-window']:[]),
+        ...(deferred && inherited?['confirm-actual-tier']:[]),
+        ...(inconsistentTier?['service-tier-conflict']:[]),
+        ...(cardInvalid?['invalid-price-card']:[]),
+        ...(transition?['ultrafast-price-transition']:[]),
+        ...(unusedFields.length?['unused-planning-fields']:[]),
+    ];
+    // Keep lifecycle, tier and window evidence. A zero-token request would
+    // manufacture positive budget, capacity and context decisions.
+    if (routeOnly) return {
+        modelLifecycle:lifetime, referenceWarnings:publicWarnings,
+        planningWarnings:routeWarnings(false), planValidation:'missing-forecast',
+        context:{state:'unverified',reason:'missing-forecast'}, checks:[], currency:null
+    };
     const usageIssue = responseUsageIssue(usage, { partial: true });
     if (usageIssue) usage = undefined;
     if (typeof model !== 'string' || !model.trim() || typeof mode !== 'string' || !mode.trim() || !forecast ||
@@ -356,22 +391,7 @@ export function estimateWork(input) {
         ...(unusedFields.length?{unusedFields}:{}),
         ...(window?{completionWindow:window,tokenDiscountFactor:windowValid && !(deferred && inherited) && !inconsistentTier ? discount:null}:{}),
         planningWarnings: [
-            ...publicWarnings,...routing.issues,
-            ...(evidence.familyRisk?['family-risk']:[]),
-            ...(evidence.omitted?['retirement-record-omitted']:[]),
-            ...(evidence.withdrawn?['retirement-withdrawn']:[]),
-            ...(euEnd?['eu-fast-transition']:[]),
-            ...(partialRequest?['partition-smaller-than-request']:[]),
-            ...(['invalid-date','different-model','date-reached'].includes(lifetime.state) || lifetime.overlapsShutdownDate || lifetime.overlapsWarningDate ||
-                evidence.conflict || lifetime.retirementEvidence?.observationConflict
-                ? ['review-model-lifecycle']:[]),
-            ...(input.expectedFinish!=null && horizon==null ? ['invalid-finish-time']:[]),
-            ...(!windowValid?['unsupported-background-window']:[]),
-            ...(deferred && inherited?['confirm-actual-tier']:[]),
-            ...(inconsistentTier?['service-tier-conflict']:[]),
-            ...(cardInvalid?['invalid-price-card']:[]),
-            ...(transition?['ultrafast-price-transition']:[]),
-            ...(unusedFields.length?['unused-planning-fields']:[]),
+            ...routeWarnings(partialRequest),
             ...(splitRate && forecast.inputTokens>threshold && estimate==null?[ambiguous?'price-per-request-required':'long-context-rate-required']:[]),
             ...(['batch','security'].includes(sourceAction)?['specify-source-operation']:[]),
             ...(!matchingPrice || !priceFresh ? ['price-unconfirmed'] : []),

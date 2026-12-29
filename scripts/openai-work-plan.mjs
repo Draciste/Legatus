@@ -2,7 +2,7 @@
 // accounts, serialize a prompt, reserve capacity or submit anything here.
 import {operationCatalog,previewInvocation,checkAdminRead} from './openai-agents.mjs';
 import {listedFlex} from './openai-source-watch.mjs';
-import {estimateWork} from './openai-estimate.mjs';
+import {estimateWork,assessWorkPlan} from './openai-estimate.mjs';
 import {withLifecycle,fundingEvidence} from './openai-watch.mjs';
 import {normalizedTier,baseModel,endpointInfo} from './openai-routing.mjs';
 import {responseIssues} from './openai-batch-recovery.mjs';
@@ -18,10 +18,60 @@ const usd=n=>Number.isFinite(n)&&n>=0&&n<=Number.MAX_SAFE_INTEGER;
 const qty=n=>Number.isSafeInteger(n)&&n>=0;
 const has=(x,key)=>Object.hasOwn(x,key);
 const hour=3600000000000n;
-function requirePlan(condition){if(!condition)throw Error('Use one documented action, request, project scope and matching planning fields.');}
+const costTypes='tools files storage service additional-rounds media other'.split(' ');
+
+// Publish the same required fields and bounds that the CLI and MCP accept.
+const organization=/^org[-_][\w-]{1,190}$/;
+const project=/^proj_[\w-]{1,190}$/;
+const fields=names=>Object.fromEntries(names.split(' ').map(key=>[key,{type:'object'}]));
+export const workPlanSchema={
+    type:'object',required:['action','request','scope'],additionalProperties:false,
+    properties:{
+        action:{type:'string',minLength:1},request:{type:'object',description:'Sanitized API parameters only. Omit credentials.'},
+        scope:{type:'object',required:['organization','project'],additionalProperties:false,properties:{
+            organization:{type:'string',pattern:organization.source},project:{type:'string',pattern:project.source},
+            limitGroup:{type:'string',minLength:1}
+        }},
+        forecast:{type:'object',required:['inputTokens','outputTokens'],
+            description:'Optional for a local preview. Supply both token counts for one Responses request to assess cost, capacity and context.',
+            properties:{
+                inputTokens:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},
+                outputTokens:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER,description:'Include reasoning tokens.'},
+                singleRequest:{type:'boolean',enum:[true]},multiStep:{type:'boolean',enum:[false]}
+            }},
+        ...fields('options context pricing batchPricing flexPricing routing capacity modelDetail settings reservation funding'),
+        expectedFinish:{type:'string'},otherCosts:{type:'array',items:{type:'object'},maxItems:costTypes.length},freeOnly:{type:'boolean'}
+    }
+};
+
+// Only messages from trusted, fixed field names may cross the MCP boundary.
+export class WorkPlanInputError extends Error {}
+function requirePlan(condition,message='Use one documented action, request, project scope and matching planning fields.'){
+    if(!condition)throw new WorkPlanInputError(message);
+}
+function validatePlan(plan){
+    const rules=workPlanSchema.properties;
+    requirePlan(obj(plan)&&Object.keys(plan).every(k=>has(rules,k)));
+    requirePlan(text(plan.action),'Specify a documented action.');
+    requirePlan(obj(plan.request),'Supply request as an object of sanitized API parameters.');
+    const {scope,forecast}=plan;
+    requirePlan(keys(scope,'organization project limitGroup'),'Supply scope with scope.organization and scope.project.');
+    requirePlan(text(scope.organization)&&organization.test(scope.organization),'Use an organization ID in scope.organization (org-example or org_example).');
+    requirePlan(text(scope.project)&&project.test(scope.project),'Use a project ID in scope.project (proj_example).');
+    requirePlan(scope.limitGroup===undefined||text(scope.limitGroup),'Use a nonempty string for scope.limitGroup.');
+    for(const [key,rule] of Object.entries(rules)){
+        if(rule.type==='object'&&plan[key]!==undefined)requirePlan(obj(plan[key]),'Supply '+key+' as an object or omit it.');
+    }
+    if(forecast===undefined)return;
+    requirePlan(qty(forecast.inputTokens)&&forecast.inputTokens>0,'Use a positive safe integer for forecast.inputTokens.');
+    requirePlan(qty(forecast.outputTokens),'Use a nonnegative safe integer for forecast.outputTokens, including reasoning.');
+    for(const [key,alias,expected] of [['singleRequest','single_request',true],['multiStep','multi_step',false]]){
+        requirePlan([key,alias].every(k=>!has(forecast,k)||forecast[k]===expected),
+            'Plan one request. Set forecast.'+key+' to '+expected+' or omit it.');
+    }
+}
 function keys(o,allowed){return obj(o)&&Object.keys(o).every(k=>allowed.split(' ').includes(k));}
 const problems=items=>[...new Set(items)];
-const costTypes='tools files storage service additional-rounds media other'.split(' ');
 
 function observeSettings({scope:{organization,project},settings={},modelDetail},request,now){
     const read=(key,action,projectScoped=true)=>{
@@ -88,7 +138,7 @@ function reserved(plan,request,tier,now,finish,tokenEstimate){
 
 // Keep the bytes of a single plain-text component separate from the
 // projection understood by the input-token endpoint. No counter is run here.
-function counting(action,request){
+function counting(action,request,hasForecast){
     const text=typeof request.input==='string' && request.input.isWellFormed();
     const length=text?Buffer.byteLength(request.input):null;
     const methods=[];
@@ -104,7 +154,9 @@ function counting(action,request){
             omitted:fields.omittedFields.length,unclassified:fields.unclassifiedFields.length,
             scope:fields.scope??'input-only'};
     }catch{api={state:'review-input-and-routing',requiresPermission:true};}
-    return {basis:'declared-forecast',serverRequest:false,billedUsage:false,api,
+    const basis=hasForecast?{basis:'declared-forecast'}:{basis:'not-supplied',
+        next:'Supply forecast.inputTokens and forecast.outputTokens (including reasoning) for one request to check cost, capacity and context.'};
+    return {...basis,serverRequest:false,billedUsage:false,api,
         local:{scope:'input-string-only',bytes:length,methods,requiresExplicitEncoding:true,fullRequest:false}};
 }
 
@@ -115,11 +167,17 @@ function alternatives(action,params,plan,input,horizon){
     const results=[];
     function candidate(kind,hours,plan,permitted=true){
         const required=BigInt(hours)*hour;
+        const queued=hours>0&&kind!=='persistent';
         const timeFit=horizon==null||!required?'unconfirmed':horizon>=required?'window-fits':'too-short';
         if(!permitted){results.push({kind,state:'not-applicable'});return;}
+        if(plan.forecast===undefined){
+            results.push({kind,state:timeFit==='too-short'?'deadline-risk':'needs-forecast',timeFit,
+                maximumWindowHours:hours||null,queueFit:queued?null:undefined,
+                tokenEstimateUsd:null,requiresNewEstimate:true,deliveryGuaranteed:false});
+            return;
+        }
         const estimate=estimateWork(plan);
         const queue=estimate.checks.find(c=>c.kind==='sharedQueueInputTokens');
-        const queued=hours>0&&kind!=='persistent';
         const supported=!estimate.referenceWarnings?.length&&estimate.planValidation==='valid'&&!estimate.planningWarnings.includes('unsupported-background-window');
         results.push({kind,state:!supported?'support-unconfirmed':timeFit==='too-short'?'deadline-risk':
             queued&&queue?.fitsEstimate===false?'queue-shortfall':'candidate',timeFit,maximumWindowHours:hours||null,
@@ -170,18 +228,17 @@ function extraCosts(required,entries,now,finish){
 }
 
 export async function planWork(plan){
-    requirePlan(keys(plan,'action request scope options forecast context pricing batchPricing flexPricing routing capacity modelDetail settings reservation expectedFinish otherCosts funding freeOnly'));
+    validatePlan(plan);
     const {action,request,scope,options={},routing={},freeOnly=false,funding={},forecast,context}=plan;
     const now=Date.now(),stamp=BigInt(now)*1000000n;
     const finish=time(plan.expectedFinish);
-    requirePlan(text(action)&&obj(request)&&keys(scope,'project organization limitGroup')&&
-        text(scope.project)&&/^proj_[\w-]{1,190}$/.test(scope.project)&&text(scope.organization)&&/^org[-_][\w-]{1,190}$/.test(scope.organization)&&
-        typeof freeOnly==='boolean'&&obj(options)&&!['action','rawRequest','request'].some(k=>has(options,k))&&
+    requirePlan(typeof freeOnly==='boolean'&&!['action','rawRequest','request'].some(k=>has(options,k))&&
         keys(routing,'region endpoint regionalProcessing privateInference fedRAMP')&&
-        keys(funding,'sharing observations panel preview')&&(plan.reservation===undefined||obj(plan.reservation)));
-    if(plan.expectedFinish!==undefined)requirePlan(finish!=null&&finish>stamp);
+        keys(funding,'sharing observations panel preview')&&
+        (plan.otherCosts===undefined||Array.isArray(plan.otherCosts)));
+    if(plan.expectedFinish!==undefined)requirePlan(finish!=null&&finish>stamp,'Use a future timestamp with a time zone for expectedFinish.');
     const catalogue=operationCatalog();
-    requirePlan(has(catalogue,action));
+    requirePlan(has(catalogue,action),'Use a supported API action.');
     const op=catalogue[action];
     const base={action,apiVersion:'v1',beta:action.startsWith('responses.multiagent.')?'responses_multi_agent=v1':null,checkedAt:new Date(now).toISOString(),advisoryOnly:true,dispatch:false,
         intendedCredential:op.credential,remoteChange:!!op.mutatesRemoteState,startsJob:!!op.startsJob,
@@ -199,8 +256,7 @@ export async function planWork(plan){
     if(!response)return {...base,state:freeOnly?'blocked':'review',localRequest:'shape-checked',scope:'operation-only',
         costs:extraCosts(nonTokens,plan.otherCosts??[],stamp,finish),
         unresolved:['service-specific-terms','check-input-files-and-permissions','confirm-retention-and-recovery']};
-    requirePlan(obj(forecast)&&qty(forecast.inputTokens)&&forecast.inputTokens>0&&qty(forecast.outputTokens)&&
-        forecast.singleRequest!==false&&forecast.multiStep!==true);
+    const hasForecast=forecast!==undefined;
     const {observation,conflicts,missing}=settings;
     if(!params.previous_response_id&&!params.conversation&&!(text(params.input)||Array.isArray(params.input)&&params.input.length))
         missing.push('task-input');
@@ -240,36 +296,38 @@ export async function planWork(plan){
         missing.push('completion-window-may-exceed-deadline');
     const input=await withLifecycle({action,model:params.model,mode,background:params.background,background_options:params.background_options,
         ...(observation?{modelObservation:observation}:{}),service_tier:params.service_tier,stream:params.stream,tools:params.tools,
-        pricing:plan.pricing,scope,expectedFinish:plan.expectedFinish,forecast:{...forecast,singleRequest:true},capacity:plan.capacity,
-        context:{...context,usesTools:tools||!!context?.usesTools,
-            outputAllowanceTokens:Math.max(context?.outputAllowanceTokens??0,params.max_output_tokens??0,forecast.outputTokens)},
+        pricing:plan.pricing,scope,expectedFinish:plan.expectedFinish,capacity:plan.capacity,
+        ...(hasForecast?{forecast:{...forecast,singleRequest:true}}:{}),
+        context:hasForecast?{...context,usesTools:tools||!!context?.usesTools,
+            outputAllowanceTokens:Math.max(context?.outputAllowanceTokens??0,params.max_output_tokens??0,forecast.outputTokens)}:context,
         ...routing,endpoint:routing.endpoint??'/v1/responses'});
-    const estimate=estimateWork(input);
+    const estimate=assessWorkPlan(input);
     if(estimate.referenceWarnings?.length)missing.push(...estimate.referenceWarnings);
-    if(estimate.planValidation!=='valid')missing.push('route-or-forecast');
+    if(!hasForecast)missing.push('token-forecast');
+    else if(estimate.planValidation!=='valid')missing.push('route-or-forecast');
     if(estimate.context?.fitsEstimate===false)conflicts.push('context-overflow');
     else if(estimate.context?.fitsEstimate!==true)missing.push('context-window');
     if(estimate.modelLifecycle?.state==='date-reached')conflicts.push('retired-model');
     if(estimate.modelLifecycle?.overlapsShutdownDate)missing.push('shutdown-before-completion');
     if(estimate.planningWarnings.includes('eu-fast-retired'))conflicts.push('eu-fast-retired');
-    if(params.max_output_tokens!=null&&params.max_output_tokens<forecast.outputTokens)conflicts.push('output-limit-below-forecast');
+    if(hasForecast&&params.max_output_tokens!=null&&params.max_output_tokens<forecast.outputTokens)conflicts.push('output-limit-below-forecast');
     const checks=estimate.checks.filter(row=>['2h','8h'].includes(window)?row.kind==='sharedQueueInputTokens':
         row.kind!=='sharedQueueInputTokens');
-    if(checks.some(x=>x.fitsEstimate!==true))missing.push('capacity-or-queue');
+    if(!hasForecast||checks.some(x=>x.fitsEstimate!==true))missing.push('capacity-or-queue');
     if(storage.policy==='unknown')missing.push('retention-policy');
     if(storage.storeOverride==='forced-false'&&params.store===true)missing.push('storage-override');
     if(params.background===true&&params.store!==true)missing.push('temporary-recovery-window');
     const tokenEstimateUsd=estimate.currency==='USD'?estimate.tokenBudget.amount:null;
-    const tokenAtOutputLimitUsd=tokenEstimateUsd!=null&&qty(params.max_output_tokens)&&params.max_output_tokens>=forecast.outputTokens?
+    const tokenAtOutputLimitUsd=hasForecast&&tokenEstimateUsd!=null&&qty(params.max_output_tokens)&&params.max_output_tokens>=forecast.outputTokens?
         estimateWork({...input,forecast:{...input.forecast,outputTokens:params.max_output_tokens}}).tokenBudget.amount:null;
     const extra=extraCosts(nonTokens,plan.otherCosts??[],stamp,finish);
     if(extra.missing.length||tokenEstimateUsd===null||extra.knownOtherUsd===null)missing.push('incomplete-estimate');
     const coverage=fundingReview({...funding,...fundingEvidence(input,params.model),workload:'platform',scope,action,request:params,
-        inputTokens:forecast.inputTokens,expectedFinish:plan.expectedFinish,freeOnly},now);
+        inputTokens:forecast?.inputTokens,expectedFinish:plan.expectedFinish,freeOnly},now);
     if(freeOnly)missing.push('no-guaranteed-free-reservation');
     const total=tokenEstimateUsd==null||extra.knownOtherUsd==null?null:decimalSum([tokenEstimateUsd,extra.knownOtherUsd]);
     return {...base,action:checked.action,state:conflicts.length||freeOnly?'blocked':missing.length?'review':'estimate-only',
-        inputCounting:counting(checked.action,request),
+        inputCounting:counting(checked.action,request,hasForecast),
         localRequest:'shape-checked',modelVisible:observation?'reported':'unconfirmed',executionAuthorized:false,
         effortMode:reason,effort:reason==='fixed-effort'?params.reasoning.effort:null,
         persistent:persistent?{hours:24,guaranteedRuntime:false,automaticDiscount:false}:undefined,
@@ -277,7 +335,7 @@ export async function planWork(plan){
         unresolved:problems(missing),warnings:estimate.planningWarnings,capacity:checks,
         costs:{tokenEstimateUsd,tokenAtOutputLimitUsd,...extra,subtotalUsd:usd(total)?total:null,scope:'declared-items-only',
             pricingAsOf:estimate.pricingEvidence?.checkedAt??null,pricingValidUntil:estimate.pricingEvidence?.validUntil??null,
-            dailyCoverage:coverage.dailyCoverage.state,organizationBalance:coverage.organizationBalance.state,freeGuarantee:false,
+            dailyCoverage:hasForecast?coverage.dailyCoverage.state:'unknown',organizationBalance:coverage.organizationBalance.state,freeGuarantee:false,
             reservation:reserved(plan,params,tier,stamp,finish,tokenEstimateUsd)},
         retention:storage,recovery:{...base.recovery,localSaveRequired:params.store!==true||storage.storeOverride==='forced-false',
             afterSend:'verify-acceptance-and-observed-settings-once',checkpoint:'record-accepted-id-and-project',

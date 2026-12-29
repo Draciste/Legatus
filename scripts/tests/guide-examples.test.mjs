@@ -60,6 +60,12 @@ test('release examples execute at the CLI with realistic files and discriminatin
         'chatkit.review':v=>{assert.ok(v.fresh&&!v.continued);assert.equal(v.state,'review');},
         'webrtc.compare':v=>{assert.equal(v.deltaFirstAudioMs,-100);assert.equal(v.deltaDropoutsPerMinute,6);
             assert.equal(v.sameDeviceReturn,'reported');assert.equal(v.variant.reportedFullWarp,false);},
+        'work.plan.preview':v=>{
+            assert.equal(v.state,'review');assert.equal(v.dispatch,false);
+            assert.ok(v.unresolved.includes('token-forecast'));
+            assert.equal(v.inputCounting.api.action,'responses.inputtokens');
+            assert.equal(v.costs.subtotalUsd,null);assert.equal(v.context.state,'unverified');
+        },
         'work.plan':v=>{assert.equal(v.dispatch,false);assert.equal(v.state,'blocked');assert.ok(v.unresolved.includes('no-guaranteed-free-reservation'));},
         'responses.continue':v=>{assert.equal(v.state,'prepare');assert.equal(v.action,'responses.compact');
             assert.deepEqual(v.request.input,[{role:'user',content:'Remember the label Ž.'}]);},
@@ -82,7 +88,8 @@ test('release examples execute at the CLI with realistic files and discriminatin
     writeFileSync(join(dir,'sample.wav'),wave);
     for(const [name,check] of Object.entries(checks)){
         writeFileSync(path,JSON.stringify(examples.get(name)));
-        const result=spawnSync(process.execPath,[join(root,'scripts/openai-workbench.mjs'),name,path],{
+        const command=name==='work.plan.preview'?'work.plan':name;
+        const result=spawnSync(process.execPath,[join(root,'scripts/openai-workbench.mjs'),command,path],{
             cwd:dir,encoding:'utf8',timeout:30000,env:{...process.env,LEGATUS_UPDATE_MODE:'manual',
                 LEGATUS_FFMPEG_EXECUTABLE:join(dir,'no-ffmpeg.exe')}});
         assert.equal(result.status,name==='audio.verify'?1:0,name+' '+(result.stderr??result.error));

@@ -14,7 +14,7 @@ test('same consumer questions agree across module API, CLI, PowerShell and fresh
 });
 
 test('reviewed suites and substantive Battleground variants survive independent deletion controls',()=>{
-    assert.equal(verifyEvidence().scenarioCount,183);
+    assert.equal(verifyEvidence().scenarioCount,184);
     const load=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
     for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m,/^\| O41 .*$/m,/^\| O50 .*$/m,/^\| O63 .*$/m,/^\| O68 .*$/m,/^\| O69 .*$/m,/^\| O70 .*$/m,/^\| O99 .*$/m,/^\| O100 .*$/m,/^\| O101 .*$/m,/^\| O102 .*$/m,/^\| O103 .*$/m,/^\| O104 .*$/m,/^\| O105 .*$/m])
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(pattern,'| S39a | | |'):load(f)),/scenario/i);
@@ -23,6 +23,10 @@ test('reviewed suites and substantive Battleground variants survive independent 
         load(f).replace('| O102 |','| O0102 |'):load(f)),/scenario/i);
     assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?
         load(f).replace(/^\| O100 .*$/m,''):load(f)),/scenario/i);
+    for(const replacement of ['', '| S22b | Treat an omitted forecast as zero. | Claim that every request fits. |']){
+        assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?
+            load(f).replace(/^\| S22b .*$/m,replacement):load(f)),replacement?/S22b/:/scenario/i);
+    }
     for(let i=106;i<=122;i++){
         const token='| O'+i+' | ';
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?

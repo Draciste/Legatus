@@ -33,7 +33,7 @@ Start with the exact ID. A local plan describes supported combinations, costs an
 | [`provider.review`](operations.md) | Compare the selected service, account, model, route and payer with dated evidence. | workbench | none | local |
 | [`retention.plan`](planning.md) | Inspect actual storage intent, temporary state and project retention before dispatch. | workbench | none | local |
 | [`tokens.local`](workbench.md) | Count exact UTF-8 bytes as ordinary text with offline tiktoken, using the required gpt-tokenizer backup if needed. | workbench | none | local |
-| [`work.plan`](planning.md) | Check one proposed API invocation, scoped permissions, cost, deadline, retention and recovery offline. | workbench or MCP `plan_work` | none | local |
+| [`work.plan`](planning.md) | Preview an API request, permissions, deadline, retention and recovery offline. Add a token forecast to assess cost and limits. | workbench or MCP `plan_work` | none | local |
 
 ## Funding and permissions
 

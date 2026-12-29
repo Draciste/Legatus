@@ -1,3 +1,4 @@
+import { planWork, workPlanSchema, WorkPlanInputError } from './openai-work-plan.mjs';
 import { reviewAtHostTime } from './openai-funding.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -381,13 +382,10 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 },required:['label','value','currency'],additionalProperties:false}}
             },additionalProperties:false}
         },required:['workload','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
-    tools.push({name:'plan_work',description:'Plan one API operation locally. Supply a sanitized request, no credentials. No network or execution.',
-        inputSchema:{type:'object',properties:{action:{type:'string'},request:{type:'object'},scope:{type:'object'},
-            options:{type:'object'},forecast:{type:'object'},context:{type:'object'},pricing:{type:'object'},batchPricing:{type:'object'},flexPricing:{type:'object'},
-            routing:{type:'object'},capacity:{type:'object'},modelDetail:{type:'object'},settings:{type:'object'},reservation:{type:'object'},
-            expectedFinish:{type:'string'},otherCosts:{type:'array',items:{type:'object'}},funding:{type:'object'},freeOnly:{type:'boolean'}},
-            required:['action','request','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
-    // Validate the small schema vocabulary used by the local planning tools.
+    tools.push({name:'plan_work',
+        description:'Preview one API operation locally. Omit forecast for an initial review or supply both token counts. No credentials, network or execution.',
+        inputSchema:workPlanSchema,annotations:{readOnlyHint:true,openWorldHint:false}});
+    // Validate the small schema vocabulary used by the funding tool.
     function validateFunding(value, rule, where='arguments') {
         const fail = () => { throw new ToolInputError('Invalid funding input at ' + where); };
         if (rule.type === 'array') {
@@ -418,10 +416,11 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 }
             }
             case 'plan_work':
-                try {
-                    validateFunding(args,tools.find(t=>t.name===name).inputSchema);
-                    return await (await import('./openai-work-plan.mjs')).planWork(args);
-                }catch{throw new ToolInputError('Invalid work plan. Check the action, scope, request and observations.');}
+                try { return await planWork(args); }
+                catch(error){
+                    throw new ToolInputError(error instanceof WorkPlanInputError?error.message:
+                        'Invalid work plan. Check the action, scope, request and observations.');
+                }
             case 'review_funding':
                 validateFunding(args,tools.find(t => t.name === name).inputSchema);
                 try { return await reviewAtHostTime(args); }

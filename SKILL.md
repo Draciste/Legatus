@@ -15,6 +15,10 @@ Legatus submits work through the OpenAI API, tracks it, and brings the results
 back to Codex. Invoke it as `$legatus`.
 Find the [action and required credential](references/action-index.md).
 For a proposed job use [work.plan](references/planning.md) before dispatch.
+Pass `action`, `request` and `scope` with organization and project IDs.
+You can omit `forecast` for an initial review. For a Responses estimate
+supply both `forecast.inputTokens` and `forecast.outputTokens`, including
+reasoning in the output. Missing counts leave cost and fit unverified.
 Review the expected tool set and retained context again on continuation.
 For a result check the [actual resource](references/resources.md), including
 matching parent and project, or [media received](references/media-sessions.md).

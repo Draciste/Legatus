@@ -70,6 +70,8 @@ the required gpt-tokenizer backup takes over on the same UTF-8 bytes.
 
 **Plan a request.** Compare eligible processing windows, costs, project
 settings, retention and recovery [before sending](references/planning.md).
+Start with the action, request and project scope. Add a token forecast to
+check cost, capacity and context. A preview never sends the request.
 Keep a single context when splitting would change the result. For independent
 branches, preview a WebSocket plan or check a schedule across a clock change.
 

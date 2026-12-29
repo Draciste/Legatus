@@ -13,6 +13,7 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.43](#changes-in-0143) | 2026-12-29 | Preview a Responses call without a token forecast. Report incomplete counts by field in the CLI and MCP. |
 | [0.1.42](#changes-in-0142) | 2026-12-29 | Add an offline backup for local token counts. Fix MCP discovery, Windows file checks and time zone handling. Verify dependencies and publish component inventories. |
 | [0.1.41](#changes-in-0141) | 2026-12-28 | Expand API, MCP, media and funding checks. Fix Windows startup and result discovery. Separate local timeouts from unconfirmed API writes. |
 | [0.1.40](#changes-in-0140) | 2026-12-28 | Check MCP tasks, citations and media sessions. Expand API coverage, review workflows, funding checks, portable setup and regression tests. |
@@ -56,6 +57,18 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.43
+
+- Run [work.plan](references/planning.md#try-a-local-plan) or MCP `plan_work`
+  with an action, sanitized request and project scope. Inspect the input-count
+  route, access conflicts, deadlines and recovery before estimating tokens.
+- Leave token cost, context fit, daily coverage and capacity unverified until
+  both counts are available. Keep free-only and policy blocks in place.
+  An incomplete forecast identifies the field to correct.
+- Exercise the [S22b comparison](references/battlegrounds.md#streams-limits-and-accounting)
+  across the command line and pinned JavaScript and Python MCP clients.
+  The separate `estimate` command still requires both token counts.
 
 ## Changes in 0.1.42
 

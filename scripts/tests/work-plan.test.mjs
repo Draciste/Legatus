@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {planWork} from '../openai-work-plan.mjs';
+import {estimateWork} from '../openai-estimate.mjs';
 import {run} from './invoke-fixture.mjs';
 
 const iso=n=>new Date(Date.now()+n*3600000).toISOString();
@@ -80,6 +81,10 @@ test('Observed visibility cannot override an actual access denial or zero-retent
     assert.equal(first.modelVisible,'reported');assert.equal(first.state,'blocked');
     assert.ok(first.conflicts.includes('model-policy-denial'));
     assert.ok(first.unresolved.includes('storage-override'));
+    const unpriced=await inspect({modelDetail,settings,request:{...request,store:true},forecast:undefined});
+    assert.equal(unpriced.state,'blocked');
+    assert.ok(unpriced.conflicts.includes('model-policy-denial'));
+    assert.ok(unpriced.unresolved.includes('storage-override'));
     settings.modelPermissions.data.model_ids=[];
     const second=await inspect({modelDetail,settings});
     assert.equal(second.state,'review');assert.deepEqual(second.conflicts,[]);
@@ -161,4 +166,108 @@ test('A Flex comparison requires a listed family and separately dated rates. It 
         assert.equal(option.state,'support-unconfirmed');
         assert.equal(option.tokenEstimateUsd,null);
     }
+});
+
+test('An omitted forecast preserves the input counter projection without inventing token evidence',async()=>{
+    const input=[{role:'user',content:'Příliš žluťoučký kůň. 測試 ❤️'}];
+    for(const action of ['responses.create','responses.multiagent.create']){
+        const minimal={action,scope,request:{model:'gpt-6-luna',input,max_output_tokens:128,service_tier:'default',store:false}};
+        const r=await planWork(minimal);
+        assert.equal(r.state,'review');
+        assert.equal(r.accepted,'unverified');
+        assert.equal(r.dispatch,false);
+        assert.equal(r.executionAuthorized,false);
+        assert.equal(r.inputCounting.basis,'not-supplied');
+        assert.match(r.inputCounting.next,/forecast\.inputTokens.*forecast\.outputTokens/);
+        assert.equal(r.inputCounting.serverRequest,false);
+        assert.equal(r.inputCounting.api.action,action.replace('.create','.inputtokens'));
+        assert.equal(r.inputCounting.api.state,'projection-checked');
+        assert.equal(r.inputCounting.api.requiresPermission,true);
+        assert.deepEqual(r.inputCounting.local.methods,[]);
+        assert.equal(r.recovery.localSaveRequired,true);
+        assert.ok(!JSON.stringify(r).includes(input[0].content));
+        for(const issue of ['token-forecast','capacity-or-queue','context-window','incomplete-estimate'])
+            assert.ok(r.unresolved.includes(issue),issue);
+        const priced=await planWork({...minimal,forecast:{inputTokens:28,outputTokens:0}});
+        assert.equal(priced.inputCounting.basis,'declared-forecast');
+        assert.ok(!priced.unresolved.includes('token-forecast'));
+    }
+    assert.throws(()=>estimateWork({model,mode:'standard'}),/estimated input\/output/);
+});
+
+test('Neither a price card nor a reservation, output ceiling or generous limits substitute for a forecast',async()=>{
+    const reservation={organization:scope.organization,model,eligible:true,source:'commitment',start:iso(-1),end:iso(40),
+        checkedAt:iso(-0.2),validUntil:iso(30),usdPerMinute:100,sharedUsedUsd:30,peakMinuteUsd:70};
+    const capacity={...scope,model,rpm:500,tpm:500000,sharedQueueInputTokens:100000,rpmUsed:0,tpmUsed:0,sharedQueueUsed:0,
+        source:'plan',mode:'standard',scopeConfirmed:true,checkedAt:iso(-1),validUntil:iso(30)};
+    const changes={reservation,capacity,otherCosts:[{kind:'other',usd:0.31,source:'declared',checkedAt:iso(-1),validUntil:iso(30)}]};
+    const positive=await inspect(changes);
+    assert.equal(positive.costs.tokenEstimateUsd,0.0088);
+    assert.equal(positive.context.fitsEstimate,true);
+    assert.equal(positive.costs.reservation.peak,'within-estimate');
+    const r=await inspect({...changes,forecast:undefined});
+    assert.equal(r.state,'review');
+    assert.equal(r.costs.knownOtherUsd,0.31);
+    assert.equal(r.costs.dailyCoverage,'unknown');
+    assert.equal(r.costs.reservation.peak,'unverified');
+    for(const k of ['tokenEstimateUsd','tokenAtOutputLimitUsd','subtotalUsd'])assert.equal(r.costs[k],null,k);
+    assert.deepEqual(r.context,{state:'unverified',reason:'missing-forecast'});
+    assert.deepEqual(r.capacity,[]);
+    assert.deepEqual(r.inputCounting.local.methods,['tokens.local','cli.tokens']);
+    for(const kind of ['standard','batch','defer-2h','defer-8h','persistent']){
+        const row=alt(r,kind);
+        assert.equal(row.state,'needs-forecast',kind);
+        assert.equal(row.requiresNewEstimate,true);
+        assert.equal(row.tokenEstimateUsd,null);
+        assert.ok(row.queueFit==null);
+        assert.equal(row.deliveryGuaranteed,false);
+    }
+    const short=await inspect({forecast:undefined,expectedFinish:iso(3)});
+    assert.equal(alt(short,'defer-8h').state,'deadline-risk');
+    assert.equal(alt(short,'defer-8h').timeFit,'too-short');
+    assert.equal(alt(short,'defer-2h').state,'needs-forecast');
+    const coupled=await inspect({forecast:undefined,request:{...request,previous_response_id:'resp_example'}});
+    assert.equal(alt(coupled,'batch').state,'not-applicable');
+    assert.ok(coupled.costs.missing.includes('additional-rounds'));
+});
+
+test('Missing tokens do not suppress independent blocks, deadline warnings, retention or service scope',async()=>{
+    const base={forecast:undefined};
+    const free=await inspect({...base,freeOnly:true});
+    assert.equal(free.state,'blocked');
+    assert.ok(free.unresolved.includes('no-guaranteed-free-reservation'));
+    const mismatch=await inspect({...base,options:{projectHint:'proj_other'}});
+    assert.equal(mismatch.state,'blocked');
+    assert.ok(mismatch.conflicts.includes('project-hint-conflict'));
+    const queued=await inspect({...base,expectedFinish:iso(1),request:{...request,background:true,background_options:{completion_window:'2h'}}});
+    assert.ok(queued.unresolved.includes('completion-window-may-exceed-deadline'));
+    assert.ok(queued.unresolved.includes('temporary-recovery-window'));
+    const modelDetail=await run('models.retrieve',{},{id:model},Response.json({
+        id:model,object:'model',owned_by:'openai',created:1,shutdown_date:'2020-01-01'
+    },{headers:{'openai-organization':scope.organization,'openai-project':scope.project}}));
+    for(const forecast of [plan.forecast,undefined]){
+        const retired=await inspect({forecast,modelDetail});
+        assert.equal(retired.state,'blocked');
+        assert.ok(retired.conflicts.includes('retired-model'));
+        assert.ok(retired.warnings.includes('review-model-lifecycle'));
+    }
+    assert.deepEqual((await inspect({...base,request:{...request,stream_id:'str_x'}})).conflicts,['local-request-preflight']);
+    const op=await planWork({action:'models.list',scope,request:{}});
+    assert.equal(op.scope,'operation-only');
+    assert.equal(op.dispatch,false);
+    assert.equal(op.inputCounting,undefined);
+});
+
+test('Explicit malformed forecasts never enter the no-forecast branch or echo supplied data',async()=>{
+    for(const [forecast,field] of [[null,'forecast'],[[],'forecast'],['private','forecast'],[{},'forecast.inputTokens'],
+        [{inputTokens:1},'forecast.outputTokens'],[{inputTokens:0,outputTokens:5},'forecast.inputTokens'],
+        [{inputTokens:'private',outputTokens:1},'forecast.inputTokens'],[{inputTokens:1,outputTokens:-1},'forecast.outputTokens'],
+        [{inputTokens:1,outputTokens:1.2},'forecast.outputTokens'],[{inputTokens:2**53,outputTokens:1},'forecast.inputTokens'],
+        [{...plan.forecast,multiStep:true},'forecast.multiStep'],[{...plan.forecast,singleRequest:false},'forecast.singleRequest'],
+        [{...plan.forecast,singleRequest:1},'forecast.singleRequest'],[{...plan.forecast,multi_step:true},'forecast.multiStep']]){
+        await assert.rejects(inspect({forecast}),e=>e.message.includes(field)&&!e.message.includes('private'));
+    }
+    await assert.rejects(inspect({scope:{project:'proj_example'}}),/scope\.organization/);
+    await assert.rejects(inspect({scope:{organization:'org-example'}}),/scope\.project/);
+    await assert.rejects(inspect({forecats:plan.forecast,forecast:undefined}));
 });

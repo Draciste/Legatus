@@ -90,6 +90,21 @@ async function check(clientSDK,mode,profile) {
         const discovery=value(await call('find_action',{query:'models.retrieve',limit:1}));
         assert.equal(discovery.version,release);
         assert.equal(discovery.matches[0].action,'models.retrieve');
+        const plan={action:'responses.create',scope:{organization:'org-example',project:'proj_example'},
+            request:{model:'gpt-6-luna',input:'Kontrola 🦉',max_output_tokens:128,store:false}};
+        const preview=value(await call('plan_work',plan));
+        assert.equal(preview.state,'review');
+        assert.equal(preview.dispatch,false);
+        assert.equal(preview.costs.subtotalUsd,null);
+        assert.ok(preview.unresolved.includes('token-forecast'));
+        const counted=value(await call('plan_work',{...plan,forecast:{inputTokens:9,outputTokens:5},freeOnly:true}));
+        assert.equal(counted.state,'blocked');
+        assert.ok(!counted.unresolved.includes('token-forecast'));
+        assert.ok(counted.unresolved.includes('no-guaranteed-free-reservation'));
+        const incomplete=await call('plan_work',{...plan,forecast:{inputTokens:9}});
+        assert.equal(incomplete.isError,true);
+        assert.ok(incomplete.content[0].text.includes('forecast.outputTokens'));
+        const planning=[preview.inputCounting.basis,counted.inputCounting.basis,incomplete.structuredContent.code];
         for(const request of sent.filter(m=>m.method==='tools/call')){
             const result=received.find(m=>m.id===request.id)?.result;
             assert.ok(result && !Object.hasOwn(result,'ttlMs') && !Object.hasOwn(result,'cacheScope'));
@@ -100,7 +115,7 @@ async function check(clientSDK,mode,profile) {
         if(era==='legacy')await client.ping();
         else await assert.rejects(client.ping(),{code:'METHOD_NOT_SUPPORTED_BY_PROTOCOL_VERSION'});
         assert.equal(value(await call('update_status')).installed,release);
-        return {release,clientSDK,mode,version,profile,tools:want,covered:sent.map(m=>m.method)};
+        return {release,clientSDK,mode,version,profile,tools:want,planning,covered:sent.map(m=>m.method)};
     } finally {
         await client.close().finally(()=>rm(dir,{recursive:true,force:true}));
     }

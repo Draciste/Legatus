@@ -21,8 +21,40 @@ before investigating any failed or incomplete submission.
 
 Save this as `plan.json` and run `node scripts/openai-workbench.mjs work.plan plan.json`
 from the repository root. The MCP tool `plan_work` uses the same planner.
-No credentials, provider request or job are involved. The values below
-are an example, including the assumed context window.
+Use sanitized examples only. This local check needs no key and sends
+nothing to the provider. The three required fields are `action`, `scope`
+and `request`. For a real plan, identify the intended organization and project.
+
+<!-- legatus-example work.plan.preview -->
+```json
+{
+  "action": "responses.create",
+  "scope": {"organization":"org-example","project":"proj_example"},
+  "request": {"model":"gpt-6-luna","input":"What is 27 + 16?","max_output_tokens":128,"store":false}
+}
+```
+
+This first pass returns `review` with `token-forecast` in `unresolved`.
+Look at `inputCounting.api` for the separate counting operation. The
+planner never runs it. The output cap is a ceiling. It tells you neither
+the expected output nor the input size. Until you supply a forecast,
+context fit, daily coverage, queue and capacity remain unverified. The
+token cost estimate and subtotal are `null`. A route marked `needs-forecast`
+still needs a fresh assessment. A known conflict or `freeOnly: true`
+blocks the plan even without counts. The fields `remoteChange` and
+`startsJob` describe the proposed operation if submitted. Check `dispatch`
+to see that the planner itself sent nothing.
+
+## Add a forecast
+
+For one Responses request, supply both `forecast.inputTokens` (positive)
+and `forecast.outputTokens` (nonnegative, including reasoning) as safe
+integers. Omit the whole object if either is unknown. An empty object,
+`null` or a partial count is an input error. A forecast is required for
+the separate `estimate` command. Both commands are advisory.
+
+Replace the contents of `plan.json` with the following example and run
+the same command. The counts and context window here are illustrative.
 
 <!-- legatus-example work.plan -->
 ```json
