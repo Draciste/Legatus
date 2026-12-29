@@ -5,7 +5,9 @@ import path from 'node:path';
 import {metadataBytes, json, atomic, context, lock, day} from './update/core.mjs';
 import {readBalanceSchema} from './openai-funding-contract.mjs';
 import {balanceCapabilities} from './openai-funding.mjs';
-import {endpointInfo,normalizedRegion} from './openai-routing.mjs';
+import {sourceEvidence,sha} from './public-contract.mjs';
+import {sourceStatus} from './openai-source-watch.mjs';
+import {endpointInfo,normalizedRegion,routeAssessment,euFastDeadline} from './openai-routing.mjs';
 import {reviewRecipes,bundledShutdown,retirementSnapshot,retirementBase,familyRisk} from './openai-review.mjs';
 import {exactZonedTime} from './openai-json.mjs';
 
@@ -14,6 +16,35 @@ const iso=d=>typeof d==='string' && /^\d{4}-\d\d-\d\d$/.test(d) && exactZonedTim
 const current=(at,now,ttl=day)=>Number.isSafeInteger(at)&&at<=now&&now-at<ttl;
 const months='January February March April May June July August September October November December'.split(' ');
 const noticeFile='model-watch.json';
+export const noticesOrigin='https://developers.openai.com/api/docs/deprecations.md';
+function publishedDate(label){
+    const match=/^([A-Za-z]+) (\d{1,2}), (\d{4})$/.exec(label?.replace(/\*/g,''));
+    if(!match)throw Error('Missing public date.');
+    const month=months.findIndex(m=>m===match[1]||m.slice(0,3)===match[1])+1;
+    const date=[match[3],String(month).padStart(2,'0'),match[2].padStart(2,'0')].join('-');
+    if(!iso(date))throw Error('Invalid public date.');
+    return date;
+}
+function scopedTable(text){
+    const rows=Object.create(null),unknown=[];
+    let active=false;
+    for(const raw of text.split(/\r?\n/)){
+        const line=raw.trim();
+        if(!line.startsWith('|')){active=false;continue;}
+        const [,label,item,status]=line.split('|').map(s=>s.trim());
+        if(/^shutdown date$/i.test(label)){active=/^affected feature or endpoint$/i.test(item);continue;}
+        if(!active||/^:?-+:?$/.test(label))continue;
+        if(!/^(?:deprecated|shutdown)$/i.test(status?.replace(/\*/g,''))){unknown.push(sha(line));continue;}
+        const date=publishedDate(label);
+        const key=/^GPT-5\.2, GPT-5\.4, and GPT-5\.4 mini with EU data residency and \x60service_tier: fast\x60 or \x60priority\x60$/i.test(item)?'eu-fast':
+            /^\x60\/v1\/[A-Za-z0-9._/-]+\x60$/.test(item)&&endpointInfo(item.slice(1,-1)).path===item.slice(1,-1)?
+                item.slice(1,-1):null;
+        if(!key){unknown.push(sha(line));continue;}
+        if(rows[key]&&rows[key]!==date)throw Error('Ambiguous feature date.');
+        rows[key]=date;
+    }
+    return {rows,unknown};
+}
 function readRetirements(text) {
     const withdrawals=new Map();
     const dates=new Map();
@@ -32,7 +63,6 @@ function readRetirements(text) {
         // Headerless excerpts are useful for offline checks. Never interpret
         // an inline label in a feature/endpoint description as a model.
         if(models===null&&(!modelList||!status))continue;
-        const match=/^([A-Za-z]+) (\d{1,2}), (\d{4})$/.exec(fields[1]?.replace(/\*/g,''));
         if(models===true && modelList && /^withdrawn$/i.test(fields[3]?.replace(/\*/g,'')) &&
             /^(?:[-—]|withdrawn)$/i.test(fields[1])){
             for(const [,model] of ids.matchAll(/\x60([^\x60]+)\x60/g)){
@@ -41,10 +71,8 @@ function readRetirements(text) {
             }
             continue;
         }
-        if(!match||!modelList||!status)throw Error('Incomplete model retirement row.');
-        const month=months.findIndex(m=>m===match[1]||m.slice(0,3)===match[1])+1;
-        const date=[match[3],String(month).padStart(2,'0'),match[2].padStart(2,'0')].join('-');
-        if(!iso(date))throw Error('Invalid public date.');
+        if(!modelList||!status)throw Error('Incomplete model retirement row.');
+        const date=publishedDate(fields[1]);
         for(const [,model] of ids.matchAll(/\x60([^\x60]+)\x60/g)){
             if(!valid(model))throw Error('Invalid model identifier.');
             if(withdrawals.has(model)||dates.has(model)&&dates.get(model)!==date)throw Error('Ambiguous public date.');
@@ -61,7 +89,10 @@ export function retirementTable(text){
 async function publicText(name) {
     const response=await fetch('https://developers.openai.com/api/'+name,{
         signal:AbortSignal.timeout(9000),redirect:'error',credentials:'omit'});
-    if(!response.ok)throw Error('Source unavailable.');
+    if(response.status!==200||response.headers.has('content-range')){
+        await response.body?.cancel().catch(()=>{});
+        throw Error('Source unavailable.');
+    }
     let size=0;
     const chunks=[];
     for await(const chunk of response.body) {
@@ -137,8 +168,104 @@ function datesFor(model,cache,now){
         source:withdrawn?'withdrawn':fresh?'public':bundledDate?'bundled':publicDate?'last-known':'unknown',effectiveDate,warningDate};
 }
 
+const defaultEndpoint='/v1/audio/translations';
+function scopedFor(input,cache,now){
+    const route=routeAssessment(input);
+    const tier=input.service_tier==null || input.service_tier==='auto'?input.projectTier??input.mode:input.service_tier;
+    const endpoint=route.normalizedEndpoint;
+    const results=[];
+    function add(key,code,bundled){
+        const field=cache?.features?.rows?.[key],observed=iso(field)?field:null;
+        const missing=cache?.features?.omitted?.[key];
+        const last=observed??(iso(missing?.date)?missing.date:null);
+        if(!last&&!bundled)return;
+        const fresh=!!observed && current(cache.at,now,2*day) && cache.at>=Date.parse(retirementSnapshot) && !cache.error;
+        const date=fresh?observed:bundled??last;
+        const warningDate=[last,bundled].filter(Boolean).sort()[0];
+        results.push({code,date,zone:'Z',scope:key,warningDate,bundledDate:bundled,publicDate:last,
+            source:fresh?'public':bundled?'bundled':'last-known',omitted:!!missing,
+            conflict:!!(last&&bundled&&last!==bundled),
+            timing:!fresh&&!bundled?'unknown':now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'});
+    }
+    if(endpoint)add(endpoint,'endpoint',endpoint===defaultEndpoint?'2027-02-26':null);
+    const eu=euFastDeadline(retirementBase(input.model));
+    if(eu&&(!route.region||route.region==='eu')&&(!tier||['fast','priority','auto'].includes(tier)))
+        add('eu-fast',!route.region||!tier||tier==='auto'?'check-eu-fast':'eu-fast',eu);
+    return results;
+}
+export function retirementReport(cache,now=Date.now()){
+    const validAt=current(cache?.at,now,2*day)&&cache.at>0;
+    const scopes=Object.entries(cache?.features?.rows??{}).filter(([k,v])=>iso(v)&&
+        (k==='eu-fast'||k.startsWith('/v1/')&&endpointInfo(k).path===k));
+    const uncertain=!!(cache?.features?.unknown?.length||Object.keys(cache?.features?.omitted??{}).length||
+        Object.keys(cache?.omitted??{}).length);
+    const changedDates=Object.entries(cache?.dates??{}).filter(([id,date])=>valid(id)&&iso(date)&&date!==bundledShutdown(id));
+    return {origin:noticesOrigin,digest:cache?.sha256??null,attempt:cache?.checked??null,success:cache?.at??null,
+        models:Object.keys(cache?.dates??{}).length,scopeDates:Object.fromEntries(scopes),
+        otherDates:changedDates.length,review:uncertain||changedDates.length>0||scopes.some(([k,v])=>v!==({'eu-fast':'2027-01-11',[defaultEndpoint]:'2027-02-26'})[k]),
+        freshness:cache?.error?'refresh-failed':!cache?.at?'not-checked':!validAt?'stale':uncertain?'incomplete':'fresh'};
+}
+
+function applyScope(issues,item,cache,now){
+    for(const scoped of scopedFor(item,cache,now)){
+        const at=issues.findIndex(x=>x.code===scoped.code);
+        if(at>=0)issues[at]={...issues[at],...scoped};else issues.push(scoped);
+    }
+    return issues;
+}
+
+export async function platformSnapshot(dir){
+    try{
+        dir??=(await context()).stateDir;
+        return (await json(path.join(dir,'cache.json'),{})).platform;}
+    catch{return {unreadable:true};}
+}
+
+export async function localRecipes(input,dir){
+    const report=reviewRecipes(input);
+    const now=Date.now(),cache=await platformSnapshot(dir);
+    // Historical asOf is an explicit simulation. Current observations must not
+    // be silently substituted for an earlier public schedule.
+    if(input.asOf!==undefined)return {...report,source:'bundled-as-of-simulation'};
+    for(const [i,row] of report.recipes.entries()){
+        const recipe=input.recipes[i];
+        row.issues=issuesFor(recipe,row.issues,cache,now);
+        row.state=row.issues.length?'review':'no-known-match';
+    }
+    return {...report,calendar:retirementReport(cache,now)};
+}
+
 export function planningDates(plan) {
-    return plan[retirementSource]??datesFor(plan.model,null,Date.now());
+    const {watch,now}=plan[retirementSource]??{now:Date.now()};
+    return {...datesFor(plan.model,watch,now),scopes:scopedFor(plan,watch,now),
+        unreadable:!!watch?.unreadable,uncertainScope:!!watch?.features?.unknown?.length};
+}
+
+export function fundingEvidence(plan,model){
+    const {watch,now}=plan[retirementSource]??{now:Date.now()};
+    return {[sourceEvidence]:{terms:plan[sourceEvidence]?.terms,
+        retirement:datesFor(model,watch,now),unreadable:!!watch?.unreadable}};
+}
+
+function issuesFor(recipe,base,cache,now){
+    const {model}=recipe;
+    const issues=applyScope(base.slice(),recipe,cache,now);
+    const evidence=datesFor(model,cache,now);
+    const date=evidence.effectiveDate??evidence.publicDate;
+    if(evidence.withdrawn){
+        const index=issues.findIndex(x=>x.code==='model');
+        if(index>=0)issues.splice(index,1);
+        issues.push({code:'retirement-withdrawn',source:'public',timing:'withdrawn',retirementEvidence:evidence});
+    }
+    if(date){
+        const at=issues.findIndex(x=>x.code==='model');
+        const change={...issues[at],code:'model',date,zone:'Z',source:evidence.source,retirementEvidence:evidence,
+            timing:!evidence.effectiveDate?'unknown':now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'};
+        if(at>=0)issues[at]=change;else issues.unshift(change);
+    }
+    if(evidence.omitted && evidence.bundledDate)issues.push({code:'retirement-record-omitted',
+        date:evidence.publicDate,zone:'Z',source:'last-known',timing:'unknown',retirementEvidence:evidence});
+    return issues;
 }
 
 export async function modelWarnings(dir,cache,now=Date.now()) {
@@ -150,22 +277,7 @@ export async function modelWarnings(dir,cache,now=Date.now()) {
     const rows=watch.recipes.map((recipe,index)=>{
         const {id,model}=recipe;
         if(!valid(retirementBase(model))||!valid(id))throw Error('Bad watchlist.');
-        const issues=checked[index].issues.slice();
-        const evidence=datesFor(model,cache,now);
-        const date=evidence.effectiveDate??evidence.publicDate;
-        if(evidence.withdrawn){
-            const index=issues.findIndex(x=>x.code==='model');
-            if(index>=0)issues.splice(index,1);
-            issues.push({code:'retirement-withdrawn',source:'public',timing:'withdrawn',retirementEvidence:evidence});
-        }
-        if(date){
-            const at=issues.findIndex(x=>x.code==='model');
-            const change={...issues[at],code:'model',date,zone:'Z',source:evidence.source,retirementEvidence:evidence,
-                timing:!evidence.effectiveDate?'unknown':now>=Date.parse(date+'T00:00:00Z')?'date-reached':'scheduled'};
-            if(at>=0)issues[at]=change;else issues.unshift(change);
-        }
-        if(evidence.omitted && evidence.bundledDate)issues.push({code:'retirement-record-omitted',
-            date:evidence.publicDate,zone:'Z',source:'last-known',timing:'unknown',retirementEvidence:evidence});
+        const issues=issuesFor(recipe,checked[index].issues,cache,now);
         const notices=issues.map(issue=>{
             const key=noticeKey(recipe,issue.code,issue.date);
             const legacy=issue.code==='model'?watch.defer?.[model]:null;
@@ -176,19 +288,20 @@ export async function modelWarnings(dir,cache,now=Date.now()) {
         return {id,model,notices,incompleteContext:watch.version!==2,
             date:main?.date??null,source:main?.source??'unknown',state:main?.timing??'unknown',deferred:main?.deferred??false};
     });
-    return {fresh,rows};
+    const calendar=retirementReport(cache,now);
+    return {fresh:fresh&&calendar.freshness==='fresh',rows,calendar};
 }
 
 export async function withLifecycle(input,dir,now=Date.now()) {
-    dir??=(await context()).stateDir;
-    const data=await json(path.join(dir,'cache.json'),{}).catch(()=>({}));
-    const watch=data.platform;
+    const watch=await platformSnapshot(dir);
+    const facts=sourceStatus(watch?.sources,now);
     function enrich(plan){
-        if(!valid(retirementBase(plan?.model)))return plan;
+        if(!plan||typeof plan!=='object'||Array.isArray(plan))return plan;
+        if(!valid(retirementBase(plan.model)))return {...plan,[sourceEvidence]:facts,[retirementSource]:{watch,now}};
         const evidence=datesFor(plan.model,watch,now);
         // Keep explicit observations (including a reported null) intact.
         // Never promote untrusted JSON to evidence from a local cache refresh.
-        return {...plan,[retirementSource]:evidence,
+        return {...plan,[sourceEvidence]:facts,[retirementSource]:{watch,now},
             ...(!Object.hasOwn(plan,'modelObservation')&&evidence.source==='public'?
                 {modelObservation:{id:plan.model,shutdown_date:evidence.effectiveDate}}:{})};
     }
@@ -287,16 +400,22 @@ export async function scanFunding(dir,cliFile,now=Date.now(),read=publicText) {
 export async function platformRefresh(dir,old,cliFile,now=Date.now(),read=publicText){
     const funding=await scanFunding(dir,cliFile,now,read).catch(()=>({error:'discovery-unavailable',checked:now,candidates:[]}));
     try{
-        const {dates,withdrawn}=readRetirements(await read('docs/deprecations.md'));
+        const content=await read('docs/deprecations.md');
+        const {dates,withdrawn}=readRetirements(content);
+        const features=scopedTable(content);
+        const prior={...old?.features?.omitted};
+        for(const [key,date]of Object.entries(old?.features?.rows??{}))if(iso(date))prior[key]={date,at:old.at};
+        for(const key of Object.keys(features.rows))delete prior[key];
+        if(Object.keys(prior).length)features.omitted=prior;
         const omitted=Object.create(null);
         for(const [model,entry] of Object.entries(old?.omitted??{}))
             if(valid(model)&&iso(entry?.date))omitted[model]={date:entry.date,at:entry.at};
         for(const [model,date] of Object.entries(old?.dates??{}))
             if(valid(model)&&iso(date))omitted[model]={date,at:old.at};
         for(const key of [...Object.keys(dates),...Object.keys(withdrawn)])delete omitted[key];
-        return {dates,at:now,checked:now,funding,
+        return {dates,at:now,checked:now,funding,sha256:sha(content),features,
             ...(Object.keys(omitted).length?{omitted}:{}),...(Object.keys(withdrawn).length?{withdrawn}:{})};
     }catch{
-        return {dates:old?.dates??{},...(old?.omitted?{omitted:old.omitted}:{}),at:old?.at??null,checked:now,error:'retirement-source-unavailable',funding};
+        return {dates:old?.dates??{},features:old?.features,sha256:old?.sha256,...(old?.omitted?{omitted:old.omitted}:{}),at:old?.at??null,checked:now,error:'retirement-source-unavailable',funding};
     }
 }

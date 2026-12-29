@@ -23,7 +23,7 @@ export class LocalTextError extends Error {
     }
 }
 
-export async function localText(filename, maximum = maxDocumentBytes, expectedFile) {
+export async function localText(filename, maximum = maxDocumentBytes, expectedFile, preserveBom = false) {
     if (typeof filename !== 'string' || !filename) throw Error('Select a local file.');
     const noFollow = expectedFile ? (constants.O_NOFOLLOW ?? 0) : 0;
     const file = await open(filename, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));
@@ -52,7 +52,7 @@ export async function localText(filename, maximum = maxDocumentBytes, expectedFi
             throw new LocalTextError('file_changed', 'File changed while reading.');
         }
         try {
-            return new TextDecoder('utf-8', { fatal: true }).decode(content.subarray(0, bytesRead));
+            return new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBom }).decode(content.subarray(0, bytesRead));
         } catch {
             throw new LocalTextError('invalid_utf8', 'The result file is not valid UTF-8.');
         }
@@ -61,12 +61,13 @@ export async function localText(filename, maximum = maxDocumentBytes, expectedFi
     }
 }
 
-import {withLifecycle,watchRecipes,scanFunding} from './openai-watch.mjs';
+import {withLifecycle,watchRecipes,scanFunding,localRecipes} from './openai-watch.mjs';
 import {context as updateContext} from './update/core.mjs';
 import {selectedCli} from './update/inventory.mjs';
-import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook,reviewRecipes} from './openai-review.mjs';
+import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook} from './openai-review.mjs';
 const recipes = {
     'cli.preview':['Inspect a redacted Responses preview or local schema check in the installed OpenAI CLI.',''],
+    'audio.decoder':['Identify and test local FFmpeg with known WAV and PCM bytes, plus an explicitly selected ffprobe.','FFmpeg decoder installed version audio tool ffprobe'],
     'audio.verify':['Inspect audio, optionally decode with FFmpeg or check translation evidence.','verify audio ověř zvuk'],
     'audio.captions':['Render local SRT or WebVTT from a saved timed transcript.','subtitles titulky časování'],
     'audio.estimate':['Separate audio context tokens, pricing units and decoded size limits for Responses.',''],
@@ -86,7 +87,8 @@ const recipes = {
     'controls.compare':['Compare declared organization or project settings with current API reads without making changes.','Terraform config drift project policy'],
     'work.plan':['Check one proposed API invocation, scoped permissions, cost, deadline, retention and recovery offline.','advisory planning persistent reserved tier alternatives'],
     'cli.probe':['Check the local OpenAI CLI and optional Codex help without starting work.','cli auth doctor offline status'],
-    'cli.tokens':['Count plain text locally using the optional OpenAI CLI tokenizer.','tokenizer o200k'],
+    'tokens.local':['Count exact UTF-8 bytes as ordinary text with offline tiktoken, using the required gpt-tokenizer backup if needed.','local tokenizer tiktoken gpt-tokenizer o200k cl100k harmony tokeny offline'],
+    'cli.tokens':['Check a local text count with the official OpenAI CLI.','CLI tokenizer o200k cl100k p50k r50k'],
     'inventory.review':['Check required projects and families in an existing OpenAI CLI inventory export.','inventory projects export'],
     'interfaces.compare':['Compare two local OpenAPI files against the pinned reference and route index.','offline provider schema comparison'],
     'interfaces.check':['Compare the public provider snapshot with the reviewed release.','release upstream review'],
@@ -209,6 +211,12 @@ const localActions = {
     'responses.continue': {input:'Local compaction plan with mode, model, completeHistory, history, optional output, tools, next',
         argc:1,run:async file=>(await import('./openai-response-dialogue.mjs')).planContinuation(await readJson(file))},
     'cli.preview':{input:'Action and JSON request, for local CLI preview only',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).previewCli(await readJson(file))},
+    'audio.decoder':{input:'No arguments. Probe the host-selected decoder and optional ffprobe with a synthetic WAV.',argc:0,run:async (...args)=>{
+        if(args.length)throw Error('audio.decoder accepts no arguments.');
+        const probe=await (await import('./update/audio-decoder.mjs')).decoderInfo();
+        if(probe.state!=='verified-sample'||probe.pair?.state==='unverified')process.exitCode=1;
+        return probe;
+    }},
     'audio.verify':{input:'file, format, optional sha256 and decode flag (local FFmpeg), translation for pinned PCM',argc:1,run:async file=>{
         const result=await (await import('./openai-audio-check.mjs')).verifyAudio(await readJson(file));
         if(result.state==='review')process.exitCode=1;
@@ -220,7 +228,7 @@ const localActions = {
     'agent.review': {input:'Preview, approve or collect a pinned GitHub review',argc:1,run:async file=>(await import('./openai-review-flow.mjs')).runReview(await readJson(file))},
     'daybreak.access': {input:'Review dated access evidence without dispatch',argc:1,run:async file=>(await import('./openai-paired.mjs')).daybreakAccess(await readJson(file))},
     'costs.collect': {input:'Read and reconcile a pinned period of Agents API costs',argc:1,run:async file=>(await import('./openai-paired.mjs')).collectCosts(await readJson(file))},
-    'automations.preview': {input:'Offline before and requested change with optional expected delivery',argc:1,run:async file=>(await import('./openai-schedule.mjs')).previewAutomation(await readJson(file))},
+    'automations.preview': {input:'Offline before and requested change with optional expected delivery',argc:1,run:async file=>(await import('./openai-schedule.mjs')).cachedPreview(await readJson(file))},
     'lanes.plan': {input:'The waves request for responses.lanes',argc:1,run:async file=>(await import('./openai-response-lanes.mjs')).planLanes(await readJson(file))},
     'calls.review': {input:'Call receipt, resourceId, projectId and events with matching provenance',argc:1,run:async file=>(await import('./openai-call-control.mjs')).reviewCall(await readJson(file))},
     'prewarm.plan': {input:'First creation envelope, projectId, optional latest, recovery and session envelopes',argc:1,run:async file=>(await import('./openai-resource-reviews.mjs')).reviewPrewarm(await readJson(file))},
@@ -232,7 +240,9 @@ const localActions = {
     'controls.compare': {input:'Expected fields and settings receipts',argc:1,run:async file=>(await import('./openai-scope-review.mjs')).compareControls(await readJson(file))},
     'work.plan': {input:'JSON with action, request, scope and optional observations',argc:1,run:async file=>(await import('./openai-work-plan.mjs')).planWork(await readJson(file))},
     'cli.probe': {input:'Optional mode isolated or profile, includeCodex boolean',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).inspectClients(await readJson(file))},
-    'cli.tokens': {input:'UTF-8 text up to 1 MiB',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).countPlainText(await readJson(file))},
+    'tokens.local': {input:'ENCODING (o200k_base, cl100k_base or o200k_harmony) and a UTF-8 FILE or - for stdin, up to 32 MiB',argc:2,
+        run:async (encoding,file)=>(await import('./openai-tokens.mjs')).countFile(encoding,file,localText)},
+    'cli.tokens': {input:'JSON with text up to 1 MiB and optional encoding o200k_base, cl100k_base, r50k_base or p50k_base',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).countPlainText(await readJson(file))},
     'inventory.review': {input:'Version 1 report, exitCode, projects and families',argc:1,run:async file=>(await import('./openai-cli-diagnostics.mjs')).inspectInventory(await readJson(file))},
     'interfaces.compare': {input:'Reviewed then candidate OpenAPI JSON files',argc:2,
         run:async (before,after)=>(await import('./openai-interface-check.mjs')).comparePinnedFiles(await localText(before),await localText(after))},
@@ -253,7 +263,7 @@ const localActions = {
     'costs.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewCosts(await readJson(file))},
     'events.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewEvents(await readJson(file))},
     'webhook.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewWebhook(await readJson(file))},
-    'recipes.review': {input:'JSON path (see references/operations.md)',run:async file=>reviewRecipes(await readJson(file))},
+    'recipes.review': {input:'JSON path (see references/operations.md)',run:async file=>localRecipes(await readJson(file))},
     discover: { input: 'query, optional limit and optional --read-only', run: (query, limit) => discover(query, limit === undefined ? undefined : Number(limit)) },
     'audit.schema': { input: 'none', run: () => ({ type: 'json_schema', name: 'audit_findings', strict: true, schema: auditSchema }) },
     'audit.validate': { input: 'report JSON path', run: async filename => validateAudit(await readJson(filename)) },
@@ -473,7 +483,7 @@ export function compactCatalog() {
     });
 }
 
-const localReads = new Set(['cli.preview','audio.verify','audio.captions','audio.estimate','daybreak.access','automations.preview','calls.review','prewarm.plan','stores.review','index.review','result.review','skills.review','workload.review','controls.compare','work.plan','cli.probe','cli.tokens','inventory.review','interfaces.compare','mcp.review','codex.review','provider.review','webrtc.compare','chatkit.review','lanes.plan','retention.plan','session.audit','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
+const localReads = new Set(['cli.preview','audio.decoder','audio.verify','audio.captions','audio.estimate','daybreak.access','automations.preview','calls.review','prewarm.plan','stores.review','index.review','result.review','skills.review','workload.review','controls.compare','work.plan','cli.probe','tokens.local','cli.tokens','inventory.review','interfaces.compare','mcp.review','codex.review','provider.review','webrtc.compare','chatkit.review','lanes.plan','retention.plan','session.audit','cache.compare','agent.prepare','costs.review','events.review','webhook.review','recipes.review','audit.schema','audit.validate','audit.review','batch.check','trials.compare','judges.review','benchmark','discover','estimate','funding','jobs',
     'result.list','result.read','update.status','update.verify']);
 
 // Match a complete, affirmative list clause. Never infer a read by simply

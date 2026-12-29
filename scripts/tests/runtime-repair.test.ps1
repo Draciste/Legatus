@@ -5,6 +5,7 @@ $scripts = Split-Path $PSScriptRoot
 $installer = Join-Path $scripts 'Install-OpenAiRuntime.ps1'
 $launcher = Join-Path $scripts 'openai-agents.ps1'
 $previousState = $env:LEGATUS_STATE_DIR
+$previousPython = $env:LEGATUS_UPDATE_PYTHON
 $workspace = Join-Path ([IO.Path]::GetTempPath()) ('legatus-repair-fixture-' + [guid]::NewGuid().ToString('N'))
 $env:LEGATUS_STATE_DIR = $workspace
 function Assert-RuntimeRejection([string]$Action, [string]$ExpectedMessage) {
@@ -27,6 +28,12 @@ try {
         $parameters.CacheDirectory = $CacheDirectory
     }
     $initial = & $installer @parameters
+    foreach ($dependency in 'saxes','ajv','gpt-tokenizer') {
+        $unavailable = Join-Path $initial.runtime "node_modules/$dependency/package.json"
+        [IO.File]::Move($unavailable, ($unavailable + '.unavailable'))
+        Assert-RuntimeRejection doctor ("Agents API runtime is missing " + $dependency)
+        [IO.File]::Move(($unavailable + '.unavailable'), $unavailable)
+    }
     $metadata = Join-Path $initial.runtime 'node_modules/openai/package.json'
     [IO.File]::Move($metadata, ($metadata + '.unavailable'))
     Assert-RuntimeRejection doctor 'Agents API runtime is missing'
@@ -51,6 +58,17 @@ try {
     $qualification = & $launcher qualify | ConvertFrom-Json
     if ($qualification.sdk -ne $selected.sdk -or $qualification.networkUsed -ne $false -or
         'svg-validation' -cnotin $qualification.passed) { throw 'Repaired launcher failed offline SVG qualification.' }
+    $backup = Join-Path $parserRepaired.runtime 'node_modules/gpt-tokenizer/cjs/encoding/o200k_base.js'
+    $expectedHash = (Get-FileHash -LiteralPath $backup).Hash
+    [IO.File]::AppendAllText($backup, ' ')
+    Assert-RuntimeRejection doctor 'required gpt-tokenizer backup is incomplete'
+    Assert-RuntimeRejection qualify 'required gpt-tokenizer backup is incomplete'
+    $backupRepaired = & $installer @parameters
+    if (!$backupRepaired.selected -or !$backupRepaired.retainedInvalidRuntime -or
+        $backupRepaired.tokenizerBackup.knownAnswers -cne 'passed' -or
+        (Get-FileHash -LiteralPath $backup).Hash -cne $expectedHash) {
+        throw 'The selected backup or its retained evidence is incomplete.'
+    }
     $fixtureScripts = Join-Path $workspace 'missing-selector'
     $fixtureManifest = Join-Path $fixtureScripts 'agents-sdk'
     [void][IO.Directory]::CreateDirectory($fixtureManifest)
@@ -70,12 +88,38 @@ try {
     if ($LASTEXITCODE -ne 0 -or $directVersion.version -cne $release.version) { throw 'Offline CLI version lookup failed.' }
     $inputVersion = '{"action":"version"}' | & $selected.nodeExecutable $fixtureEntry $recovered.runtime | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $inputVersion.version -cne $release.version) { throw 'Offline JSON version lookup failed.' }
-    [pscustomobject]@{ repaired = $true; node = $selected.node; nodeExecutable = $selected.nodeExecutable; sdk = $selected.sdk;
+    # A user can have only the PowerShell installation and an empty direct
+    # dependency directory. Exercise both entry points without a usable Python.
+    $update = Join-Path $fixtureScripts 'update'
+    [void][IO.Directory]::CreateDirectory($update)
+    Get-ChildItem -LiteralPath (Join-Path $scripts 'update') -File | Copy-Item -Destination $update
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixtureManifest 'node_modules'))
+    $env:LEGATUS_UPDATE_PYTHON = Join-Path $workspace 'intentionally absent'
+    $doctor = & (Join-Path $fixtureScripts 'openai-api.ps1') -Operation Doctor -CheckReadiness
+    $counter = $doctor.readiness.tokenizerLocal
+    if ($counter.status -cne 'passed' -or $counter.source -cne 'gpt-tokenizer' -or
+        $counter.installation -cne 'versioned-locked' -or $counter.selection -cne 'explicit' -or
+        $counter.fallbackReason -cne 'tokenizer-interpreter-unavailable') {
+        throw ('The versioned tokenizer selection is incorrect: ' + ($counter | ConvertTo-Json -Compress))
+    }
+    $sample = Join-Path $workspace 'pozdrav ž.txt'
+    [IO.File]::WriteAllBytes($sample, [Text.Encoding]::UTF8.GetBytes('hello'))
+    $bench = Join-Path $fixtureScripts 'openai-workbench.mjs'
+    $count = & $selected.nodeExecutable $bench tokens.local o200k_base $sample | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $count.tokens -ne 1 -or $count.bytes -ne 5 -or
+        $count.sha256 -cne '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824' -or
+        $count.installation -cne 'versioned-locked' -or $count.version -cne $counter.version -or
+        $count.source -cne $counter.source -or $count.serverRequest -ne $false) {
+        throw 'PowerShell and direct local counting disagree on selection or bytes.'
+    }
+    [pscustomobject]@{ versionedLocalCount = $true; repaired = $true; node = $selected.node; nodeExecutable = $selected.nodeExecutable; sdk = $selected.sdk;
         lockPreserved = $true; missingSelectorRestored = $true; damagedInstanceRetainedUntilCleanup = $true;
         missingParserBlocked = $true; brokenParserBlocked = $true; svgRuntimeRecovered = $true;
+        allDependenciesRequired = $true; backupCorruptionBlocked = $true; backupRecovered = $true;
         offlineChecksWithoutUpdater = $true } | ConvertTo-Json -Compress
 } finally {
     $env:LEGATUS_STATE_DIR = $previousState
+    $env:LEGATUS_UPDATE_PYTHON = $previousPython
     if (Test-Path -LiteralPath $workspace -PathType Container) {
         $absolute = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $workspace).Path)
         if ($absolute -eq [IO.Path]::GetFullPath($workspace)) {

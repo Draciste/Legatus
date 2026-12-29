@@ -1,3 +1,4 @@
+import {checkOutputVolume, identityFailure, inspectRuntimeVolumes} from './file-identity.mjs';
 import {providerRoute} from './openai-interface-check.mjs';
 import { checkRequestFields,describeRequest } from './openai-request-fields.mjs';
 import { collectModels, modelIdentifier, modelMetadata, modelQuery, rateEvidence } from './openai-models.mjs';
@@ -32,6 +33,7 @@ import { runResponsesPilot } from './openai-responses-pilot.mjs';
 import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } from './openai-responses-steer.mjs';
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import {identityConfig} from './openai-recovery.mjs';
+import { qualifyBackup } from './tokenizer-engine.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { visibleText, validAnnotations, pointCount, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
@@ -811,6 +813,14 @@ async function discardReservation(entry) {
 
 async function preflightLocalOutputs(checkpointPath, eventFile, artifacts, warnings) {
     const reserved = [], leases = [];
+    // Check every requested volume before creating the first reservation.
+    if (process.platform === 'win32') {
+        const parents = new Set([checkpointPath,eventFile,...artifacts].filter(Boolean).map(file=>{
+            requireOrdinaryWindowsPath(file);
+            return path.dirname(file);
+        }));
+        for (const parent of parents) await checkOutputVolume(parent);
+    }
     async function release() {
         for (const lease of leases) {
             if (!await discardStagedArtifact(lease.file, lease.identity, lease.target)) {
@@ -2355,7 +2365,7 @@ function emitPreflight(action, error, emit) {
     process.exitCode = 1;
     return emit({ kind: 'error', stage: 'preflight', dispatch: 'not-attempted', outcomeUnconfirmed: false,
         ...(safeToken(action) ? { receipt: { action } } : {}),
-        localCode: safeToken(error.code) ?? 'local_check_failed', message: error.message });
+        localCode: safeToken(error.code) ?? 'local_check_failed', message: error.message, ...identityFailure(error) });
 }
 
 function recordResponseOutputVerification(receipt, reason) {
@@ -2726,7 +2736,10 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
     const { action } = invocation;
     if (knownCommands.has(action)) {
         if (action === 'version') return emit(release);
+        let fileIdentity;
         if (action === 'doctor') {
+            fileIdentity = await inspectRuntimeVolumes('doctor');
+            if (!fileIdentity.ready) process.exitCode = 1;
             checkRuntimeOperations(client);
             checkSvgParser(client.SaxesParser);
         }
@@ -2734,7 +2747,10 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
             maintenance: { cli: 'node scripts/openai-agents.mjs update help', cachedMcp: 'update_status', guide: 'references/updates.md' },
             actions: operationCatalog(), catalogueRevision: operationCatalogueRevision(), invocation: { allowedFields: Object.keys(invocationFields), types: invocationFields, requestField: 'request' },
         } : {
-            ready: true, actionCount: Object.keys(operationCatalog()).length, node: process.version, nodeExecutable: process.execPath,
+            ready: fileIdentity.ready, fileIdentity, loaded:await client.loadedRuntime(), tokenizerBackup:await qualifyBackup(client.runtimeRoot),
+            ...(!fileIdentity.ready ? {localCode:'RUNTIME_FILE_IDENTITY',
+                next:fileIdentity.installation.next ?? fileIdentity.temporary.next} : {}),
+            actionCount: Object.keys(operationCatalog()).length, node: process.version, nodeExecutable: process.execPath,
             liveWebSocket: Boolean(client.WebSocketTransport), responsesWebSocketPilot: Boolean(client.WebSocketTransport),
             daybreak: describeDaybreak(), scope: 'local contracts only',
         }) });
@@ -3778,6 +3794,7 @@ async function runApiInvocation(client, invocation, emit, apiDispatch) {
                 ? 'Check approval, the named API project setting and the credential used for this request.'
                 : undefined;
         const failure = { kind: 'error', receipt, stage, dispatch, outcomeUnconfirmed: mayHaveEffect,
+            ...identityFailure(error),
             ...(operation.kind === 'wait' ? { readOnly: true } : {}),
             ...(daybreak || failureCategory !== 'other' ? { failureCategory } : {}),
             ...(next ? { next } : {}),
@@ -3839,7 +3856,8 @@ async function resolveRuntimePackage(root, lockfile, name, resolver, requests) {
 export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey = null, workloadIdentity, project = null) {
     const root = await realpath(sdkRoot);
     const localRequire = createRequire(path.join(root, 'package.json'));
-    const lockfile = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
+    const lockBytes=await readFile(path.join(root, 'package-lock.json'));
+    const lockfile=JSON.parse(lockBytes.toString('utf8'));
     // Compare the candidate with its own lock, not the current release's SDK number.
     // The versioned PowerShell runtime may deliberately select an older or newer candidate.
     const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
@@ -3951,6 +3969,26 @@ export async function buildClient(apiKey, sdkRoot, fetcher = fetch, adminAPIKey 
         },
     });
     client.runtimeVersion = installed;
+    client.runtimeRoot = root;
+    // Keep diagnostics off the serialized client and out of requests.
+    Object.defineProperty(client,'loadedRuntime',{value:async()=>{
+        const [validator]=await resolveRuntimePackage(root,lockfile,'ajv',localRequire,['ajv']);
+        if(!manifest.dependencies?.ajv || manifest.dependencies.ajv!==lockfile.packages['node_modules/ajv'].version ||
+            manifest.dependencies.ajv!==lockfile.packages[''].dependencies.ajv)throw Error('Ajv manifest and lock disagree.');
+        const deps=['fast-deep-equal','fast-uri','json-schema-traverse','require-from-string'];
+        const children=Object.keys(lockfile.packages['node_modules/ajv'].dependencies??{});
+        if(children.length!==deps.length || deps.some(name=>!children.includes(name)))
+            throw Error('Review the installed schema dependency layout.');
+        for(const name of deps)await resolveRuntimePackage(root,lockfile,name,createRequire(validator),[name]);
+        const Ajv=localRequire(validator).default;
+        const validate=new Ajv({logger:false}).compile({type:'integer'});
+        if(!validate(1)||validate('1'))throw Error('Local schema control failed.');
+        const packages=Object.fromEntries([['openai',sdk],['saxes',parser],['ajv',validator]].map(([name,entry])=>
+            [name,{entry,version:lockfile.packages['node_modules/'+name].version,loaded:Boolean(localRequire.cache[entry])}]));
+        return {root,lockSha256:createHash('sha256').update(lockBytes).digest('hex'),
+            node:process.versions.node,libuv:process.versions.uv,platform:process.platform,arch:process.arch,
+            executable:process.execPath,packages};
+    }});
     client.legatusIdentity=Boolean(workloadIdentity);
     client.legatusDispatch = async (dispatch, invoke) => {
         const scope = { client, dispatch };
@@ -4170,7 +4208,7 @@ if (isMain && process.argv[2] === 'update') {
             invocationStarted = !knownCommands.has(invocation.action);
             if (invocation.action === 'qualify') {
                 checkRuntimeOperations(client);
-                await emitStdout({version:legatusVersion, sdk:client.runtimeVersion, ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
+                await emitStdout({version:legatusVersion, sdk:client.runtimeVersion, loaded:await client.loadedRuntime(), tokenizerBackup:await qualifyBackup(sdkRoot), ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
             } else {
                 await runInvocation(client, invocation, emitStdout, receiveSteer);
             }
@@ -4179,7 +4217,8 @@ if (isMain && process.argv[2] === 'update') {
         const localMessage = error instanceof SyntaxError ? 'Invalid JSON invocation.' : error.message;
         await emitStdout({ kind: 'error', stage: invocationStarted ? 'invocation' : 'preflight',
             dispatch: invocationStarted ? 'unknown' : 'not-attempted',
-            outcomeUnconfirmed: invocationStarted, message: localMessage });
+            outcomeUnconfirmed: invocationStarted, message: localMessage, ...identityFailure(error),
+            ...(error.qualificationCleanup && {cleanup:error.qualificationCleanup}) });
         process.exitCode = 1;
     } finally {
         if (interactive) process.stdin.destroy();

@@ -5,11 +5,16 @@ updates:
       - /scripts/agents-sdk
       - /scripts/update
       - /scripts/update/portable-node
+      - /scripts/mcp-clients
     schedule:
       interval: weekly
     groups:
       compatible:
         update-types: [minor, patch]
+  - package-ecosystem: pip
+    directory: /scripts/mcp-clients
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: /
     schedule:

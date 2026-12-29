@@ -15,7 +15,8 @@ import {
   remoteJson
 } from './core.mjs';
 import { product } from './product.mjs';
-import { codeDir, probeEntries, qualify, run, verifier } from './process.mjs';
+import { npmHostSource } from './runtime.mjs';
+import { codeDir, identitySource, inspectUpdateVolume, probeEntries, qualify, run, verifier } from './process.mjs';
 import { at, diagnostic, fault, withCleanup } from './diagnostics.mjs';
 export const contract = { schema: 1, state: 1, permissions: 1, rollback: true, minimumNode: product.minimum };
 function sameContract(c) {
@@ -285,6 +286,7 @@ export async function activate(
       if (auto && (!autoEligible(prior.active, version) || prior.rollbackHold))
         return { state: 'review-required', version };
     } else if (!initial) throw Error('Finish the initial managed install first');
+    await at('preflight-release-volume', () => inspectUpdateVolume(base, 'update-stage'));
     const target = path.join(base, version),
       receipt = receiptFile(home, version);
     let prepared = false;
@@ -416,6 +418,8 @@ export const bootstrapFiles = Object.freeze([
   'core.mjs',
   'diagnostics.mjs',
   'inventory.mjs',
+  'audio-decoder.mjs',
+  'runtime.mjs',
   ...(product.name === 'DevAiAye' ? ['native-inventory.mjs'] : []),
   'managed.mjs',
   'process.mjs',
@@ -439,6 +443,7 @@ export async function bootstrap(to, requested) {
   if (!to || !path.isAbsolute(to)) throw Error('Use install --to with an absolute, new user-owned directory');
   const parent = await at('locate-installation-parent', () => realpath(path.dirname(to))),
     home = path.join(parent, path.basename(to));
+  await at('preflight-install-volume', () => inspectUpdateVolume(parent, 'update-install'));
   let created = false;
   try {
     await mkdir(home, { mode: 0o700 });
@@ -480,6 +485,8 @@ export async function bootstrap(to, requested) {
       const folder = path.join(home, 'bootstrap');
       await at('install-stable-launcher', async () => {
         await mkdir(path.join(folder, 'portable-node'), { recursive: true, mode: 0o700 });
+        await atomicBytes(path.join(folder, 'file-identity.mjs'), await readFile(identitySource));
+        await atomicBytes(path.join(folder, 'npm-host.mjs'), await readFile(npmHostSource));
         for (const name of bootstrapFiles) {
           await atomicBytes(path.join(folder, name), await readFile(path.join(codeDir, name)));
         }

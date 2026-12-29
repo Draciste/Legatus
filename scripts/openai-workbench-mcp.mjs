@@ -13,6 +13,9 @@ import { discover, discoveryQuerySchema, validDiscoveryQuery, LocalTextError, lo
 import { directoryRoot, provisionTasks, taskExtension } from './openai-mcp-tasks.mjs';
 
 const modernVersion='2026-07-28';
+// Visibility depends on this connection's directories and permissions. Never
+// reuse another principal's tool list, even if they run the same release.
+const discoveryCache = Object.freeze({ttlMs:0, cacheScope:'private'});
 const metaName = key => 'io.modelcontextprotocol/'+key;
 const validInfo = v => recordObject(v) && ['name','version'].every(k=>typeof v[k]==='string' && v[k].trim());
 const exec = promisify(execFile);
@@ -314,6 +317,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
     const remoteIds=new Set((process.env.LEGATUS_MCP_REMOTE_IDS??'').split(',').map(s=>s.trim()).filter(Boolean));
     const remoteEnabled=/^proj_[\w-]{1,190}$/.test(remoteProject??'') && remoteIds.size>0;
     const maintenance = await import('./update/notice.mjs').catch(() => null);
+    const atLaunch=await maintenance?.captureServer().catch(()=>null);
     let initial;
     const levels = ['debug','info','notice','warning','error','critical','alert','emergency'];
     const resultCursors = new Map();
@@ -360,7 +364,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         } },
         annotations: { readOnlyHint: true, openWorldHint: false },
     });
-    if (maintenance) tools.push({name:'update_status',description:'Read cached release and dependency versions and notification decisions.',
+    if (maintenance) tools.push({name:'update_status',description:'Read the live MCP process, selection and file drift, plus cached release, dependencies and notification decisions.',
         inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     tools.push({name:'review_funding',
         description:'Compare sanitized credit observations and a signed-in Developers panel field offline. Never send keys, sessions or full panel text.',
@@ -379,7 +383,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         },required:['workload','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
     tools.push({name:'plan_work',description:'Plan one API operation locally. Supply a sanitized request, no credentials. No network or execution.',
         inputSchema:{type:'object',properties:{action:{type:'string'},request:{type:'object'},scope:{type:'object'},
-            options:{type:'object'},forecast:{type:'object'},context:{type:'object'},pricing:{type:'object'},batchPricing:{type:'object'},
+            options:{type:'object'},forecast:{type:'object'},context:{type:'object'},pricing:{type:'object'},batchPricing:{type:'object'},flexPricing:{type:'object'},
             routing:{type:'object'},capacity:{type:'object'},modelDetail:{type:'object'},settings:{type:'object'},reservation:{type:'object'},
             expectedFinish:{type:'string'},otherCosts:{type:'array',items:{type:'object'}},funding:{type:'object'},freeOnly:{type:'boolean'}},
             required:['action','request','scope'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}});
@@ -424,8 +428,8 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 catch { throw new ToolInputError('Invalid funding scope, observation or capability descriptor.'); }
             case 'update_status':
                 if (Object.keys(args).length) throw new ToolInputError('No arguments expected.');
-                if (!maintenance) throw new ToolInputError(updateNotice);
-                return maintenance.cachedStatus(undefined, undefined, legatusVersion);
+                if (!maintenance) throw new ToolInputError('Update diagnostics unavailable. Reinstall the updater.');
+                return maintenance.cachedStatus(undefined, undefined, legatusVersion,atLaunch);
             case 'find_action': {
                 if (Object.keys(args).some(key => !['query', 'limit', 'readOnly'].includes(key))) throw new ToolInputError('Use query and optional limit and readOnly.');
                 if (args.readOnly !== undefined && typeof args.readOnly !== 'boolean') throw new ToolInputError('readOnly must be a boolean.');
@@ -542,7 +546,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
     const durable=await provisionTasks(process.env.LEGATUS_MCP_TASK_DIR,checkpoints,results);
     const inFlight=new Map();
     const serverInfo={name:'legatus-mcp',version:legatusVersion};
-    const supported=[modernVersion,...versions];
+    const discovered=[modernVersion],supported=[...discovered,...versions];
     const extensions={[taskExtension]:{}};
     // Legacy task IDs live only on this connection. The accepted API ID is the restart key.
     const tasks=new Map();
@@ -578,10 +582,14 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         const rpcError = (code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, data } });
         if (Object.hasOwn(message, 'params') && !recordObject(message.params) ||
             meta!==undefined && !recordObject(meta)) return rpcError(-32602, 'Expected named parameters and metadata.');
-        if (requestVersion!==undefined && !supported.includes(requestVersion)) {
-            if(typeof requestVersion!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(requestVersion))
+        // Protocol versions are opaque strings. A recognizable modern error
+        // lets the caller retry even when a future client uses another syntax.
+        // Legacy revisions cannot answer server/discover.
+        const offers = message.method==='server/discover' ? discovered : supported;
+        if (requestVersion!==undefined && !offers.includes(requestVersion)) {
+            if(typeof requestVersion!=='string' || !requestVersion.trim())
                 return rpcError(-32602,'Malformed protocol version.');
-            return rpcError(-32022, 'Unsupported protocol version', { supported, requested: requestVersion });
+            return rpcError(-32022, 'Unsupported protocol version', { supported:offers, requested: requestVersion });
         }
         if (!modern && (message.method==='server/discover' || requestVersion!==undefined && requestVersion!==protocolVersion ||
             meta && Object.hasOwn(meta,metaName('clientCapabilities')))) {
@@ -594,9 +602,9 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 caps.extensions!==undefined && (!recordObject(caps.extensions) || !Object.values(caps.extensions).every(recordObject)) ||
                 meta[metaName('logLevel')]!==undefined && !levels.includes(meta[metaName('logLevel')]))
                 return rpcError(-32602,'Supply valid client capabilities and optional identification on each request.');
-            if(message.method==='server/discover') return reply({supportedVersions:[modernVersion],
+            if(message.method==='server/discover') return reply({...discoveryCache,supportedVersions:discovered,
                 capabilities:{tools:{},...(durable?{extensions}:{})},
-                instructions:'Read-only workbench. Checkpoints do not attest to remote status. Use the original API ID for recovery.'});
+                instructions:'Read-only workbench. Checkpoints do not attest to remote status. Use the original API ID for recovery. Use update_status to check this connection and cached notices.'});
             if(['tasks/get','tasks/update','tasks/cancel'].includes(message.method)){
                 if(!wantsTasks) return rpcError(-32021,'Missing required client capability',{requiredCapabilities:{extensions}});
                 if(!durable) return rpcError(-32601,'Task extension unavailable.');
@@ -623,7 +631,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
                 serverInfo: { name: 'legatus-mcp', version: legatusVersion },
                 capabilities: { tools: {}, logging: {}, ...(canTask?{tasks:{requests:{tools:{call:{}}}}}:{}) } });
         }
-        if (message.method === 'ping') return reply({});
+        if (!modern && message.method === 'ping') return reply({});
         if (!modern && protocolVersion && message.method==='logging/setLevel') {
             if(!levels.includes(message.params?.level))return rpcError(-32602,'Unknown log level.');
             logLevel=message.params.level;
@@ -641,7 +649,7 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
         }
         if ((modern || protocolVersion) && message.method === 'tools/list') {
             if (message.params && Object.hasOwn(message.params, 'cursor')) return rpcError(-32602, 'Unknown or invalid tools/list cursor.');
-            return reply({ tools:!modern && canTask ? tools.map(t=>['list_jobs','recover_remote'].includes(t.name)
+            return reply({ ...(modern?discoveryCache:{}), tools:!modern && canTask ? tools.map(t=>['list_jobs','recover_remote'].includes(t.name)
                 ? {...t,execution:{taskSupport:'optional'}} : t) : tools });
         }
         if ((modern || protocolVersion) && message.method === 'tools/call') {
@@ -703,13 +711,14 @@ export async function serve(checkpoints, results, powerShell,remoteClient) {
             if(signal?.aborted) return;
             const response = await request(message,signal);
             if(signal?.aborted) return;
-            if (response?.result?.serverInfo && message.method === 'initialize') {
+            if (response?.result && (message.method==='server/discover' ||
+                response.result.serverInfo && message.method==='initialize')) {
                 if (!maintenance) response.result.instructions = 'Update diagnostics unavailable. Reinstall the updater to restore maintenance capabilities.';
                 else {
                     let attempted = false, writeError;
                     initial = await maintenance.startup({ protocol:true, deliver:async note => {
                         attempted = true;
-                        response.result.instructions = note;
+                        response.result.instructions = [response.result.instructions,note].filter(Boolean).join(' ');
                         try { await emit(response); } catch (error) { writeError = error; return false; }
                     }});
                     if (writeError) throw writeError;

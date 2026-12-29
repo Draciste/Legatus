@@ -5,7 +5,7 @@ import {compactCatalog,discover} from '../openai-workbench.mjs';
 
 const cases=JSON.parse(readFileSync(new URL('discovery-scenarios.json',import.meta.url)));
 test('The multilingual intent matrix covers Unicode boundaries, incompatible routes and query direction',()=>{
-    assert.equal(cases.length,126);
+    assert.equal(cases.length,130);
     for(const [text,expected] of cases){
         const repeated=/^(\d+) times (\d+)$/.exec(text);
         const query=repeated?String.fromCodePoint(Number(repeated[1])).repeat(Number(repeated[2])):text;

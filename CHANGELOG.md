@@ -13,6 +13,7 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
+| [0.1.42](#changes-in-0142) | 2026-12-29 | Add an offline backup for local token counts. Fix MCP discovery, Windows file checks and time zone handling. Verify dependencies and publish component inventories. |
 | [0.1.41](#changes-in-0141) | 2026-12-28 | Expand API, MCP, media and funding checks. Fix Windows startup and result discovery. Separate local timeouts from unconfirmed API writes. |
 | [0.1.40](#changes-in-0140) | 2026-12-28 | Check MCP tasks, citations and media sessions. Expand API coverage, review workflows, funding checks, portable setup and regression tests. |
 | [0.1.39](#changes-in-0139) | 2026-12-28 | Check job identity, review scope and Live session changes before accepting results. Strengthen Batch and file recovery, cost and credit checks, verifier repair, rollback and offline tests. |
@@ -55,6 +56,31 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.2](https://github.com/Draciste/Legatus/releases/tag/v0.1.2) | 2026-11-29 | Mark vector-store creation as able to start indexing when `file_ids` is non-empty. Keep index readiness separate from request admission. |
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
+
+## Changes in 0.1.42
+
+- Count local UTF-8 text with `tokens.local`. Legatus tries OpenAI tiktoken
+  with verified cached data first. Every full installation includes
+  `gpt-tokenizer` as the offline
+  backup. The result identifies the engine and any fallback reason.
+  Use `responses.inputtokens` for the entire supported API request.
+- Restore tool discovery for MCP clients using `2026-07-28`. Identify the
+  responding process, its installation and when to reconnect. Keep all four
+  earlier protocol versions and the existing permission profiles.
+- Distinguish broken file identity on Windows from changed output files.
+  Check the selected Node, npm, runtime packages and Python tables. Repair
+  damaged dependencies without treating a different process as updated.
+- Track public changes to OpenAI prices, terms, model availability, API
+  definitions and time zone data. Resolve scheduled local times with
+  reviewed IANA rules. Account eligibility still needs independent evidence.
+- Report which FFmpeg executable decoded the audio and distinguish a
+  successful decode from checks on the file structure.
+- Verify the installer and portable Node without the main SDK. Test real
+  MCP clients in isolation. Publish CycloneDX and SPDX inventories with
+  source digests and evidence for the release assets.
+
+See the [dependency guide](references/dependencies.md) and
+[public reference checks](references/public-sources.md) for setup and limits.
 
 ## Changes in 0.1.41
 

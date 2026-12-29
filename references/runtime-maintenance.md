@@ -21,13 +21,15 @@ qualification output list the OpenAI SDK version separately as `sdk`.
 
 ## Update the SDK and its dependencies
 
-The versioned installer works on Windows, Linux and macOS. It discovers
-Node and npm on `PATH` on Linux/macOS and keeps the existing installed Node
-preference on Windows. Use PowerShell 7.4+ on Linux/macOS and 7.2+ on Windows.
-Set `LEGATUS_NODE_EXECUTABLE` to an existing absolute Node executable when a
-specific runtime is needed. On Windows include npm beside that Node installation
-for the installer. Installer and launcher Doctor report the actual Node version
-and path. On Linux/macOS npm is launched as an executable, including shell shims.
+The versioned installer works on Windows, Linux and macOS. Prefer a
+supported PowerShell such as 7.6 LTS. The minimum versions are 7.4 on
+Linux/macOS and 7.2 on Windows. Set `LEGATUS_NODE_EXECUTABLE` to a trusted
+absolute executable for a particular runtime. Keep Node and npm together
+on Windows or expose an installed npm through absolute PATH directories.
+The installer resolves npm's JavaScript entry, checks its engine range and
+uses a compatible Node to run it. An arbitrary shell shim is insufficient.
+Use [the selection guide](dependencies.md) to compare the active process
+with the selected runtime, connected server and installed packages.
 For a Node-only setup, install the lock in the checkout as shown in the
 [quick start](../README.md#install-from-source). Update that checkout and run
 `npm ci` and `qualify` together when the lock changes.
@@ -37,17 +39,17 @@ On Linux the default state root is `$XDG_STATE_HOME/legatus` or
 `~/Library/Application Support/Legatus`. Windows retains the previous
 per-user installation and delegation paths. Set `LEGATUS_STATE_DIR` to an
 absolute private directory when you need separate state. This overrides the
-PowerShell runtime and default queue roots. The Node-only entry continues to
-use its checkout-local SDK unless a runtime directory is supplied explicitly.
+PowerShell runtime and default queue roots. The direct Node transport uses its checkout-local SDK by default.
+The [text counter](dependencies.md#count-local-text) can also locate a
+matching versioned backup when there is no direct package.
 
-The packaged `scripts/agents-sdk/package-lock.json` is the active selection.
-The launcher checks that the SDK and SVG parser, including its XML character
-tables, resolve inside their corresponding locked packages with matching versions.
-The wrapper verifies the installed lock and SDK version. Different locks can
-coexist even within the same SDK version. Every normal invocation is offline
-until it issues the requested API operation. Package installation is deliberate.
+Use `scripts/agents-sdk/package-lock.json` for a standard installation.
 Keep the runtime directory under your account's write control. The launcher
-checks the lock and declared SDK version. To recover from a damaged or modified
+checks the selected manifests and the resolution of the SDK, SVG/XML parser,
+schema validator and tokenizer. Check `update inspect` for file mismatches.
+A newer release can be announced in the background. Use
+[manual mode](updates.md) for a fully offline session.
+To recover from a damaged or modified
 dependency tree, stage a clean installation from trusted manifests and qualify it
 before selection. Running the installer again with the same lock stages a clean
 replacement if the installed runtime fails qualification. The previous damaged
@@ -56,6 +58,9 @@ directory remains available under the reported `retainedInvalidRuntime` path.
 1. Review the official changelog and the affected SDK method signatures.
    Prepare a separate candidate `package.json` with exact versions and resolve a
    fresh lock using npm's official registry. Keep the trusted previous pair.
+   Reproduce the [file inventories](releases.md#reproduce-the-release-inputs)
+   in the candidate checkout. A tokenizer or verification library update
+   also requires matching evidence for the changed bytes.
 2. Stage and qualify the candidate. The installer uses integrity metadata
    from the lock, skips package lifecycle scripts, checks the catalogue and
    installs into a versioned directory.
@@ -102,8 +107,9 @@ has a ten-minute local deadline and can be retained for inspection.
   `openai explore "count tokens offline"`, then
   `openai tokenizer count --file PATH --encoding o200k_base --number` for
   a plain UTF-8 file up to 1 MiB. Choose an explicit supported encoding.
-  Use the prepared tiktoken environment for larger text or other cached
-  encodings, and InputTokens over HTTP or SDK for framed requests. When
+  Use `tokens.local` for whole-text counts up to 32 MiB with cached
+  tiktoken or the verified backup. Use InputTokens over HTTP or SDK for
+  framed requests. When
   qualifying a native update, check the [explicit request-file fallback](extended-workflows.md#request-level-input-token-counts)
   with structured Unicode input and compare its count with HTTP for the same body.
   [OpenAI CLI guide](https://developers.openai.com/api/docs/libraries/openai-cli)
@@ -124,6 +130,8 @@ has a ten-minute local deadline and can be retained for inspection.
   encoding files and model mapping aligned. Qualify the offline known-answer
   probe and use the server input-count operation when full request framing
   matters.
+- **Time and terms.** Check [the public references](public-sources.md)
+  before relying on an old price, sharing rule or scheduled local hour.
 - **API features, models and service limits.** Use current documented values
   or cached verified evidence. Check endpoint access, effective project
   limits and pricing when changes matter. Prefer capability detection and

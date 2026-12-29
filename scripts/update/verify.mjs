@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { product } from './product.mjs';
-import { api, digest, remoteJson, request, readRelease } from './core.mjs';
+import { api, compare, digest, remoteJson, request, readRelease } from './core.mjs';
 
 export function boundStatement(st, release, tagSha, hashes) {
   const pkg = 'pkg:github/' + product.repo + '@' + release.tag,
@@ -120,6 +120,26 @@ export async function extract(archiveBytes, manifestBytes, destination, yauzl) {
     zip.close();
   }
 }
+export function boundAssets(release, available) {
+  const prefix = product.name + '-' + release.tag,
+    names = [prefix + '.zip', prefix + '.manifest.json'],
+    hashes = {};
+  if (product.name === 'DevAiAye') names.push(prefix + '.guides.zip');
+  // The SBOM is a signed companion, never an installable module or a guides pack.
+  const sbom = product.name === 'Legatus' && compare(release.version, '0.1.42') >= 0 ? prefix + '.sbom.zip' : null;
+  for (const name of sbom ? [...names, sbom, 'SHA256SUMS'] : names) {
+    const assets = available.filter((a) => a.name === name);
+    if (
+      assets.length !== 1 ||
+      assets[0].state !== 'uploaded' ||
+      !/^sha256:[a-f0-9]{64}$/.test(assets[0].digest)
+    )
+      throw Error('Missing immutable asset: ' + name);
+    hashes[name] = assets[0].digest.slice(7);
+  }
+  return { names, hashes, sbom };
+}
+
 export async function verifiedStage(version, destination, libsDir, trustDir) {
   const require = createRequire(path.join(libsDir, 'package.json'));
   const { bundleFromJSON } = require('@sigstore/bundle'),
@@ -141,20 +161,7 @@ export async function verifiedStage(version, destination, libsDir, trustDir) {
     target = peeled.object;
   }
   if (target.type !== 'commit') throw Error('Release tag did not resolve to a commit');
-  const prefix = product.name + '-' + release.tag,
-    names = [prefix + '.zip', prefix + '.manifest.json'],
-    hashes = {};
-  if (product.name === 'DevAiAye') names.push(prefix + '.guides.zip');
-  for (const name of names) {
-    const assets = raw.assets.filter((a) => a.name === name);
-    if (
-      assets.length !== 1 ||
-      assets[0].state !== 'uploaded' ||
-      !/^sha256:[a-f0-9]{64}$/.test(assets[0].digest)
-    )
-      throw Error('Missing immutable asset: ' + name);
-    hashes[name] = assets[0].digest.slice(7);
-  }
+  const { names, sbom, hashes } = boundAssets(release, raw.assets);
   const entries = await remoteJson(
     api('attestations/sha1:' + tag.object.sha + '?predicate_type=release&per_page=100')
   );
@@ -229,6 +236,7 @@ export async function verifiedStage(version, destination, libsDir, trustDir) {
     tagObject: tag.object.sha,
     manifestSha256: hashes[names[1]],
     zipSha256: hashes[names[0]],
+    ...(sbom ? { sbomSha256: hashes[sbom] } : {}),
     ...(names[2] ? { guideSha256: hashes[names[2]] } : {})
   };
 }

@@ -265,7 +265,15 @@ test('standalone stale platform or funding cache schedules refresh and local wit
     local.platform.funding.checked=at-day;
     await save(dir,'cache.json',local);
     const rebuilt=await refresh(ctx,{now:at});
-    assert.deepEqual(calls.map(x=>new URL(x).pathname),['/api/reference/llms.txt','/api/docs/deprecations.md']);
+    const api='https://developers.openai.com/api/';
+    const operational=calls.filter(x=>x===api+'reference/llms.txt'||x===api+'docs/deprecations.md');
+    assert.deepEqual(operational,[api+'reference/llms.txt',api+'docs/deprecations.md']);
+    assert.deepEqual(calls.slice().sort(),[...operational,api+'docs/pricing.md',api+'docs/guides/rate-limits.md',
+        api+'docs/guides/fast-mode.md',api+'docs/guides/ultrafast-mode.md',
+        'https://api.github.com/repos/openai/openai-openapi/commits?path=openapi.json&per_page=1',
+        'https://data.iana.org/time-zones/tzdb/version',
+        'https://help.openai.com/en/articles/10306912-sharing-feedback-evaluation-and-fine-tuning-data-and-api-inputs-and-outputs-with-openai'].sort());
+    assert.deepEqual(Object.values(rebuilt.platform.sources).map(row=>row.error),Array(7).fill('source-unavailable'));
     assert.equal(rebuilt.platform.funding.checked,at);
     assert.equal(rebuilt.platform.dates.beta,'2027-01-16');
     assert.equal(needsRefresh(rebuilt,at),false);

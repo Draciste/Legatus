@@ -33,10 +33,13 @@ async function fileDigest(file, st, remaining) {
   const handle = await open(file, 'r');
   try {
     let count = 0;
-    for await (const chunk of handle.createReadStream({ autoClose: false })) {
-      count += chunk.length;
+    const buffer=Buffer.allocUnsafe(Math.min(256*1024, st.size+1));
+    for (;;) {
+      const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,st.size+1-count),count);
+      if (!bytesRead) break;
+      count += bytesRead;
       check(count <= st.size, 'Verifier file changed');
-      h.update(chunk);
+      h.update(buffer.subarray(0,bytesRead));
     }
     check(count === st.size, 'Incomplete verifier read');
     return h.digest('hex');
@@ -45,7 +48,14 @@ async function fileDigest(file, st, remaining) {
 
 async function verifyPackage(dir, pin, binary) {
   let total = 0;
-  const rows = new Map();
+  const rows = new Map(), pending=[];
+  async function flush() {
+    // Limit both file handles and memory. Close every handle before failure or cleanup.
+    const results=await Promise.allSettled(pending.splice(0).map(async ([file,stat])=>{
+      rows.set(file,await fileDigest(path.join(dir,file),stat,pin.size));
+    }));
+    for (const result of results) if(result.status==='rejected') throw result.reason;
+  }
   async function walk(base) {
     await folder(path.join(dir, base));
     const entries = binary ? (base ? [binary] : ['bin', 'package.json']) : await readdir(path.join(dir, base));
@@ -56,13 +66,16 @@ async function verifyPackage(dir, pin, binary) {
         check((!binary || file === 'bin') && file.split('/').length <= 32, 'Unexpected verifier directory');
         await walk(file);
       } else {
-        check(rows.size < pin.files, 'Excess files in verifier package');
-        rows.set(file, await fileDigest(path.join(dir, file), stat, pin.size - total));
+        check(rows.size + pending.length < pin.files, 'Excess files in verifier package');
         total += stat.size;
+        check(total <= pin.size, 'Verifier files exceed the locked byte count');
+        pending.push([file,stat]);
+        if(pending.length>=8) await flush();
       }
     }
   }
   await walk('');
+  await flush();
   const tree = [...rows.keys()].sort().map(key => rows.get(key) + '  ' + key + '\n').join('');
   check(total === pin.size && rows.size === pin.files && digest(tree) === pin.sha256,
     'Wrong verifier contents: ' + path.basename(dir));
@@ -72,6 +85,24 @@ async function manifest(root, hash, pins) {
   await folder(root);
   check(pins.lock === hash && digest(await small(path.join(root, 'package-lock.json'))) === hash &&
     digest(await small(path.join(root, 'package.json'))) === pins.manifest, 'Verifier manifest or lock mismatch');
+}
+
+// Only the explicitly selected runtime is inspected. Never execute package
+// code here or share the mutable SDK with the private rollback verifier.
+export async function inspectSdk(root, { schemaOnly=false }={}) {
+  const pins=index.runtime;
+  await manifest(root, pins.lock, pins);
+  const modules=path.join(root, 'node_modules');
+  await folder(modules);
+  const names=schemaOnly ? schemaDependencies : Object.keys(pins.packages);
+  if (!schemaOnly) {
+    for (const entry of await readdir(modules))
+      check(entry === '.package-lock.json' || names.includes(entry), 'Unexpected runtime module: ' + entry);
+  }
+  for (const name of names)
+    await verifyPackage(path.join(modules,name),pins.packages[name]);
+  return {state:'verified', packages:names.length,
+    files:names.reduce((sum,key)=>sum+pins.packages[key].files,0)};
 }
 
 export async function inspect(root, hash, { portable, schemaOnly = false, ready = true } = {}) {

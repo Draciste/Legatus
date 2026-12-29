@@ -18,8 +18,6 @@ if ($candidate['dependencies']['openai'] -cne $runtime.Version) {
     throw 'Candidate package.json does not match its OpenAI SDK lock.'
 }
 $node = Get-LegatusNode
-$npm = if ($IsWindows) { Join-Path ([IO.Path]::GetDirectoryName($node)) 'node_modules/npm/bin/npm-cli.js' }
-    else { Find-LegatusProgram 'npm' }
 $entry = Join-Path $PSScriptRoot 'openai-agents.mjs'
 $expectedChecks = 'exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery'
 $loadLock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
@@ -69,6 +67,27 @@ function Invoke-RuntimeProcess([string]$Executable, [string[]]$Arguments, [strin
     }
 }
 
+function Assert-LegatusDependencyEvidence($Record) {
+    $backup = $Record['tokenizerBackup']
+    $packages = $Record['loaded']['packages']
+    $encodings = @($backup['encodings'])
+    if ($backup['name'] -cne 'gpt-tokenizer' -or
+        $backup['version'] -cne $candidate['dependencies']['gpt-tokenizer'] -or
+        $backup['required'] -isnot [bool] -or !$backup['required'] -or $backup['role'] -cne 'backup' -or
+        $backup['integrity'] -cne 'verified' -or $backup['knownAnswers'] -cne 'passed' -or
+        $backup['mode'] -cne 'ordinary' -or $encodings.Count -ne 3 -or
+        'o200k_base' -cnotin $encodings -or 'cl100k_base' -cnotin $encodings -or 'o200k_harmony' -cnotin $encodings -or
+        $Record['loaded']['lockSha256'] -ine $runtime.Hash) {
+        throw 'Missing backup tokenizer or lock evidence.'
+    }
+    foreach ($name in 'ajv','openai','saxes') {
+        $pkg = $packages[$name]
+        if ($pkg['loaded'] -isnot [bool] -or !$pkg['loaded'] -or $pkg['version'] -cne $candidate['dependencies'][$name]) {
+            throw "Could not verify the selected $name dependency."
+        }
+    }
+}
+
 function Test-LocalRuntime([string]$Directory) {
     if (!(Test-LegatusSdkInstalled $Directory)) { throw 'SDK installation metadata is missing.' }
     $run = Invoke-RuntimeProcess $node @($entry, $Directory) $Directory '{"action":"doctor"}'
@@ -82,6 +101,8 @@ function Test-LocalRuntime([string]$Directory) {
     $qualification = Invoke-RuntimeProcess $node @($entry, $Directory) $Directory '{"action":"qualify"}'
     if ($qualification.exitCode -ne 0) { throw 'Offline runtime fixture qualification failed.' }
     $evidence = ConvertFrom-OpenAiJsonObject $qualification.output
+    Assert-LegatusDependencyEvidence $report
+    Assert-LegatusDependencyEvidence $evidence
     $passed = $evidence['passed']
     if ($evidence.sdk -cne $runtime.Version -or $evidence.version -cne $report.version -or
         $evidence.networkUsed -isnot [bool] -or $evidence.networkUsed -or
@@ -93,6 +114,12 @@ function Test-LocalRuntime([string]$Directory) {
     }
     $report['offlineQualification'] = $evidence['passed']
     $report
+}
+
+$probe = Invoke-RuntimeProcess $node @((Join-Path $PSScriptRoot 'file-identity.mjs'), $runtime.Root) $PSScriptRoot '{}'
+$volume = ConvertFrom-OpenAiJsonObject $probe.output
+if ($probe.exitCode -ne 0 -or $volume['ready'] -isnot [bool] -or !$volume['ready']) {
+    throw ('Runtime volume check failed before installation. ' + $volume['message'])
 }
 
 $active = Join-Path $PSScriptRoot 'agents-sdk'
@@ -131,7 +158,16 @@ function Test-ExistingRuntime([string]$Directory) {
 }
 $report = Test-ExistingRuntime $runtime.Runtime
 if (!$report) {
-    if (!$npm -or !(Test-Path -LiteralPath $npm -PathType Leaf)) { throw 'Install npm with the selected Node.js runtime.' }
+    $npmSelection = Invoke-RuntimeProcess $node @((Join-Path $PSScriptRoot 'npm-host.mjs')) $PSScriptRoot '{}'
+    if ($npmSelection.exitCode -ne 0) { throw "Install npm with a compatible Node.js runtime. $($npmSelection.output)" }
+    $selectedNpm = ConvertFrom-OpenAiJsonObject $npmSelection.output
+    $npmNode = $selectedNpm['node']
+    $npm = $selectedNpm['script']
+    foreach ($program in $npmNode,$npm) {
+        if (![IO.Path]::IsPathFullyQualified($program) -or !(Test-Path -LiteralPath $program -PathType Leaf)) {
+            throw 'Invalid installer selection. Install npm with a compatible Node.js runtime.'
+        }
+    }
     [void](New-LegatusStateDirectory $runtime.Root)
     $stage = Join-Path $runtime.Root ('.staging-' + [guid]::NewGuid().ToString('N'))
     [void](New-LegatusStateDirectory $stage)
@@ -148,8 +184,7 @@ if (!$report) {
         '--globalconfig=.legatus-global.npmrc')
     if ($Offline) { $npmArguments += '--offline' }
     if ($CacheDirectory) { $npmArguments += @('--cache', [IO.Path]::GetFullPath($CacheDirectory, $PWD.ProviderPath)) }
-    if ($IsWindows) { $install = Invoke-RuntimeProcess $node (@($npm) + $npmArguments) $stage }
-    else { $install = Invoke-RuntimeProcess $npm $npmArguments $stage }
+    $install = Invoke-RuntimeProcess $npmNode (@($npm) + $npmArguments) $stage
     if ($install.exitCode -ne 0) { throw "npm ci failed. The existing selection is intact. Stage: $stage" }
     if ((Get-FileHash -LiteralPath $stagedLock).Hash -ne $runtime.Hash) {
         throw 'Installation changed the candidate lock.'
@@ -241,7 +276,7 @@ if ($Activate) {
 }
 [pscustomobject]@{ sdk = $report.sdk; actions = $report.actionCount; runtime = $runtime.Runtime;
     node = $report.node; nodeExecutable = $report.nodeExecutable; retainedInvalidRuntime = $retainedRuntime;
-    offlineQualification = $report.offlineQualification;
+    offlineQualification = $report.offlineQualification; tokenizerBackup = $report.tokenizerBackup;
     lockSha256 = $runtime.Hash; selected = ((Test-Path -LiteralPath $activeLock -PathType Leaf) -and
         (Get-FileHash -LiteralPath $activeLock).Hash -eq $runtime.Hash);
     selectionChanged = $changed; manifestRepaired = $manifestRepaired }

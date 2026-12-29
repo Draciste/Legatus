@@ -4,6 +4,19 @@ Start with the [action index](action-index.md). A discovery match tells you
 which code path exists. A plan checks a particular proposed input. A remote
 receipt and a verified outcome answer two further questions.
 
+Inspect `inputCounting` for applicable text readers and the projected
+request-count route. This describes available methods without sending
+content. Check the actual request with the indicated operation before
+relying on a token budget. [Local counting](dependencies.md#count-local-text)
+
+Check [public reference changes](public-sources.md) against the intended
+completion time. Supply separate `batchPricing` and `flexPricing` if
+applicable. [Flex processing](https://developers.openai.com/api/docs/guides/flex-processing/)
+is winding down. A listing is only a reason to check support. The planner
+can flag `support-unconfirmed` and does not apply Batch prices or switch
+to the standard tier automatically. Preserve the accepted request ID
+before investigating any failed or incomplete submission.
+
 ## Try a local plan
 
 Save this as `plan.json` and run `node scripts/openai-workbench.mjs work.plan plan.json`

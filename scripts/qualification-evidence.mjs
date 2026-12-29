@@ -10,6 +10,36 @@ const read=name=>new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(new U
 const digest=text=>createHash('sha256').update(text).digest('hex');
 export function inventory(load=read){
     const files=['.github/scripts/qualify-release.py','.github/scripts/test-release.py',
+        '.github/dependabot.yml',
+        '.github/workflows/portability.yml',
+        '.github/scripts/check-clients.py',
+        '.github/scripts/check-inputs.py',
+        '.github/scripts/check-media.mjs',
+        '.github/scripts/check-npm.py',
+        '.github/scripts/check-private.mjs',
+        '.github/scripts/components.py',
+        '.github/scripts/npm-trial.json',
+        '.github/scripts/public-pins.mjs',
+        '.github/scripts/publish-release.py',
+        'scripts/mcp-clients/check.mjs',
+        'scripts/mcp-clients/check.py',
+        'scripts/mcp-clients/package-lock.json',
+        'scripts/mcp-clients/package.json',
+        'scripts/mcp-clients/requirements.in',
+        'scripts/mcp-clients/requirements.txt',
+        'scripts/mcp-clients/token-ids.mjs',
+        'scripts/mcp-clients/tokenizer.in',
+        'scripts/mcp-clients/tokenizer.txt',
+        'scripts/mcp-clients/tokenizers.py',
+        'scripts/verifier-inventory.py',
+        'scripts/tokenizer-inventory.py',
+        'scripts/zone-data.py',
+        'scripts/tokenizer-files.json',
+        'scripts/public-pins.json',
+        'scripts/zone-data.json',
+        'scripts/tzdata-NOTICE.txt',
+        'scripts/release-integrity.py',
+        'scripts/build-release.py',
         'scripts/update/maintenance-tests.mjs','scripts/qualification-cases.json',
         'scripts/test-qualification.mjs','scripts/run-tests.mjs','scripts/qualification-recovery.mjs',
         'scripts/qualification-interfaces.mjs','scripts/render-index.mjs','scripts/qualification-portable.mjs','scripts/openai-runtime-qualification.mjs','scripts/qualification-evidence.mjs',
@@ -26,7 +56,7 @@ export function inventory(load=read){
     }
     const ids=(prefix,count)=>Array.from({length:count},(_,i)=>prefix+String(i+1).padStart(2,'0'));
     const variants='04a 07a 08a 10a 13a 16a 17a 18a 19a 20a 21a 22a 25a 27a 32a 33a 34a 35a 38a 38b 39a'.split(' ').map(s=>'S'+s);
-    const expected=[...ids('S',40),...variants,...ids('O',105)];
+    const expected=[...ids('S',40),...variants,...ids('O',122)];
     if(!isDeepStrictEqual(Object.keys(scenarios).sort(),expected.sort()))throw Error('Scenario inventory changed.');
     return {scenarios,sources:Object.fromEntries(files.map(name=>[name,digest(load(name))]))};
 }

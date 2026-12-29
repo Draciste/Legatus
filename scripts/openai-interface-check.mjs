@@ -1,4 +1,4 @@
-// Release-time or explicit checks only. The observations cannot enable an
+// Public interface revisions and explicit full reviews cannot enable an
 // operation or change the reviewed contract. Never send a project credential.
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -151,7 +151,7 @@ const latest=api+'openai-openapi/commits?path=openapi.json&per_page=1';
 const versions={openai:'https://registry.npmjs.org/openai/latest','openai-cli':api+'openai-cli/releases/latest',
     codex:api+'codex/releases/latest','tunnel-client':api+'tunnel-client/releases/latest'};
 async function getBytes(url,fetcher,cap=12*1024*1024){
-    const res=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(25000),
+    const res=await fetcher(url,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(25000),
         headers:{'User-Agent':'Legatus-interface-check','Accept':url.endsWith('.md')?'text/markdown, text/plain':'application/json, text/plain'}});
     if(res.status!==200||res.headers.has('content-range')||!(Number(res.headers.get('content-length'))<=cap)){
         await res.body?.cancel().catch(()=>{});
@@ -165,20 +165,42 @@ async function getBytes(url,fetcher,cap=12*1024*1024){
     return Buffer.concat(bufs);
 }
 
+export const revisionUrl=latest;
+export async function specificationChanges(fetcher=fetch,{revisionOnlyIfUnchanged=false}={}){
+    const history=parseApiJson(await getBytes(latest,fetcher,1024*1024));
+    const sha=history?.[0]?.sha;
+    check(Array.isArray(history)&&rev(sha),'Unexpected revision identity.');
+    if(revisionOnlyIfUnchanged && sha===pin.revision)
+        return {revision:sha,state:'unchanged',scope:'revision-only',impacted:[],newBehaviorEnabled:false,serviceVerified:false};
+    const bytes=await getBytes(specUrl(pin.revision),fetcher);
+    check(hex(bytes)===pin.sha256,'Reference bytes changed.');
+    const fresh=sha===pin.revision?bytes:await getBytes(specUrl(sha),fetcher);
+    const baseline=parseApiJson(bytes,{preserveNumbers:true});
+    const data=sha===pin.revision?baseline:parseApiJson(fresh,{preserveNumbers:true});
+    const comparison=compareSpecifications(baseline,data);
+    if(sha!==pin.revision){
+        // Exercise the fixed local catalogue and pinned transport cases, never
+        // a command, route or assertion obtained from the changed document.
+        try{
+            const {operationCatalog}=await import('./openai-agents.mjs');
+            const local=inspectIndex(operationCatalog(),readJson('./tests/http-routes.json'));
+            const broken=comparison.impacted.filter(item=>item.operation!=='present').map(item=>item.action);
+            comparison.routeChecks={scope:'offline-local-contract',tested:local.routes,broken,
+                state:broken.length?'operation-mismatch':comparison.impacted.length?'review-fields':'no-mapped-change'};
+        }catch{
+            comparison.routeChecks={scope:'offline-local-contract',state:'unverified'};
+            comparison.state='review';
+        }
+    }
+    return {revision:sha,sha256:hex(fresh),...comparison};
+}
+
 export async function inspectUpstream(plan,fetcher=fetch){
     check(keysOnly(plan,['online'])&&plan.online===true,'Explicit online:true required to read public interface sources.');
     const result={checkedAt:new Date().toISOString(),reference:pin.revision,
         newBehaviorEnabled:false,writes:false,serviceVerified:false,documents:{},versions:{}};
     const tasks=[async()=>{
-        const history=parseApiJson(await getBytes(latest,fetcher));
-        const sha=history?.[0]?.sha;
-        check(Array.isArray(history)&&rev(sha),'Unexpected revision identity.');
-        const bytes=await getBytes(specUrl(pin.revision),fetcher);
-        check(hex(bytes)===pin.sha256,'Reference bytes changed.');
-        const fresh=sha===pin.revision?bytes:await getBytes(specUrl(sha),fetcher);
-        const baseline=parseApiJson(bytes,{preserveNumbers:true});
-        const data=sha===pin.revision?baseline:parseApiJson(fresh,{preserveNumbers:true});
-        result.specification={revision:sha,sha256:hex(fresh),...compareSpecifications(baseline,data)};
+        result.specification=await specificationChanges(fetcher);
     }];
     for(const [name,{url,sha256}] of Object.entries(pin.documents))tasks.push(async()=>{
         result.documents[name]={state:'unverified'};

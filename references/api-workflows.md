@@ -1,5 +1,8 @@
 # API workflows from Codex
 
+For `audio.decoder` use the [local decoder probe](dependencies.md#reuse-a-media-installation).
+For `audio.verify` follow the [file verification example](continuity.md#verify-a-local-audio-file).
+
 The normal Codex conversation keeps its own authentication. Use the saved
 project API key through this skill for delegated Platform work. An entitled
 API operation can use a linked organization's ChatGPT API credit grant. A

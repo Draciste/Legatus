@@ -122,3 +122,43 @@ test('Dynamic MCP still has its own data lifetime and exposure even when store i
     const a=await inspect({});
     assert.equal(a.retention.intent.remoteMcp,'not-assessed');
 });
+
+test('Plan advice measures the actual UTF-8 input boundary and checks a count projection without disclosing or sending text',async()=>{
+    for(const n of [1024**2,1024**2+1]){
+        const input='Ž'.repeat(1024**2/2)+(n%2?'!':'');
+        const result=await inspect({request:{...request,input}});
+        const info=result.inputCounting;
+        assert.equal(info.local.bytes,n);
+        assert.equal(info.basis,'declared-forecast');
+        assert.equal(info.local.fullRequest,false);
+        assert.deepEqual(info.local.methods,n===1024**2?['tokens.local','cli.tokens']:['tokens.local']);
+        assert.equal(info.api.action,'responses.inputtokens');
+        assert.equal(info.api.state,'projection-checked');
+        assert.equal(info.api.requiresPermission,true);
+        assert.equal(info.serverRequest,false);
+        assert.equal(info.billedUsage,false);
+        assert(!JSON.stringify(result).includes(input.slice(0,20)));
+    }
+    const parts=await inspect({request:{...request,input:[{role:'user',content:'hi'}]}});
+    assert.deepEqual(parts.inputCounting.local.methods,[]);
+    const different=await inspect({request:{...request,context_management:[{type:'compaction',compact_threshold:12000}]}});
+    assert.equal(different.inputCounting.api.state,'review-input-and-routing');
+});
+
+test('A Flex comparison requires a listed family and separately dated rates. It never inherits a Batch discount',async()=>{
+    const check=async (model,card)=>alt(await inspect({request:{...request,model},
+        pricing:{...pricing,model},flexPricing:card&&{...pricing,model,mode:'flex',perMillion:{input:3,output:25},...card}}),'flex');
+    const row=await check('gpt-5.4',{});
+    assert.equal(row.state,'candidate');
+    assert.equal(row.tokenEstimateUsd,0.0035);
+    assert.equal(row.availability,'wind-down');
+    assert.equal(row.automaticRetry,false);
+    assert.equal(row.deliveryGuaranteed,false);
+    for(const name of ['gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-astra','unlisted'])
+        assert.equal((await check(name,{})).state,'not-applicable');
+    for(const card of [undefined,{mode:'batch'},{validUntil:iso(2)},{model:'gpt-5.5'}]){
+        const option=await check('gpt-5.4',card);
+        assert.equal(option.state,'support-unconfirmed');
+        assert.equal(option.tokenEstimateUsd,null);
+    }
+});

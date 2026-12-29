@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 // Legacy releases use the standalone bootstrap manager. It has no project-level
 // model catalogue or funding reader. Never load these from the parent of the install.
 const legacyManager = path.basename(path.dirname(fileURLToPath(import.meta.url))) === 'bootstrap';
+const {refreshSources,sourceStatus,publicNotices,publicDue}=legacyManager?{
+  sourceStatus:()=>undefined, publicNotices:()=>[], publicDue:()=>false
+}:await import('../openai-source-watch.mjs');
 const {modelWarnings, platformRefresh, reconcileFunding} = legacyManager ? {
   modelWarnings: async () => ({ unavailable: 'legacy-manager', rows: [] }),
   reconcileFunding: async () => ({ changed: false, funding: null })
@@ -32,7 +35,8 @@ import { product } from './product.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFile, realpath } from 'node:fs/promises';
 import { at, diagnostic, fault } from './diagnostics.mjs';
-import { versionText, dependencies, hostFreshness, inventoryNames, inventorySource } from './inventory.mjs';
+import { inspectRuntime,clientObservation } from './runtime.mjs';
+import { versionText, dependencies, hostFreshness, hostObservation, inventoryNames, inventorySource } from './inventory.mjs';
 const productTTL = day,
   dependencyTTL = 7 * day;
 const cacheFile = (c) => path.join(c.stateDir, 'cache.json');
@@ -62,7 +66,8 @@ function due(row, ttl, now) {
   );
 }
 function platformDue(platform,now) {
-  return [platform?.checked,platform?.funding?.checked].some(at=>
+  return (platform?.sources!=null && publicDue(platform.sources,now)) ||
+    [platform?.checked,platform?.funding?.checked].some(at=>
     !Number.isSafeInteger(at)||at<=0||at>now||now-at>=day);
 }
 export function needsRefresh(cache, now = Date.now()) {
@@ -86,7 +91,10 @@ const mediaUpdate = row => mediaRow(row) && row.newer === true && mediaVersion(r
   mediaVersion(row.installedBuild) && row.latest !== row.installedBuild;
 const validDependency = row => isRecord(row) && typeof row.name === 'string' && row.name.length > 0 &&
   (row.latest == null || validCachedVersion(row.latest) || mediaRow(row) && mediaVersion(row.latest)) &&
-  (row.host == null || isRecord(row.host) && (row.host.latest == null || versionText(row.host.latest) !== null));
+  (row.host == null || isRecord(row.host) && inventoryNames.includes(row.name) &&
+    typeof row.host.present === 'boolean' &&
+    (!Object.hasOwn(row.host,'agentAvailable') || typeof row.host.agentAvailable === 'boolean') &&
+    [row.host.installed,row.host.latest].every(v => v == null || (row.host.present && versionText(v) !== null)));
 
 export async function cacheOf(ctx) {
   try {
@@ -209,7 +217,11 @@ export async function refresh(
     // Resolve the executable afresh. Never execute a path read out of a cache.
     const {selectedCli}=await import('./inventory.mjs');
     const active=await selectedCli();
-    cache.platform=await platformRefresh(ctx.stateDir,cache.platform,cli?.source===active?active:null,now);
+    const [platform,sources]=await Promise.all([
+      platformRefresh(ctx.stateDir,cache.platform,cli?.source===active?active:null,now),
+      refreshSources(cache.platform?.sources,now,fetch,force)
+    ]);
+    cache.platform={...platform,sources};
   }else if(!legacyManager&&scope!=='product'&&cache.platform?.funding){
     const local=await reconcileFunding(ctx.stateDir,cache.platform.funding,now);
     if(local.changed)cache.platform.funding=local.funding;
@@ -224,7 +236,7 @@ export async function refresh(
   await atomic(cacheFile(ctx), cache);
   return cache;
 }
-export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter = false) {
+export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter = false, before) {
   const { config: cfg, settingsDiagnostic } = await policy(ctx);
   cache ??= await cacheOf(ctx);
   const release = cache.release?.value,
@@ -271,13 +283,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
       lastCheckedAt:cache.release?.checked??null, lastSucceededAt:last??null,
       lastCheckFailed:!!cache.release?.error, source:'local-cache' },
     ownership: ctx.ownership,
-    clientObservation: {
-      pid: process.pid,
-      version: loadedVersion,
-      reconnectRequired,
-      root: ctx.root,
-      selection
-    },
+    clientObservation: await clientObservation(ctx.root,loadedVersion,selection,reconnectRequired,before),
     mode: cfg.mode,
     configuredMode: settingsDiagnostic ? null : cfg.mode,
     settingsDiagnostic: settingsDiagnostic ?? null,
@@ -319,10 +325,15 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
     releaseError: cache.release?.error ?? null,
     retryAt: cache.release?.retryAt ?? null,
     inventoryNames,
-    dependencies: cache.dependencies?.value?.map(({host, ...row}) => ({ ...row,
-      ...(cfg.inventory && (!cache.dependencies.error || cache.dependencies.partial===true) && host?.sourceId === inventorySource(cfg.inventory) ?
-        {host: {...host, freshness: hostFreshness(host.observedAt)}} : {}),
-      localObservation: 'recorded', localObservedAt: row.localObservedAt ?? cache.dependencies.at ?? null })) ?? null,
+    dependencies: cache.dependencies?.value?.map(({host, ...row}) => {
+      if (cfg.inventory && (!cache.dependencies.error || cache.dependencies.partial===true) &&
+          host?.sourceId === inventorySource(cfg.inventory))
+        row.host=hostObservation(host, now);
+      if (row.observation==='reported-only' && !(row.host?.present && row.host.freshness==='fresh'))
+        row.observation='not-observed';
+      return { ...row, localObservation:'recorded', localObservedAt:row.localObservedAt ?? cache.dependencies.at ?? null };
+    }) ?? null,
+    publicSources: sourceStatus(cache.platform?.sources,now),
     modelWatch: await modelWarnings(ctx.stateDir,cache.platform,now).catch(()=>({error:'invalid-watchlist',rows:[]})),
     fundingDiscovery: local.funding,
     dependenciesCheckedAt: cache.dependencies?.checked ?? null,
@@ -372,6 +383,11 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
                              diagnostics = true) {
   const notes = [];
   if (diagnostics) {
+    notes.push(...publicNotices(s.publicSources));
+    const calendar=s.modelWatch?.calendar;
+    if(calendar?.review || ['refresh-failed','stale'].includes(calendar?.freshness))
+      notes.push('Review the model and endpoint schedule ('+calendar.freshness+', '+
+        (/^[a-f0-9]{64}$/.test(calendar.digest)?calendar.digest.slice(0,12):'no digest')+').');
     if(s.modelWatch?.error) notes.push('Check the local model watch list.');
     for(const row of s.modelWatch?.rows??[]){
       if(row.incompleteContext)notes.push('Refresh recipe '+row.id+' with its region, tier and endpoint.');
@@ -396,6 +412,8 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
     } else if (s.lastInstallation?.state === 'failed') {
       notes.push('The last installation attempt failed. Use update status for the phase and recovery outcome.');
     }
+    if (s.clientObservation?.drift?.state==='changed')
+      notes.push('Files changed since MCP launch. Verify the installation and reconnect this client.');
     if (s.active && s.active !== s.installed)
       notes.push(
         'This process uses ' + s.installed + '. The launcher selects ' + s.active + ' for new clients.'
@@ -406,6 +424,9 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
   if (rows.some(row => row.kind === 'product'))
     notes.push(product.name + ' ' + s.latest + ' is available (installed ' + (s.active ?? s.installed) + ').');
   const changed = rows.filter(row => row.kind === 'dependency').map(row => row.name + ' ' + row.version);
+  if(changed.length && rows.some(r=>r.kind==='dependency'&&r.name==='npm') &&
+      s.dependencies?.some(r=>r.name==='npm'&&r.activeNodeSupport?.latest===false))
+    notes.push('The newer npm requires a different Node.js. Use their shared installation channel.');
   if (changed.length) notes.push('Newer dependency versions: ' + changed.join(', ') + '.');
   if (!notes.length) return null;
   if (rows.some(row => row.kind === 'product' || row.kind === 'dependency'))
@@ -414,6 +435,7 @@ export function announcement(s, rows = s.notifications?.filter(row => row.state 
 }
 const commands = {
   status: [],
+  inspect: [],
   skip: ['version', 'dependency'],
   snooze: ['version', 'dependency', 'hours'],
   remind: ['version', 'dependency'],
@@ -466,7 +488,7 @@ export async function execute(argv, root = source, managed = null) {
       default: 'notify',
       commands,
       notes:
-        'status is cached. skip, snooze --hours 1..8760 and remind require --version and accept --dependency NAME for an exact cached offer. Decisions follow this installation across CLI and MCP. Use update configure --mode manual to stop all passive checks. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. rollback [--expect X.Y.Z] [--selection ID] swaps the two retained releases. Supply the active version and selectionId from status to reject a replay. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
+        'status is cached. inspect probes local installation paths without upstream checks. skip, snooze --hours 1..8760 and remind require --version and accept --dependency NAME for an exact cached offer. Decisions follow this installation across CLI and MCP. Use update configure --mode manual to stop all passive checks. verify [--to ABSOLUTE_MANAGED_HOME] [--expect X.Y.Z] checks inventoried files where available and starts a fresh local CLI and MCP without network. check/plan refresh public metadata. install --to uses a new directory. apply and rollback require a managed installation. rollback [--expect X.Y.Z] [--selection ID] swaps the two retained releases. Supply the active version and selectionId from status to reject a replay. Use apply --to ABSOLUTE_MANAGED_HOME from a trusted copy to recover an older updater.'
     };
   if (cmd === 'install') return (await import('./managed.mjs')).bootstrap(opts.to, opts.version);
   if (cmd === 'verify' && (opts.to || managed)) {
@@ -485,6 +507,15 @@ export async function execute(argv, root = source, managed = null) {
     root = path.join(managed, 'releases', active);
   }
   const ctx = await context(root, managed);
+  if (cmd==='inspect') {
+    const rows=await dependencies(ctx,{force:true,offline:true});
+    const sdk=rows.find(x=>x.name==='tiktoken');
+    if (!legacyManager && sdk) {
+      try { await (await import('../openai-tokens.mjs')).inspectTables(rows); }
+      catch { sdk.encodingDiagnostic='Table inspection unavailable. Check the installed files and run tokens.local.'; }
+    }
+    return inspectRuntime(ctx,rows);
+  }
   if (cmd === 'verify') {
     if (ctx.managed) return (await import('./managed.mjs')).verifyManaged(ctx.managed, opts.expect);
     const files = await (await import('./managed.mjs')).verifyArchive(ctx.root, ctx.local);

@@ -58,6 +58,13 @@ test('A dual or modern MCP client obtains tools on first contact with per-reques
         assert.equal(get(i).result.resultType,'complete');
         assert.equal(get(i).result._meta[ns+'serverInfo'].name,'legatus-mcp');
     }
+    for (const result of [hello[0].result,get(1).result,get(9).result]) {
+        assert.equal(result.ttlMs,0);
+        assert.equal(result.cacheScope,'private');
+    }
+    for (const result of [get(2).result,get(7).result,get(8).result]) {
+        assert.ok(!Object.hasOwn(result,'ttlMs') && !Object.hasOwn(result,'cacheScope'));
+    }
     assert.ok(get(1).result.tools.some(x=>x.name==='find_action'));
     assert.match(get(2).result.content[0].text,/batches\.wait/);
     assert.deepEqual([3,4,5,6,10,11].map(i=>get(i).error.code),[-32602,-32022,-32601,-32602,-32602,-32021]);
@@ -105,9 +112,12 @@ test('MCP cancellation does not resurrect a durable task or emit the cancelled R
     resolve({content:[]});await one.drain();
     assert.equal((await two.access(task.taskId)).status,'cancelled');
     const frames=await exchange(jobs,store,[[1,'tools/call',modern({name:'list_jobs'})],
-        [undefined,'notifications/cancelled',modern({requestId:1})],[2,'ping',modern()]]);
-    assert.deepEqual(frames.map(x=>x.id),[2]);
-    assert.equal(frames[0].result.resultType,'complete');
+        [undefined,'notifications/cancelled',modern({requestId:1})],[2,'ping',modern()],
+        [3,'server/discover',modern()],[4,'logging/setLevel',modern({level:'notice'})]]);
+    assert.deepEqual(frames.map(x=>x.id),[2,3,4]);
+    assert.equal(frames[0].error.code,-32601);
+    assert.equal(frames[1].result.resultType,'complete');
+    assert.equal(frames[2].error.code,-32601);
 });
 
 test('MCP persisted read survives graceful stdio EOF before polling', {timeout:30000,skip:integrationSkip()}, async t=>{
@@ -199,4 +209,23 @@ test('The MCP entry answers on the native directory identity and durable reads r
     await assert.rejects(provisionTasks(join(mirror,'inner'),jobs),/unlinked/);
     await assert.rejects(provisionTasks(jobs,alias),/separate/);
     await assert.rejects(provisionTasks(inner,jobs,store),/separate/);
+});
+
+test('unknown wire revisions receive the actual discovery offers and can retry', async t=>{
+    const [dir]=await directories(t);
+    const attempt=protocol=>[1,'server/discover',{_meta:{...modern()._meta,[ns+'protocolVersion']:protocol}}];
+    for (const protocol of ['v999.0.0','2099-12-24','2025-11-25']){
+        const [refusal]=await exchange(dir,null,[attempt(protocol)]);
+        assert.equal(refusal.error.code,-32022);
+        assert.equal(refusal.error.data.requested,protocol);
+        assert.deepEqual(refusal.error.data.supported,[version]);
+        for(const supported of refusal.error.data.supported){
+            const [replay]=await exchange(dir,null,[attempt(supported)]);
+            assert.deepEqual(replay.result.supportedVersions,refusal.error.data.supported);
+        }
+    }
+    for (const protocol of [false,null,{},2,' ']){
+        const [bad]=await exchange(dir,null,[attempt(protocol)]);
+        assert.equal(bad.error.code,-32602);
+    }
 });

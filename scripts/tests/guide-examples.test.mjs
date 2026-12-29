@@ -117,7 +117,7 @@ function references(load){
 
 test('published local links target existing files and headings and action metadata is current',()=>{
     const source=read('references/action-index.md');
-    assert.deepEqual(checkIndex(source),{actions:287,groups:11});
+    assert.deepEqual(checkIndex(source),{actions:289,groups:11});
     assert.throws(()=>checkIndex(source.replace('network','offline')),/regenerate/);
     assert.ok(references(read)>35);
     assert.throws(()=>references(file=>file==='references/workbench.md'?
@@ -136,8 +136,45 @@ test('each portable package must match its target even if the local lock digest 
         row.cpu=entry.endsWith('x64')?['arm64']:['x64'];
         const replaced=Buffer.from(JSON.stringify(lock));
         meta.node.lock=digest(replaced);
-        await assert.rejects(inspectPins(async name=>name.endsWith('package-lock.json')?replaced:
+        await assert.rejects(inspectPins(async name=>name==='portable-node/package-lock.json'?replaced:
             name==='verifier-files.json'?JSON.stringify(meta):readFileSync(join(root,'scripts/update',name))),e=>
                 e.code==='ERR_ASSERTION'&&e.actual?.[0]===row.cpu[0]&&e.expected?.[0]!==row.cpu[0]);
     }
+});
+
+test('published counter and Havana examples run offline on the documented inputs',t=>{
+    const temp=mkdtempSync(join(tmpdir(),'legatus-guides-'));
+    t.after(()=>rmSync(temp,{recursive:true,force:true,maxRetries:5}));
+    const invoke=(...args)=>{
+        const run=spawnSync(process.execPath,[join(root,'scripts/openai-workbench.mjs'),...args],{
+            cwd:root,env:{...process.env,LEGATUS_UPDATE_MODE:'manual',LEGATUS_UPDATE_DIR:temp,
+                LEGATUS_UPDATE_PYTHON:join(temp,'missing-python')},
+            timeout:45000,encoding:'utf8',windowsHide:true});
+        assert.equal(run.status,0,String(run.error??run.stderr));
+        return JSON.parse(run.stdout);
+    };
+    const manual=read('references/dependencies.md');
+    const commands=Array.from(manual.matchAll(/^node scripts\/openai-workbench\.mjs (tokens\.local \w+ README\.md)$/gm),m=>m[1]);
+    assert.deepEqual(commands.map(x=>x.split(' ')[1]),['o200k_base','cl100k_base','o200k_harmony']);
+    assert.ok(read('README.md').includes(commands[0]));
+    for(const command of commands){
+        const result=invoke(...command.split(' '));
+        assert.equal(result.encoding,command.split(' ')[1]);
+        assert.equal(result.source,'gpt-tokenizer');
+        assert.equal(result.serverRequest,false);
+        assert.equal(result.sha256,digest(readFileSync(join(root,'README.md'))));
+        assert.equal(result.fallbackReason,'tokenizer-interpreter-unavailable');
+    }
+    const example=read('references/public-sources.md').split('```json\n')[1].split('\n```')[0];
+    const file=join(temp,'preview.json');
+    writeFileSync(file,example);
+    const preview=invoke('automations.preview',file);
+    assert.equal(preview.simulation,true);
+    assert.equal(preview.next[0].local,'2026-12-29T14:00');
+    assert.equal(preview.next[0].utc,'2026-12-29T18:00:00.000Z');
+    assert.equal(preview.zoneRules.provider,'unverified');
+    const control=JSON.parse(example);
+    control.request.timezone='UTC';
+    writeFileSync(file,JSON.stringify(control));
+    assert.equal(invoke('automations.preview',file).next[0].utc,'2026-12-29T14:00:00.000Z');
 });

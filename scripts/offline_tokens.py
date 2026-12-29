@@ -1,5 +1,6 @@
 """Read existing local tiktoken data without granting it the source cache."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -31,6 +32,7 @@ def main(args):
     probe = len(args) == 2 and args[1] == "--probe"
     if not probe and (len(args) != 3 or args[1] not in TABLES):
         raise SystemExit("Supply CACHE --probe or CACHE ENCODING FILE.")
+    stdin = not probe and args[2] == "--stdin-json"
     name = "o200k_base" if probe else args[1]
     key, expected = TABLES[name]
     source = Path(args[0]) / key
@@ -47,14 +49,33 @@ def main(args):
         import tiktoken
         with patch("tiktoken.load.read_file", side_effect=RuntimeError("Offline cache required")):
             enc = tiktoken.get_encoding(name)
+            wanted = ([15339, 27, 91, 8862, 728, 428, 91, 29, 3305, 319, 188]
+                      if name == "cl100k_base" else [24912, 27, 91, 419, 1440, 919, 91, 29, 5574, 370, 188])
+            answer = enc.encode_ordinary("hello<|endoftext|>\uFEFF\r\n\0")
+            if answer != wanted:
+                raise SystemExit("tokenizer-wrong-answer")
             if probe:
-                if enc.encode_ordinary("hello") != [24912]:
-                    raise SystemExit("tokenizer-wrong-answer")
                 print("tiktoken " + tiktoken.__version__)
+                return
+            if args[2] == "--table-json":
+                print(json.dumps({"encoding": name, "version": tiktoken.__version__,
+                                  "executable": sys.executable, "module": tiktoken.__file__,
+                                  "tableSHA256": hashlib.sha256(data).hexdigest(), "answer": answer}))
+                return
+            limit = 32 * 1024**2
+            raw = sys.stdin.buffer.read(limit + 1) if stdin else read_limited(Path(args[2]), limit)
+            if len(raw) > limit:
+                raise SystemExit("Tokenizer input exceeds the selected byte limit.")
+            count = len(enc.encode_ordinary(raw.decode("utf-8")))
+            if stdin:
+                print(json.dumps({"encoding": name, "version": tiktoken.__version__, "tokens": count,
+                                  "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}))
             else:
-                text = read_limited(Path(args[2]), 32 * 1024**2).decode("utf-8")
-                print(len(enc.encode_ordinary(text)))
+                print(count)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except ImportError:
+        raise SystemExit("tokenizer-import-unavailable") from None

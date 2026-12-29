@@ -9,7 +9,7 @@ const topics=[
     [/^(?:remote mcp|mcp tunnel|mcp approvals?|remote tools?)$/, 'mcp.review','Use a fresh, scoped list and compare the actual request and result.','continuity'],
     [/^(?:openapi|upstream check|schema changes|provider changes|zmeny api)$/, 'interfaces.compare interfaces.check','Compare a pinned local specification or explicitly request a public source check.','releases'],
     [/^(?:inventory export|inventory|project inventory)$/, 'inventory.review','Inspect missing projects and families with the original exit code.','operations'],
-    [/^(?:tokenizer|plain text token count|local tokenizer)$/, 'cli.tokens responses.inputtokens','Local estimates exclude model packaging and tools.','operations'],
+    [/^(?:tokenizer|plain text token count|local tokenizer|tiktoken|gpt tokenizer|offline tokens|pocet tokenu offline)$/, 'tokens.local cli.tokens responses.inputtokens','Choose an encoding for offline text. For an authorized full request count use the API. Only reported usage and billing describe an actual charge.','operations'],
     [/^(?:cen[ayu]|cenik|(?:overit |over |zjisti )?cen[ayu](?: za)? (?:tokeny|tokenu|pozadavku|dotazu)|over(?:it)? cenu|pricing|token prices?|(?:estimated?|plan) cost|cena|mena|prices?|fast mode|eu data residency)$/, 'estimate work.plan',price,'deferred-work'],
     [/^(?:naklady|uctovane naklady|skutecne naklady|costs?|spend|consumption|消費|استهلاك)$/, 'admin.usage.costs costs.review','Settled costs require matching organization, time and grouping. An estimate is a different observation.','funding'],
     [/^(?:zmen[ay] tarifu|service tier)$/, 'admin.projects.tier.retrieve estimate','Inspect the effective project tier. This does not change it.','deferred-work'],

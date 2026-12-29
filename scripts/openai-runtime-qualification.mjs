@@ -1,4 +1,6 @@
-import {lstat, mkdtemp, readFile, rmdir, unlink, writeFile} from 'node:fs/promises';
+import {inspectRuntimeVolumes, requireIdentity} from './file-identity.mjs';
+import {checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget} from './publish-openai-file.mjs';
+import {lstat, mkdtemp, rmdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -33,6 +35,10 @@ function eventStream(terminal) {
 }
 
 export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
+    const fileIdentity = await inspectRuntimeVolumes('qualify');
+    requireIdentity(fileIdentity.installation);
+    if (fileIdentity.temporary) requireIdentity(fileIdentity.temporary);
+    let primary;
     let mode = 'json', calls = 0;
     const client = await buildClient('sk-offline-fixture-no-network', sdkRoot, async (url, init) => {
         calls++;
@@ -78,13 +84,20 @@ export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
     }
 
     const directory = await mkdtemp(join(tmpdir(),'legatus-runtime-'));
-    const file = join(directory,'fixture.jsonl');
-    const image = join(directory,'fixture.svg');
-    const invalidImage = join(directory,'invalid.svg');
+    const owned=[];
+    let target;
     try {
+        target=await pinPublicationTarget(join(directory,'fixture.jsonl'));
+        const file=target.destination;
+        const image=join(target.parent,'fixture.svg');
+        const invalidImage=join(target.parent,'invalid.svg');
         const json = await invoke('responses.create',{model,input:'Příliš žluťoučký',background:true,store:true});
         check(json.exit===0 && json.last?.data?.id===responseId,'JSON receipt');
-        await writeFile(file,bytes,{flag:'wx'});
+        const handle=await openStagedArtifact(file,'wx',target);
+        try {
+            await handle.writeFile(bytes);
+            owned.push({path:file,identity:await handle.stat({bigint:true})});
+        } finally { await handle.close(); }
         mode='multipart';
         const multipart = await invoke('files.create',{purpose:'batch'},{inputFile:file});
         check(multipart.exit===0 && multipart.last?.data?.id==='file-runtime-fixture' &&
@@ -114,8 +127,13 @@ export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
         const imageRequest = {model:'gpt-image-2.6-flare',prompt:'Fixture',output_format:'svg'};
         mode='svg';
         const saved = await invoke('images.generate',imageRequest,{outputFile:image});
-        check(saved.exit===0 && saved.last?.data?.image?.validation==='well-formed-svg-xml' &&
-            (await readFile(image)).equals(svg),'valid SVG publication');
+        check(saved.exit===0 && saved.last?.data?.image?.validation==='well-formed-svg-xml','valid SVG publication');
+        const published=await openStagedArtifact(image,'r',target);
+        try {
+            const identity=await published.stat({bigint:true});
+            check(identity.isFile() && identity.size===BigInt(svg.length) && (await published.readFile()).equals(svg),'SVG bytes');
+            owned.push({path:image,identity});
+        } finally { await published.close(); }
         mode='invalid-svg';
         const rejected = await invoke('images.generate',imageRequest,{outputFile:invalidImage});
         const missing = await lstat(invalidImage).then(() => false, error => {
@@ -125,13 +143,45 @@ export async function qualifyRuntime(buildClient, sdkRoot, runInvocation) {
         check(rejected.exit===1 && rejected.last?.receipt?.httpStatus===200 && missing && calls===8,'invalid SVG rejection');
         const {exerciseRecovery}=await import('./qualification-recovery.mjs');
         const recovery=await exerciseRecovery(sdkRoot);
-        return {recovery, passed: ['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight',
+        return {fileIdentity, recovery, passed: ['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight',
             'daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery'], syntheticRequests: calls+recovery.syntheticRequests, networkUsed: false };
+    } catch (error) {
+        primary=error;
+        throw error;
     } finally {
         process.exitCode=priorExit;
-        for (const filename of [file, image, invalidImage]) {
-            await unlink(filename).catch(error=>{if(error.code!=='ENOENT')throw error;});
-        }
-        await rmdir(directory);
+        // The rejected SVG has no owned file. Do not remove anything at its proposed name.
+        if(target) await cleanupQualification(primary, target, owned);
+        else if(primary) primary.qualificationCleanup=[{phase:'retain-directory',code:'DIRECTORY_UNVERIFIED'}];
     }
+}
+
+// Report all secondary failures without replacing the original decision or
+// recursively deleting a directory that may now contain another writer's data.
+const guardedCleanup={
+    async unlink(record,target) {
+        const {path,identity}=record;
+        await checkPublicationTarget(target);
+        const current=await lstat(path,{bigint:true});
+        if (['ino','dev','size','mtimeNs'].some(k=>identity[k]!==current[k]) ||
+            !await discardStagedArtifact(path,identity,target))
+            throw Object.assign(Error('Retained an unverified fixture.'),{code:'FIXTURE_UNVERIFIED'});
+    },
+    async rmdir(target) {
+        await checkPublicationTarget(target);
+        await rmdir(target.parent);
+    }
+};
+export async function cleanupQualification(primary, directory, files, io=guardedCleanup) {
+    const cleanup=[];
+    const note=(phase,error)=>{
+        if(error.code!=='ENOENT') cleanup.push({phase,code:error.code??'UNKNOWN'});
+    };
+    for(const file of files) {
+        try { await io.unlink(file,directory); } catch(error) { note('remove-fixture',error); }
+    }
+    try { await io.rmdir(directory); } catch(error) { note('remove-directory',error); }
+    if (!cleanup.length) return;
+    if (primary) primary.qualificationCleanup=cleanup;
+    else throw Object.assign(Error('Qualification cleanup failed: '+cleanup[0].code),{qualificationCleanup:cleanup});
 }

@@ -1,3 +1,4 @@
+import {acceptsZone} from './zone-clock.mjs';
 // Reviewed intersections of request variants. Preserve supported alternatives
 // and future optional fields. No downloaded schema is executed at runtime.
 const object=v=>v!==null && typeof v==='object' && !Array.isArray(v);
@@ -93,7 +94,7 @@ export function checkRequestFields(name,q,local=false){
             if(q.type==='periodic'||q.expression!==undefined)need(text(q.expression)&&q.expression.length<=256,'expression');
             if(q.type==='periodic'||q.timezone!==undefined){
                 need(text(q.timezone)&&q.timezone.length<=128,'timezone');
-                try { new Intl.DateTimeFormat('en',{timeZone:q.timezone}); }catch { need(false,'timezone'); }
+                need(acceptsZone(q.timezone),'timezone');
             }
             break;
         }

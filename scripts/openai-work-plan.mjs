@@ -1,8 +1,9 @@
 // An advisory preflight for one SDK invocation. Do not fetch, switch
 // accounts, serialize a prompt, reserve capacity or submit anything here.
 import {operationCatalog,previewInvocation,checkAdminRead} from './openai-agents.mjs';
+import {listedFlex} from './openai-source-watch.mjs';
 import {estimateWork} from './openai-estimate.mjs';
-import {withLifecycle} from './openai-watch.mjs';
+import {withLifecycle,fundingEvidence} from './openai-watch.mjs';
 import {normalizedTier,baseModel,endpointInfo} from './openai-routing.mjs';
 import {responseIssues} from './openai-batch-recovery.mjs';
 import {fundingReview} from './openai-funding.mjs';
@@ -85,6 +86,28 @@ function reserved(plan,request,tier,now,finish,tokenEstimate){
     return {...bound,peak:!usd(peak)?'unverified':peak<=r.usdPerMinute?'within-estimate':'overage-risk'};
 }
 
+// Keep the bytes of a single plain-text component separate from the
+// projection understood by the input-token endpoint. No counter is run here.
+function counting(action,request){
+    const text=typeof request.input==='string' && request.input.isWellFormed();
+    const length=text?Buffer.byteLength(request.input):null;
+    const methods=[];
+    if(text&&length<=32*1024*1024)methods.push('tokens.local');
+    if(text&&length<=1024*1024)methods.push('cli.tokens');
+    const countAction=action==='responses.multiagent.create'?'responses.multiagent.inputtokens':'responses.inputtokens';
+    let api;
+    try{
+        const result=previewInvocation({action:countAction,request,countFromResponse:true});
+        const fields=result.inputCountRequest;
+        api={action:result.action,countFromResponse:true,requiresPermission:true,
+            state:fields.unclassifiedFields.length?'review-fields':'projection-checked',
+            omitted:fields.omittedFields.length,unclassified:fields.unclassifiedFields.length,
+            scope:fields.scope??'input-only'};
+    }catch{api={state:'review-input-and-routing',requiresPermission:true};}
+    return {basis:'declared-forecast',serverRequest:false,billedUsage:false,api,
+        local:{scope:'input-string-only',bytes:length,methods,requiresExplicitEncoding:true,fullRequest:false}};
+}
+
 function alternatives(action,params,plan,input,horizon){
     if(action!=='responses.create')return [];
     const {background_options:_,background:__,service_tier:___,...normal}=params;
@@ -97,7 +120,7 @@ function alternatives(action,params,plan,input,horizon){
         const estimate=estimateWork(plan);
         const queue=estimate.checks.find(c=>c.kind==='sharedQueueInputTokens');
         const queued=hours>0&&kind!=='persistent';
-        const supported=estimate.planValidation==='valid'&&!estimate.planningWarnings.includes('unsupported-background-window');
+        const supported=!estimate.referenceWarnings?.length&&estimate.planValidation==='valid'&&!estimate.planningWarnings.includes('unsupported-background-window');
         results.push({kind,state:!supported?'support-unconfirmed':timeFit==='too-short'?'deadline-risk':
             queued&&queue?.fitsEstimate===false?'queue-shortfall':'candidate',timeFit,maximumWindowHours:hours||null,
             queueFit:queued?queue?.fitsEstimate??null:undefined,
@@ -112,6 +135,21 @@ function alternatives(action,params,plan,input,horizon){
     candidate('batch',24,{...standard,mode:'batch',pricing:plan.batchPricing,service_tier:undefined},
         fixed&&plan.context?.partitioning==='independent-parts'&&!coupled&&!params.stream&&
         !responseIssues(normal,true).length&&!normal.access_programs);
+    // Flex is winding down. Never apply Batch rates or retry online at the
+    // standard tier on behalf of the caller.
+    const flex={...standard,mode:'flex',service_tier:'flex',pricing:plan.flexPricing};
+    const applies=fixed&&listedFlex(params.model)&&!normal.access_programs&&
+        !responseIssues({...normal,service_tier:'flex'},false).length;
+    candidate('flex',0,flex,applies);
+    const option=results.at(-1);
+    if(applies){
+        option.availability='wind-down';
+        option.automaticRetry=false;
+        if(!plan.flexPricing||option.tokenEstimateUsd==null){
+            option.state='support-unconfirmed';
+            option.requiresNewEstimate=true;
+        }
+    }
     candidate('persistent',24,{...standard,pricing:undefined},baseModel(params.model)==='gpt-6.3-astra'&&!params.stream);
     return results;
 }
@@ -132,7 +170,7 @@ function extraCosts(required,entries,now,finish){
 }
 
 export async function planWork(plan){
-    requirePlan(keys(plan,'action request scope options forecast context pricing batchPricing routing capacity modelDetail settings reservation expectedFinish otherCosts funding freeOnly'));
+    requirePlan(keys(plan,'action request scope options forecast context pricing batchPricing flexPricing routing capacity modelDetail settings reservation expectedFinish otherCosts funding freeOnly'));
     const {action,request,scope,options={},routing={},freeOnly=false,funding={},forecast,context}=plan;
     const now=Date.now(),stamp=BigInt(now)*1000000n;
     const finish=time(plan.expectedFinish);
@@ -200,13 +238,14 @@ export async function planWork(plan){
     if(persistent&&window&&window!=='soonest')missing.push('persistent-window-combination');
     if(finish&&(persistent&&duration<24n*hour||window==='8h'&&duration<8n*hour||window==='2h'&&duration<2n*hour))
         missing.push('completion-window-may-exceed-deadline');
-    const input=await withLifecycle({model:params.model,mode,background:params.background,background_options:params.background_options,
+    const input=await withLifecycle({action,model:params.model,mode,background:params.background,background_options:params.background_options,
         ...(observation?{modelObservation:observation}:{}),service_tier:params.service_tier,stream:params.stream,tools:params.tools,
         pricing:plan.pricing,scope,expectedFinish:plan.expectedFinish,forecast:{...forecast,singleRequest:true},capacity:plan.capacity,
         context:{...context,usesTools:tools||!!context?.usesTools,
             outputAllowanceTokens:Math.max(context?.outputAllowanceTokens??0,params.max_output_tokens??0,forecast.outputTokens)},
         ...routing,endpoint:routing.endpoint??'/v1/responses'});
     const estimate=estimateWork(input);
+    if(estimate.referenceWarnings?.length)missing.push(...estimate.referenceWarnings);
     if(estimate.planValidation!=='valid')missing.push('route-or-forecast');
     if(estimate.context?.fitsEstimate===false)conflicts.push('context-overflow');
     else if(estimate.context?.fitsEstimate!==true)missing.push('context-window');
@@ -225,11 +264,12 @@ export async function planWork(plan){
         estimateWork({...input,forecast:{...input.forecast,outputTokens:params.max_output_tokens}}).tokenBudget.amount:null;
     const extra=extraCosts(nonTokens,plan.otherCosts??[],stamp,finish);
     if(extra.missing.length||tokenEstimateUsd===null||extra.knownOtherUsd===null)missing.push('incomplete-estimate');
-    const coverage=fundingReview({...funding,workload:'platform',scope,action,request:params,
+    const coverage=fundingReview({...funding,...fundingEvidence(input,params.model),workload:'platform',scope,action,request:params,
         inputTokens:forecast.inputTokens,expectedFinish:plan.expectedFinish,freeOnly},now);
     if(freeOnly)missing.push('no-guaranteed-free-reservation');
     const total=tokenEstimateUsd==null||extra.knownOtherUsd==null?null:decimalSum([tokenEstimateUsd,extra.knownOtherUsd]);
     return {...base,action:checked.action,state:conflicts.length||freeOnly?'blocked':missing.length?'review':'estimate-only',
+        inputCounting:counting(checked.action,request),
         localRequest:'shape-checked',modelVisible:observation?'reported':'unconfirmed',executionAuthorized:false,
         effortMode:reason,effort:reason==='fixed-effort'?params.reasoning.effort:null,
         persistent:persistent?{hours:24,guaranteedRuntime:false,automaticDiscount:false}:undefined,

@@ -175,7 +175,7 @@ $node = Get-LegatusNode
 $entry = Join-Path $PSScriptRoot 'openai-agents.mjs'
 if ((!$workspace -and !(Test-LegatusSdkInstalled $sdk)) -or
     !(Test-Path -LiteralPath $node -PathType Leaf) -or !(Test-Path -LiteralPath $entry -PathType Leaf)) {
-    throw 'The optional Agents API runtime is missing. See references/agents-api.md.'
+    throw 'The required Agents API runtime is missing. See references/agents-api.md.'
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new($node)

@@ -1,4 +1,6 @@
 // Read-only preview. Never create a schedule to test it.
+import {sourceEvidence} from './public-contract.mjs';
+import {previewZone} from './zone-clock.mjs';
 import {isDeepStrictEqual} from 'node:util';
 const dict=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const key=x=>typeof x==='string'&&/^[\w-]{1,256}$/.test(x);
@@ -38,17 +40,12 @@ function clock(expression,timezone){
     const [minutes,hours,dom,month,dow]=[values(f[0],0,59),values(f[1],0,23),values(f[2],1,31),
         values(f[3],1,12,'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ')),
         values(f[4],0,7,'SUN MON TUE WED THU FRI SAT'.split(' '))];
-    const format=new Intl.DateTimeFormat('en-GB',{timeZone:timezone,hourCycle:'h23',year:'numeric',month:'2-digit',
-        day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    const wall=ts=>{
-        const local=Object.fromEntries(format.formatToParts(ts*1000).filter(p=>p.type!=='literal').map(p=>[p.type,+p.value]));
-        return Date.UTC(local.year,local.month-1,local.day,local.hour,local.minute,local.second)/1000;
-    };
+    const zone=previewZone(timezone),{wall}=zone;
     return function next(now,limit){
         const first=Math.floor(wall(now)/day)*day;
         const hits=[];
         let skipped=0,folds=0;
-        for(let date=first;date<=first+8*366*day&&hits.length<limit;date+=day){
+        for(let date=first;date<=first+8*366*day&&date<253402387200&&hits.length<limit;date+=day){
             const d=new Date(date*1000),dowOK=dow.has(d.getUTCDay())||d.getUTCDay()===0&&dow.has(7),domOK=dom.has(d.getUTCDate());
             if(!month.has(d.getUTCMonth()+1)||!(f[2].startsWith('*')||f[4].startsWith('*')?domOK&&dowOK:domOK||dowOK))continue;
             // Each UTC candidate must round-trip to the exact local wall time.
@@ -59,14 +56,14 @@ function clock(expression,timezone){
                 const actual=[...offsets].map(o=>civil-o).filter(s=>wall(s)===civil);
                 if(!actual.length&&civil>wall(now))skipped++;
                 if(actual.length>1&&actual.some(s=>s>now))folds++;
-                for(const instant of actual)if(instant>now)candidates.push({unix:instant,
+                for(const instant of actual)if(instant>now&&stamp(instant))candidates.push({unix:instant,zoneEvidence:zone.inspect(instant),
                     utc:new Date(instant*1000).toISOString(),local:new Date(civil*1000).toISOString().slice(0,16),
                     ambiguous:actual.length>1});
             }
             candidates.sort((a,b)=>a.unix-b.unix);
             hits.push(...candidates.slice(0,limit-hits.length));
         }
-        return {next:hits,skippedWallTimes:skipped,repeatedWallTimes:folds,horizonYears:8,
+        return {next:hits,zoneRules:zone.describe(now,hits),skippedWallTimes:skipped,repeatedWallTimes:folds,horizonYears:8,
             providerDstPolicy:'unverified',completePreview:hits.length===limit};
     };
 }
@@ -80,6 +77,16 @@ function scope(target){
             access:'check effective environment, identity, tools and vault grants'};
     throw Error('A complete invocation target is needed.');
 }
+export async function cachedPreview(input,dir){
+    const {withLifecycle}=await import('./openai-watch.mjs');
+    const preview=previewAutomation(input);
+    if(!preview.zoneRules)return preview;
+    const recorded=(await withLifecycle({},dir))[sourceEvidence]?.timezone;
+    return recorded?{...preview,zoneRules:{...preview.zoneRules,
+        update:{state:recorded.state,freshness:recorded.freshness,checked:recorded.lastSuccess,
+            available:recorded.observation?.revision??null,automaticReplacement:false}}}:preview;
+}
+
 export function previewAutomation({action,id,request={},before,now=Math.floor(Date.now()/1000),limit=3,invocation,expectedInvocationId,expectedScheduledAt}){
     if(!automationEffect(action??'')||!stamp(now)||!Number.isInteger(limit)||limit<1||limit>20||!dict(request))
         throw Error('Specify a supported automation change, timestamp and preview count 1–20.');
@@ -100,6 +107,7 @@ export function previewAutomation({action,id,request={},before,now=Math.floor(Da
     const next=live&&!stopped&&!needsFuture;
     const search=once?null:clock(after.expression,after.timezone);
     const plan=next?(once?{next:[{unix:after.run_at,utc:new Date(after.run_at*1000).toISOString()}]}:search(now,limit)):{next:[]};
+    if(!next&&!once)plan.zoneRules=search(now,0).zoneRules;
     const changed=create||!isDeepStrictEqual(after.target,before.target);
     const scheduleChanged=create||fields.some(k=>!isDeepStrictEqual(after[k],before[k]));
     let attempt;

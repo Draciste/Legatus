@@ -1,7 +1,7 @@
 {
   "libraries": {
-    "lock": "a6ee58ee9165ae7d8dd4fb3fa9aab83f73cb9e35993d8f8a2ab7a13d1b4fca9b",
-    "manifest": "303ffa9482a94c0a7bad4a69b8f25ab4624f1b387d124483b0167718dc99e7a9",
+    "lock": "572c365a7f184c94882d0019436fc34c06322003d53c3eb5e2998838f3297b6d",
+    "manifest": "b72c734d7831bf966428317d55ce959a45328aec022386b5fada7a2572238bef",
     "packages": {
       "@gar/promise-retry": {
         "files": 6,
@@ -34,9 +34,9 @@
         "size": 49026
       },
       "@sigstore/verify": {
-        "files": 48,
-        "sha256": "d934cdb0b4302218866af8db833032b16bb7c6223a51eb344f969ae8cdd04ac8",
-        "size": 85198
+        "files": 50,
+        "sha256": "fc83888830c51f9da0be82db8a3e7769734f7ab26cd579c5e3a54923fcb329ce",
+        "size": 101528
       },
       "@tufjs/canonical-json": {
         "files": 5,
@@ -50,8 +50,8 @@
       },
       "ajv": {
         "files": 466,
-        "sha256": "89c5141ab63eebf45365d52cbf32852fc19e58612ab3a299ef181e147bc15423",
-        "size": 1033496
+        "sha256": "4a9ffafdd793d7f33ebfe6bf96fc707464500cc4e5b6b447ad41d9ec661f4002",
+        "size": 1045977
       },
       "balanced-match": {
         "files": 13,
@@ -70,8 +70,8 @@
       },
       "fast-deep-equal": {
         "files": 11,
-        "sha256": "e35163bb3e8e36978bd6539c75d1d4d6d9d3b1921c60357c60973175d8ddf3d6",
-        "size": 12966
+        "sha256": "e99ea38040bf3ab81e04c7901ac43c041fa10242884da0816b7ac88b59daef20",
+        "size": 13478
       },
       "fast-uri": {
         "files": 47,
@@ -148,6 +148,57 @@
         "files": 2,
         "sha256": "db22e477213b440a386020ad27da76486e201a9c115b05065c5334f1f79e0016",
         "size": 100523687
+      }
+    }
+  },
+  "runtime": {
+    "lock": "5c7be41491fd4366a3f0a34dee7fee94f1863387ce46e9053377af15a61daf09",
+    "manifest": "a5fbb77dbdd306b3f32d9a419236b040cf277a643424f28aa9e24fa1daa620a5",
+    "packages": {
+      "ajv": {
+        "files": 466,
+        "sha256": "4a9ffafdd793d7f33ebfe6bf96fc707464500cc4e5b6b447ad41d9ec661f4002",
+        "size": 1045977
+      },
+      "fast-deep-equal": {
+        "files": 11,
+        "sha256": "e99ea38040bf3ab81e04c7901ac43c041fa10242884da0816b7ac88b59daef20",
+        "size": 13478
+      },
+      "fast-uri": {
+        "files": 47,
+        "sha256": "aae54fe20b00f5fac35d2e1dd677dc1a46238a729baa9980986fc574bad8933c",
+        "size": 241202
+      },
+      "gpt-tokenizer": {
+        "files": 1563,
+        "sha256": "61e142ec81211c417e945155ce5b90a33aafbd43fa9c41157e304fd9f402d6d4",
+        "size": 28088397
+      },
+      "json-schema-traverse": {
+        "files": 12,
+        "sha256": "d461dd18d69fee11770fc95b0b6a3e552ffa0384d26cee36eb8469e90b8d250e",
+        "size": 22220
+      },
+      "openai": {
+        "files": 4386,
+        "sha256": "f77dda6ecc5f72c3dbcae1f81dbdebb286e00fff456c501ad61131593f414f28",
+        "size": 25573058
+      },
+      "require-from-string": {
+        "files": 4,
+        "sha256": "97bb368a2d7148e5f89fede388e8d4cbbaca15df6563dfb7196bcb5c6a6fc721",
+        "size": 3422
+      },
+      "saxes": {
+        "files": 5,
+        "sha256": "4199fe3dbd3e06182db85dd8216eb0af24f71b5817e94dc004bb08480c44304d",
+        "size": 163774
+      },
+      "xmlchars": {
+        "files": 18,
+        "sha256": "ebaf9993f7fa02a32c896f515e7691f47a23413f3b47d9374f52a0409f1a68c4",
+        "size": 58957
       }
     }
   }

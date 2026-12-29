@@ -1,3 +1,4 @@
+import { checkOutputVolume, inspectFileIdentity, requireIdentity } from './file-identity.mjs';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, open, realpath, unlink } from 'node:fs/promises';
@@ -25,6 +26,7 @@ export async function pinPublicationTarget(destination) {
     const requestedParent = path.dirname(destination);
     const parent = await realpath(requestedParent);
     const identity = await lstat(parent, statOptions);
+    await checkOutputVolume(parent, 'artifact-directory');
     const target = { parent, requestedParent, destination: path.join(parent, path.basename(destination)), identity };
     await checkPublicationTarget(target);
     return target;
@@ -127,6 +129,7 @@ async function checkFinalPath(destination, snapshot) {
     } catch (cause) {
         throw artifactError('ARTIFACT_PUBLICATION_UNVERIFIED', 'Artifact destination could not be verified.', cause);
     }
+    requireIdentity(await inspectFileIdentity(destination, 'artifact-destination'));
     throw artifactError('ARTIFACT_PUBLICATION_UNVERIFIED', 'Artifact destination differs from the published file.');
 }
 
@@ -195,6 +198,7 @@ async function publishInDirectory(temporary, destination, target, expectedBytes,
     try {
         const snapshot = await source.stat(statOptions);
         if (!sameSnapshot(stagedPath, snapshot)) {
+            requireIdentity(await inspectFileIdentity(temporary, 'artifact-staging'));
             throw artifactError('ARTIFACT_STAGING_CHANGED', 'Staged file identity changed before publication.');
         }
         if (digest) await readStaged(source, snapshot, digest, signal);

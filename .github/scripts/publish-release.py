@@ -14,13 +14,25 @@ REPO = "Draciste/Legatus"
 
 # Release requirements are independent of the workflow job inventory.
 FULL_SUITE = ("Extract the exact release archive", "Test release identity and changed files",
+              "Inspect the received components against the bundle", "Recover the private verifier before installing the SDK",
               "Check release version", "Install and qualify the pinned Node runtime", "Verify the installed archive inventory", "Test Node and MCP",
               "Test PowerShell compatibility and recovery", "Test PowerShell fallback discovery and delegation")
+CLIENTS = ("Test isolated JS and Python clients and both tokenizers",)
+NATIVE = ("Extract matching native test source", "Run native recovery and tokenizer and both MCP clients")
+BUNDLE_STEPS = ("Reproduce reviewed npm and IANA inputs", "Package the committed tree once")
+RELEASE_STEPS = ("Verify the tested release digests", "Attest the tested release assets",
+                 "Record the archive accepted by every test job")
 REQUIRED_PLATFORM_STEPS = {
     "test (ubuntu-24.04, x64)": FULL_SUITE,
     "test (macos-26, arm64)": FULL_SUITE,
     "test (windows-2025, x64)": FULL_SUITE,
-    "test (ubuntu-24.04, x64, LTS)": FULL_SUITE,
+    "test (ubuntu-24.04, x64, LTS)": FULL_SUITE + CLIENTS,
+    "test (ubuntu-24.04, x64, Node 24)": FULL_SUITE + ("Test additional npm and lock compatibility",),
+    "test (macos-26, arm64, Node 26)": FULL_SUITE + CLIENTS,
+    "test (windows-2025, x64, Node 26)": FULL_SUITE + CLIENTS,
+    "native (ubuntu-24.04-arm, arm64)": NATIVE,
+    "native (windows-11-arm, arm64)": NATIVE,
+    "native (macos-26-intel, x64)": NATIVE,
 }
 
 
@@ -32,14 +44,49 @@ def api(route):
     return json.loads(gh("api", "repos/" + REPO + "/" + route))
 
 
+def asset_hashes(release):
+    assets = release["assets"]
+    hashes = {a["name"]: a.get("digest") for a in assets}
+    if len(assets) != len(hashes):
+        raise ValueError("Duplicate release asset names")
+    return hashes
+
+
+def asset_names(tag):
+    stem = "Legatus-" + tag
+    return [stem + ".zip", stem + ".manifest.json", stem + ".sbom.zip", "SHA256SUMS"]
+
+
+def require_provenance(folder, tag, commit, run_id, attempt):
+    names = asset_names(tag)[:-1]
+    expected = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in names}
+    if len(set(folder.iterdir())) != len(names) + 1 or not (folder / "SHA256SUMS").is_file():
+        raise ValueError("Unexpected release artifact contents")
+    prefix = f"https://github.com/{REPO}"
+    workflow = REPO + "/.github/workflows/portability.yml"
+    invocation = f"{prefix}/actions/runs/{run_id}/attempts/{attempt}"
+    results = json.loads(gh("attestation", "verify", str(folder / names[0]), "--repo", REPO,
+                            "--source-digest", commit, "--source-ref", "refs/tags/" + tag,
+                            "--signer-workflow", workflow, "--deny-self-hosted-runners", "--format", "json"))
+    for entry in results:
+        stmt = entry["verificationResult"]["statement"]
+        details = stmt["predicate"].get("runDetails", {})
+        if (stmt["predicateType"] == "https://slsa.dev/provenance/v1" and
+                details.get("metadata", {}).get("invocationId") == invocation and
+                details.get("builder", {}).get("id") == "https://github.com/" + workflow + "@refs/tags/" + tag and
+                len(stmt["subject"]) == len(expected) and
+                {s["name"]: s["digest"].get("sha256") for s in stmt["subject"]} == expected):
+            return
+    raise ValueError("Missing build provenance for this run, attempt and exact asset set")
+
+
 def publish(folder, tag, commit):
     match = re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag)
     if not match or not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("A stable tag and the tested commit are required")
-    stem = "Legatus-" + tag
-    names = [stem + ".zip", stem + ".manifest.json", "SHA256SUMS"]
+    names = asset_names(tag)
     hashes = {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in names}
-    expected = "".join(f"{hashes[n]}  {n}\n" for n in names[:2]).encode()
+    expected = "".join(f"{hashes[n]}  {n}\n" for n in names[:-1]).encode()
     manifest = json.loads((folder / names[1]).read_bytes())
     with zipfile.ZipFile(folder / names[0]) as bundle:
         if bundle.read("RELEASE-BUILD.json") != (folder / names[1]).read_bytes():
@@ -50,7 +97,9 @@ def publish(folder, tag, commit):
         rows = bundle.read("CHANGELOG.md").decode().splitlines()
         changes = next(row.split("|")[3].split(" [Notes]")[0].strip()
                        for row in rows if row.startswith("| [" + tag[1:] + "]("))
-    if (folder / names[2]).read_bytes() != expected or (
+    verify_bom = runpy.run_path(str(ROOT / ".github/scripts/components.py"))["verify"]
+    verify_bom(folder / names[0], folder / names[2])
+    if (folder / names[-1]).read_bytes() != expected or (
         manifest["repository"], manifest["version"], manifest["tag"], manifest["commit"]
     ) != (REPO, tag[1:], tag, commit):
         raise ValueError("The tested asset set does not match this release")
@@ -72,7 +121,7 @@ def publish(folder, tag, commit):
             ):
                 raise ValueError("A newer stable release is already public")
         if not release:
-            notes = changes + "\n\nVerified portable source bundle, file inventory and SHA-256 checksums. " + (
+            notes = changes + "\n\nVerified portable source bundle, file inventory, SPDX and CycloneDX component inventories, and SHA-256 checksums. " + (
                 f"[Changes and update instructions](https://github.com/{REPO}/blob/{tag}/CHANGELOG.md)."
             )
             gh("release", "create", tag, "--repo", REPO, "--verify-tag", "--draft",
@@ -81,7 +130,7 @@ def publish(folder, tag, commit):
             release = api("releases/" + str(draft["databaseId"]))
         if not release["draft"]:
             raise ValueError("Expected an unpublished draft")
-        current = {a["name"]: a.get("digest") for a in release["assets"]}
+        current = asset_hashes(release)
         if not current.keys() <= hashes.keys():
             raise ValueError("Draft contains an unexpected asset")
         for n in names:
@@ -90,7 +139,7 @@ def publish(folder, tag, commit):
             elif current[n] != "sha256:" + hashes[n]:
                 raise ValueError("Existing draft asset differs: " + n)
         completed = api("releases/" + str(release["id"]))
-        uploaded = {a["name"]: a.get("digest") for a in completed["assets"]}
+        uploaded = asset_hashes(completed)
         if uploaded != {n: "sha256:" + h for n, h in hashes.items()}:
             raise ValueError("GitHub draft asset digests do not match")
         if api("commits/" + tag)["sha"] != commit:
@@ -99,7 +148,7 @@ def publish(folder, tag, commit):
     published = api("releases/tags/" + tag)
     if published["draft"] or published["prerelease"] or not published.get("immutable"):
         raise ValueError("Expected a published immutable stable release")
-    if {a["name"]: a.get("digest") for a in published["assets"]} != {n: "sha256:" + h for n, h in hashes.items()}:
+    if asset_hashes(published) != {n: "sha256:" + h for n, h in hashes.items()}:
         raise ValueError("Published asset digests differ")
     gh("release", "verify", tag, "--repo", REPO)
     for n in names:
@@ -136,10 +185,13 @@ def require_job(rows, name, steps, commit, run_id):
 
 def require_platform_matrix(route, current_attempt, bundle_attempt, current_jobs, commit, run_id):
     missing = dict(REQUIRED_PLATFORM_STEPS)
+    missing["bundle"] = BUNDLE_STEPS
     for attempt in range(current_attempt, bundle_attempt - 1, -1):
         rows = current_jobs if attempt == current_attempt else attempt_jobs(route, attempt)
         # A newer failed or skipped job cannot fall back to an older success.
         for name, steps in tuple(missing.items()):
+            if name == "bundle" and attempt != bundle_attempt:
+                continue
             if require_job(rows, name, steps, commit, run_id):
                 del missing[name]
         if not missing:
@@ -167,7 +219,7 @@ def publish_tested_run(tag, run_id):
         raise ValueError("The release archive has not passed the platform matrix")
     current_jobs = attempt_jobs(route, attempt)
     if not require_job(current_jobs, "Release archive verified",
-                       ("Record the archive accepted by every test job",), commit, run_id):
+                       RELEASE_STEPS, commit, run_id):
         raise ValueError("The release archive has not passed the platform matrix")
     with tempfile.TemporaryDirectory() as tmp:
         gh("run", "download", run_id, "-R", REPO, "--name", "release-proof-" + str(attempt), "--dir", tmp)
@@ -181,6 +233,9 @@ def publish_tested_run(tag, run_id):
         gh("run", "download", run_id, "-R", REPO, "--name", proof["BUNDLE"], "--dir", str(folder))
         if hashlib.sha256((folder / ("Legatus-" + tag + ".zip")).read_bytes()).hexdigest() != proof["DIGEST"]:
             raise ValueError("Download differs from the archive used by the platform matrix")
+        if hashlib.sha256((folder / ("Legatus-" + tag + ".sbom.zip")).read_bytes()).hexdigest() != proof["SBOM_DIGEST"]:
+            raise ValueError("Download differs from the component archive used by the platform matrix")
+        require_provenance(folder, tag, commit, run_id, attempt)
         latest = api(route)
         if (latest["status"], latest["conclusion"], latest["run_attempt"], latest["head_sha"]) != (
                 "completed", "success", attempt, commit):

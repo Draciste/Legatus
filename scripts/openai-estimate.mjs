@@ -4,6 +4,7 @@ import { rateBands, responseUsageIssue, tokenCharge } from './openai-response-us
 import { exactZonedTime as zonedTime } from './openai-json.mjs';
 import { operationCatalog } from './openai-agents.mjs';
 import {decimalSum} from './openai-review.mjs';
+import {planningReview} from './openai-source-watch.mjs';
 import {planningDates} from './openai-watch.mjs';
 import {assessPricing,normalizedTier,euFastDeadline} from './openai-routing.mjs';
 
@@ -124,7 +125,20 @@ export function estimateWork(input) {
     const inherited=service_tier==null || service_tier==='auto';
     const tier=t=>normalizedTier(t,model);
     const routing=assessPricing(input);
-    const euEnd=tier(mode)==='fast' && routing.region==='eu' && euFastDeadline(model);
+    const publicWarnings=planningReview(input);
+    if(evidence.unreadable)publicWarnings.push('unverified-public-cache');
+    if(evidence.uncertainScope)publicWarnings.push('review-public-scope');
+    const scopes=evidence.scopes;
+    for(const entry of scopes){
+        if(entry.conflict||entry.omitted||entry.timing==='unknown')publicWarnings.push('review-'+entry.code+'-date');
+        if(entry.code==='endpoint'){
+            const edge=zonedTime(entry.warningDate+'T00:00:00Z');
+            if(BigInt(Date.now())*1000000n>=edge || horizon!=null&&horizon>=edge)
+                publicWarnings.push('endpoint-retired');
+        }
+    }
+    const euEnd=tier(mode)==='fast' && routing.region==='eu' &&
+        (scopes.find(row=>row.code==='eu-fast')?.warningDate??euFastDeadline(model));
     if(euEnd){
         const edge=zonedTime(euEnd+'T00:00:00Z');
         routing.euFastEnd=euEnd;
@@ -307,7 +321,7 @@ export function estimateWork(input) {
     const priceValidUntil = zonedTime(pricing?.validUntil);
     const priceFresh=priceCheckedAt!==null && priceValidUntil!==null && priceCheckedAt<=now &&
         priceValidUntil>=now && (input.expectedFinish==null || horizon!=null && priceValidUntil>=horizon);
-    const againstBudget=priceFresh && validPlan && !routing.issues.length && estimate!==null &&
+    const againstBudget=!publicWarnings.length && priceFresh && validPlan && !routing.issues.length && estimate!==null &&
         !(inherited && mode!=='batch') && forecast.singleRequest===true && !unusedFields.length &&
         !lifetime.overlapsShutdownDate && !lifetime.overlapsWarningDate && lifetime.state!=='date-reached' &&
         !evidence.conflict && !evidence.familyRisk && !evidence.omitted && !lifetime.retirementEvidence?.observationConflict;
@@ -319,11 +333,13 @@ export function estimateWork(input) {
         ['sharedQueueInputTokens', remaining(capacity.sharedQueueInputTokens, capacity.sharedQueueUsed), queueNeed],
     ].map(([kind, free, need]) => {
         const numericalFit = free !== null && validCount(need) ? need <= free : null;
-        const canConfirmFit = validPlan && (!deferred || kind==='sharedQueueInputTokens') && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
+        const canConfirmFit = !publicWarnings.some(s=>s.endsWith('rate-limits')||s.endsWith('public-cache')) && validPlan && (!deferred || kind==='sharedQueueInputTokens') && (kind !== 'tpm' || peakScope !== 'window-sample' || numericalFit === false);
         return { kind, free, need: validCount(need) ? need : null, numericalFit,
             fitsEstimate: scopeMatches && fresh && canConfirmFit ? numericalFit : null };
     });
-    return { model, mode, modelLifecycle:lifetime, ...(cacheIssues.length ? { invalidCacheFields:cacheIssues } : {}),
+    return { model, mode, modelLifecycle:lifetime,
+        ...(scopes.length?{scopeDates:scopes}:{}),
+        ...(publicWarnings.length?{referenceWarnings:publicWarnings}:{}), ...(cacheIssues.length ? { invalidCacheFields:cacheIssues } : {}),
         ...(badCapacity ? { capacityIssue:'invalid-capacity' } : {}),
         planValidation: badCapacity ? 'invalid-capacity' : validPlan ? routing.issues.length?'unverified-route':'valid' : modeKnown ? 'invalid-forecast' : 'unknown-mode',
         sameMinuteAdditionalInputTokens: validCount(extra) ? extra : null,
@@ -340,7 +356,7 @@ export function estimateWork(input) {
         ...(unusedFields.length?{unusedFields}:{}),
         ...(window?{completionWindow:window,tokenDiscountFactor:windowValid && !(deferred && inherited) && !inconsistentTier ? discount:null}:{}),
         planningWarnings: [
-            ...routing.issues,
+            ...publicWarnings,...routing.issues,
             ...(evidence.familyRisk?['family-risk']:[]),
             ...(evidence.omitted?['retirement-record-omitted']:[]),
             ...(evidence.withdrawn?['retirement-withdrawn']:[]),

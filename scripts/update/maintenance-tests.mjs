@@ -295,7 +295,8 @@ async function fixtureHome(t) {
   await mkdir(path.join(home, 'releases'));
   const boot = path.join(home, 'bootstrap');
   await mkdir(boot);
-  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs'])
+  await copyFile(path.join(codeDir, '..', 'file-identity.mjs'), path.join(boot, 'file-identity.mjs'));
+  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs', 'runtime.mjs'])
     await copyFile(path.join(codeDir, f), path.join(boot, f));
   await copyFile(path.join(codeDir, 'launch.mjs'), path.join(home, 'launch.mjs'));
   await atomic(path.join(home, 'managed.json'), {
@@ -309,36 +310,59 @@ async function fixtureHome(t) {
 function fixtureStage(failure) {
   return async (v, d) => {
     const broken = v === '0.3.2' ? failure : null;
+    const dependencies={openai:'7.74.0',saxes:'6.0.0',ajv:'8.21.0','gpt-tokenizer':'4.1.2'};
+    const meta={name:'fixture',version:v,dependencies};
+    const lock=JSON.stringify({...meta,packages:{'':meta,...Object.fromEntries(
+      Object.entries(dependencies).map(([name,version])=>['node_modules/'+name,{version}]))}});
+    const modules=Object.entries(dependencies).flatMap(([name,version])=>{
+      const dir=product.runtime+'/node_modules/'+name;
+      return [[dir+'/package.json',JSON.stringify({name,version,main:'index.js'})],[dir+'/index.js','// inert fixture']];
+    });
     const files = {
+        [product.runtime+'/package.json']:JSON.stringify(meta),
+        [product.runtime+'/package-lock.json']:lock,
+        ...Object.fromEntries(modules),
         [product.meta]: JSON.stringify({ name: product.name, version: v, sessionOriginsVersion: 1 }),
         [product.updater + '/cli.mjs']: '// Candidate has a maintenance manager.\n',
         [product.cli]:
           'const action=process.argv[2];'+
+          "import path from 'node:path';"+
+          "import {fileURLToPath} from 'node:url';"+
+          "const root=path.dirname(fileURLToPath(new URL('./agents-sdk/package.json',import.meta.url)));"+
+          "const pins="+JSON.stringify(dependencies)+";"+
+          "const runtime={root,lockSha256:"+JSON.stringify(digest(lock))+",node:process.versions.node,libuv:process.versions.uv,"+
+          "executable:process.execPath,platform:process.platform,arch:process.arch,"+
+          "packages:Object.fromEntries(['openai','saxes','ajv'].map(name=>[name,{entry:path.join(root,'node_modules',name,'index.js'),loaded:true,version:pins[name]}]))};"+
+          "const tokenizerBackup={name:'gpt-tokenizer',role:'backup',required:true,version:'4.1.2',mode:'ordinary',knownAnswers:'passed',"+
+          "integrity:'verified',encodings:['cl100k_base','o200k_base','o200k_harmony']};"+
           'const reply=action==="doctor"?'+JSON.stringify({version:v,ready:true,sdk:'7.74.0',actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true})+
           ':action==="qualify"?'+JSON.stringify({version:v,sdk:'7.74.0',networkUsed:false,syntheticRequests:11,
             passed: broken==='runtime'?['exact-json']:['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery']})+
           ':'+
           JSON.stringify({ name: product.name, version: broken === 'cli' ? '0.1.0' : v }) +
-          ';console.log(JSON.stringify(reply));',
+          ';if (["doctor","qualify"].includes(action)) Object.assign(reply,{loaded:runtime,tokenizerBackup});console.log(JSON.stringify(reply));',
         [product.mcp]: [
           "import { createInterface } from 'node:readline';",
           "import { writeFileSync } from 'node:fs';",
           "import { fileURLToPath } from 'node:url';",
           'const fail = process.env.MANAGED_ENTRY_PROBE ? ' + JSON.stringify(broken ?? null) + ' : null;',
           'const name = ' + JSON.stringify(product.mcpName) + ', version = ' + JSON.stringify(v) + ';',
-          'const reply = (id, result) => console.log(JSON.stringify({jsonrpc:"2.0", id, result}));',
+          'let modern=false;',
+          'const reply = (id, result) => console.log(JSON.stringify({jsonrpc:"2.0", id, result:!modern ? result : {...result,resultType:"complete",_meta:{"io.modelcontextprotocol/serverInfo":{name,version}},...(id<3?{ttlMs:0,cacheScope:fail==="modern-cache"?"public":"private"}:{})}}));',
           'let ready = false;',
           'for await (const line of createInterface({input:process.stdin})) {',
           '  const {id, method, params} = JSON.parse(line);',
           '  if (fail === "hang") { writeFileSync(fileURLToPath(import.meta.url) + ".pid", String(process.pid)); setInterval(() => {}, 60000); continue; }',
           '  if (method === "initialize") reply(id, {protocolVersion:"2025-11-25", capabilities:{tools:{}}, serverInfo:{name, version: fail === "mcp" ? "0.1.0" : version}});',
+          '  modern = params?._meta?.["io.modelcontextprotocol/protocolVersion"]==="2026-07-28";',
+          '  if (modern && method==="server/discover") reply(id,{capabilities:{tools:{}},supportedVersions:["2026-07-28"]});',
           '  if (method === "notifications/initialized") ready = true;',
-          '  const names = ' + JSON.stringify([...product.baselineTools, 'list_results', product.updateTool]) + ';',
+          '  const names = ' + JSON.stringify([...product.baselineTools, 'list_results', product.updateTool, 'plan_work','review_funding']) + ';',
           '  if (fail === "substitute") names[0] = "local_test";',
           '  if (fail === "duplicate") names[0] = names[1];',
           '  const schemas = {schema:[], "nested-schema":{type:"object",properties:{label:{type:"string",minLength:-1}}}, "missing-ref":{type:"object",properties:{label:{$ref:"#/$defs/missing"}}}, "invalid-pattern":{type:"object",properties:{label:{type:"string",pattern:"["}}}};',
           '  const incompatible = (name) => fail === "discovery-input" && name === "find_action" ? {type:"object",properties:{query:{type:"integer"}},required:["query"]} : fail === "status-input" && name === "update_status" ? {type:"object",properties:{requiredFlag:{type:"boolean"}},required:["requiredFlag"]} : null;',
-          '  if (method === "tools/list") reply(id, {tools: ready && fail !== "tools" ? names.map(name => ({name, inputSchema: schemas[fail] ?? incompatible(name) ?? {type:"object",properties:{label:{$ref:"#/$defs/label"}},$defs:{label:{type:"string"}}}})) : []});',
+          '  if (method === "tools/list") reply(id, {tools: (modern || ready) && fail !== "tools" ? names.map(name => ({name, inputSchema: schemas[fail] ?? incompatible(name) ?? {type:"object",properties:{label:{$ref:"#/$defs/label"}},$defs:{label:{type:"string"}}}})) : []});',
           '  if (method === "tools/call" && params.name === "find_action") reply(id, {structuredContent:{version,matches:fail === "discover" ? [] : [{action:params.arguments.query}]}});',
           '  if (method === "tools/call" && params.name !== "find_action") reply(id, {isError: fail === "call", structuredContent: {product:' + JSON.stringify(product.name) + ',installed:version,clientObservation:{version}}});',
           '}'
@@ -483,6 +507,7 @@ test('external apply requires an absolute managed home with an active release', 
 
 test('new launcher clients distinguish broken CLI, stale MCP and missing advertised tools; restoration is tested', async (t) => {
   for (const [failure, component, code] of [
+    ['modern-cache','mcp','MCP_MODERN_CACHE'],
     ['cli', 'cli', 'ENTRY_IDENTITY_MISMATCH'],
     ['mcp', 'mcp', 'ENTRY_IDENTITY_MISMATCH'],
     ['tools', 'mcp', 'MCP_TOOLS_UNAVAILABLE'],
@@ -510,7 +535,7 @@ test('new launcher clients distinguish broken CLI, stale MCP and missing adverti
     });
     const journal = await json(journalAt(home));
     assert.equal(journal.state, 'failed');
-    assert.equal(journal.failure.recovery.health.mcp.toolCount, product.baselineTools.length + 2);
+    assert.equal(journal.failure.recovery.health.mcp.toolCount, product.baselineTools.length + 4);
     const check = await execute(['verify', '--to', home, '--expect', '0.3.2']);
     assert.equal(check.ok, false);
     assert.equal(check.selected, '0.3.1');
@@ -1250,6 +1275,38 @@ test('fresh launcher refuses a broken runtime despite matching CLI and MCP ident
   assert.equal(health.ok,false);
   await assert.rejects(activate(home,'0.3.2',{stage,smoke:goodSmoke}));
   assert.equal((await marker(home)).active,'0.3.1');
+});
+
+test('matching runtime reports must refer to the selected installation and its own lock', async t => {
+  const d=await temp(t), other=await temp(t), version='0.3.2';
+  for (const dir of [d,other]) await fixtureStage()(version,dir);
+  const cli=path.join(d,product.cli);
+  const content=await readFile(cli,'utf8');
+  const same=await probeEntries(d,version);
+  assert.equal(same.ok,true,JSON.stringify(same.runtime));
+  for (const change of [
+      "runtime.lockSha256='f'.repeat(64)",
+      "tokenizerBackup.version='4.1.3'",
+      "runtime.packages.ajv.version='8.20.0'",
+      "runtime.packages.saxes.entry=path.join(root,'node_modules','saxes','package.json')",
+      "runtime.root="+JSON.stringify(path.join(other,product.runtime))+
+        ";for(const [name,item] of Object.entries(runtime.packages)) item.entry=path.join(runtime.root,'node_modules',name,'index.js')"
+    ]) {
+    const changed=content.replace('const reply=',change+';const reply=');
+    assert.notEqual(changed,content);
+    await writeFile(cli,changed);
+    const result=await probeEntries(d,version);
+    assert.deepEqual([result.cli.state,result.mcp.state],['verified','verified']);
+    assert.equal(result.ok,false,change);
+    assert.equal(result.runtime.code,'SDK_CANDIDATE_MISMATCH');
+  }
+  await writeFile(cli,content);
+  const stale=path.join(d,product.runtime,'node_modules','gpt-tokenizer','package.json');
+  const before=await readFile(stale,'utf8');
+  await writeFile(stale,before.replace('4.1.2','4.1.3'));
+  assert.equal((await probeEntries(d,version)).runtime.code,'SDK_CANDIDATE_MISMATCH');
+  await writeFile(stale,before);
+  assert.equal((await probeEntries(d,version)).ok,true);
 });
 
 test('SDK qualification requires the same runtime and all distinct offline cases', async () => {

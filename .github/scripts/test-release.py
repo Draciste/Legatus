@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import py_compile
+import runpy
 import shutil
 import subprocess
 import sys
@@ -51,17 +52,28 @@ class PublisherTests(unittest.TestCase):
                         head_sha=self.sha, run_id=int(self.run_id),
                         steps=[dict(name=step, status="completed", conclusion="success") for step in steps])
 
-        self.job = job(20, "Release archive verified", ("Record the archive accepted by every test job",))
+        self.job = job(20, "Release archive verified", ("Verify the tested release digests",
+                       "Attest the tested release assets", "Record the archive accepted by every test job"))
         steps = ("Extract the exact release archive", "Test release identity and changed files",
               "Check release version", "Install and qualify the pinned Node runtime", "Test Node and MCP", "Test PowerShell compatibility and recovery",
+                 "Inspect the received components against the bundle", "Recover the private verifier before installing the SDK",
                  "Test PowerShell fallback discovery and delegation")
+        clients = ("Test isolated JS and Python clients and both tokenizers",)
+        native = ("Extract matching native test source", "Run native recovery and tokenizer and both MCP clients")
         required = [
             ("test (ubuntu-24.04, x64)", steps),
             ("test (macos-26, arm64)", steps),
             ("test (windows-2025, x64)", steps),
-            ("test (ubuntu-24.04, x64, LTS)", steps),
+            ("test (ubuntu-24.04, x64, LTS)", steps + clients),
+            ("test (ubuntu-24.04, x64, Node 24)", steps + ("Test additional npm and lock compatibility",)),
+            ("test (macos-26, arm64, Node 26)", steps + clients),
+            ("test (windows-2025, x64, Node 26)", steps + clients),
+            ("native (ubuntu-24.04-arm, arm64)", native),
+            ("native (windows-11-arm, arm64)", native),
+            ("native (macos-26-intel, x64)", native),
+            ("bundle", ("Reproduce reviewed npm and IANA inputs", "Package the committed tree once")),
         ]
-        self.platform_jobs = [job(index, name, ("Verify the installed archive inventory", *steps))
+        self.platform_jobs = [job(index, name, ("Verify the installed archive inventory", *steps) if name.startswith("test (") else steps)
                               for index, (name, steps) in enumerate(required, 1)]
         self.jobs = {1: self.platform_jobs, 2: [self.job]}
         routes = {"commits/" + self.tag: {"sha": self.sha}, "actions/workflows/portability.yml": {"id": 42},
@@ -78,9 +90,16 @@ class PublisherTests(unittest.TestCase):
 
         self.enter_mock("api", side_effect=fake_api)
         self.archive_name = PROJECT + "-" + self.tag + ".zip"
-        self.assets = {self.archive_name: b"tested source fixture"}
+        stem = PROJECT + "-" + self.tag
+        self.assets = {self.archive_name: b"tested source fixture", stem + ".manifest.json": b"manifest",
+                       stem + ".sbom.zip": b"checked components", "SHA256SUMS": b"sums"}
+        self.invocation = f"https://github.com/{self.repo}/actions/runs/{self.run_id}/attempts/2"
+        self.signer = self.repo + "/.github/workflows/portability.yml"
+        self.subject = [{"name": k, "digest": {"sha256": hashlib.sha256(v).hexdigest()}}
+                        for k, v in self.assets.items() if k != "SHA256SUMS"]
         self.bundle = "release-" + self.sha + "-1"
         self.proof = {"GITHUB_SHA": self.sha, "GITHUB_RUN_ID": self.run_id, "BUNDLE": self.bundle,
+                      "SBOM_DIGEST": hashlib.sha256(self.assets[stem + ".sbom.zip"]).hexdigest(),
                       "DIGEST": hashlib.sha256(self.assets[self.archive_name]).hexdigest()}
         self.cli = self.enter_mock("gh", side_effect=self.fake_gh)
         self.publish = self.enter_mock("publish")
@@ -96,6 +115,16 @@ class PublisherTests(unittest.TestCase):
                                     "--exit-status", "--interval", "20"))
             self.run["status"] = "completed"
             return
+        if args[:2] == ("attestation", "verify"):
+            self.assertEqual(Path(args[2]).name, self.archive_name)
+            self.assertEqual(args[3:], ("--repo", self.repo, "--source-digest", self.sha,
+                             "--source-ref", "refs/tags/" + self.tag, "--signer-workflow", self.signer,
+                             "--deny-self-hosted-runners", "--format", "json"))
+            details = {"builder": {"id": "https://github.com/" + self.signer + "@refs/tags/" + self.tag},
+                       "metadata": {"invocationId": self.invocation}}
+            return json.dumps([{"verificationResult": {"statement": {
+                "predicateType": "https://slsa.dev/provenance/v1", "predicate": {"runDetails": details},
+                "subject": self.subject}}}])
         self.assertEqual(args[:6], ("run", "download", self.run_id, "-R", self.repo, "--name"))
         name, flag, destination = args[6:]
         self.assertEqual(flag, "--dir")
@@ -122,7 +151,7 @@ class PublisherTests(unittest.TestCase):
                 self.assertEqual((folder.name, tag, sha), ("assets", self.tag, self.sha))
                 operations = [call.args[:2] for call in self.cli.call_args_list]
                 self.assertEqual(operations, ([("run", "watch")] if status == "in_progress" else []) +
-                                 [("run", "download"), ("run", "download")])
+                                 [("run", "download"), ("run", "download"), ("attestation", "verify")])
 
     def test_publisher_requires_matching_run_identity_before_download(self):
         other = {"full_name": "example/other"}
@@ -165,7 +194,7 @@ class PublisherTests(unittest.TestCase):
     def test_every_platform_phase_is_unique_complete_and_required(self):
         windows = self.platform_jobs[2]
         steps = windows["steps"]
-        self.assertEqual(len(steps), 8)
+        self.assertEqual(len(steps), 10)
         for i, step in enumerate(steps):
             for replacement in ([], [step, step], [dict(step, conclusion="skipped")],
                                 [dict(step, conclusion="failure")], [dict(step, status="in_progress")]):
@@ -176,8 +205,8 @@ class PublisherTests(unittest.TestCase):
     def test_publisher_reads_later_platform_job_pages_and_rejects_an_incomplete_inventory(self):
         endpoint = f"actions/runs/{self.run_id}/attempts/1/jobs?per_page=100"
         first = [{"id": number, "name": f"other {number}"} for number in range(1000, 1100)]
-        self.extra_responses[endpoint] = {"total_count": 104, "jobs": first}
-        self.extra_responses[endpoint + "&page=2"] = {"total_count": 104, "jobs": self.platform_jobs}
+        self.extra_responses[endpoint] = {"total_count": 111, "jobs": first}
+        self.extra_responses[endpoint + "&page=2"] = {"total_count": 111, "jobs": self.platform_jobs}
         self.invoke()
         self.publish.assert_called_once()
         self.publish.reset_mock()
@@ -190,12 +219,39 @@ class PublisherTests(unittest.TestCase):
         for field, value, message in [("GITHUB_SHA", "b" * 40, "receipt"),
                                       ("GITHUB_RUN_ID", "124", "receipt"),
                                       ("BUNDLE", "release-" + "b" * 40 + "-1", "receipt"),
+                                      ("SBOM_DIGEST", "0" * 64, "component archive used"),
                                       ("DIGEST", "0" * 64, "archive used")]:
             with self.subTest(field=field), patch.dict(self.proof, {field: value}):
                 self.publish.reset_mock()
                 with self.assertRaisesRegex(ValueError, message):
                     self.invoke()
                 self.publish.assert_not_called()
+
+
+    def test_check_new_jobs_and_provenance_by_actual_effect(self):
+        for job in self.platform_jobs:
+            for i, step in enumerate(job["steps"]):
+                with self.subTest(job=job["name"], step=step["name"]):
+                    sanitized = [dict(job, steps=job["steps"][:i] + job["steps"][i+1:]) if x is job else x
+                                 for x in self.platform_jobs]
+                    with patch.dict(self.jobs, {1: sanitized}), self.assertRaisesRegex(ValueError, "platform matrix"):
+                        self.invoke()
+        for step in self.job["steps"]:
+            with patch.dict(step, conclusion="skipped"), self.assertRaisesRegex(ValueError, "platform matrix"):
+                self.invoke()
+        for subjects in [self.subject[:-1], [self.subject[0], self.subject[0], self.subject[2]],
+                         [*self.subject, self.subject[-1]],
+                         [dict(item, digest={"sha256": "b" * 64}) for item in self.subject]]:
+            with patch.object(self, "subject", subjects), self.assertRaisesRegex(ValueError, "provenance"):
+                self.invoke()
+        with patch.object(self, "invocation", self.invocation[:-1] + "1"), self.assertRaisesRegex(ValueError, "provenance"):
+            self.invoke()
+        with patch.dict(self.assets, {next(k for k in self.assets if k.endswith(".json")): b"other"}), \
+                self.assertRaisesRegex(ValueError, "provenance"):
+            self.invoke()
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            self.mod.asset_hashes({"assets": [{"name": "a"}] * 2})
+        self.publish.assert_not_called()
 
 
 class OfflineTokensTests(unittest.TestCase):
@@ -235,6 +291,7 @@ class OfflineTokensTests(unittest.TestCase):
             fake.load, fake.__version__ = fetch, "trial"
             fetch.read_file = lambda _: self.fail("remote fallback")
             seen = []
+            wrong_answer = False
 
             def encoding(name):
                 self.assertIn(name, probe.TABLES)
@@ -246,7 +303,14 @@ class OfflineTokensTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Offline cache required"):
                     fetch.read_file("blocked")
                 copy.unlink()
-                return types.SimpleNamespace(encode_ordinary=lambda s: [24912] if s == "hello" else list(s))
+                def encode(value):
+                    if value == "hello<|endoftext|>\uFEFF\r\n\0":
+                        expected = ([15339, 27, 91, 8862, 728, 428, 91, 29, 3305, 319, 188]
+                                    if name == "cl100k_base" else [24912, 27, 91, 419, 1440, 919, 91, 29, 5574, 370, 188])
+                        return expected[:-1] + [189] if wrong_answer else expected
+                    self.assertEqual(value, "Měření 東京½")
+                    return list(value)
+                return types.SimpleNamespace(encode_ordinary=encode)
 
             fake.get_encoding = encoding
             table = (source.name, hashlib.sha256(source.read_bytes()).hexdigest())
@@ -259,6 +323,13 @@ class OfflineTokensTests(unittest.TestCase):
                     probe.main([temp, name, str(text)])
                     show.assert_called_with(len("Měření 東京½"))
                 self.assertEqual(len(seen), 4)
+                wrong_answer = True
+                show.reset_mock()
+                for name in vocabularies:
+                    with self.assertRaisesRegex(SystemExit, "tokenizer-wrong-answer"):
+                        probe.main([temp, name, str(text)])
+                show.assert_not_called()
+                self.assertEqual(len(seen), 7)
                 self.assertTrue(all(not p.parent.exists() for p in seen))
                 self.assertEqual(source.read_bytes(), b"synthetic local vocabulary")
 
@@ -399,6 +470,12 @@ class ReleaseTests(unittest.TestCase):
             tracked = [META, LOCK, *PACKAGES, ".gitattributes", "RELEASE-REVISION", "CHANGELOG.md",
                        TOOL_DIR + "/release-status.mjs", TOOL_DIR + "/build-release.py"]
             tracked.append(TOOL_DIR + "/release-integrity.py")
+            components = runpy.run_path(str(ROOT / ".github/scripts/components.py"))
+            tracked.extend([".github/scripts/components.py", *components["COMPONENT_INPUTS"]])
+            for lockroot in components["ROOTS"]:
+                tracked.extend(lockroot + "/" + name for name in ("package.json", "package-lock.json"))
+            for group in components["PY_TESTS"]:
+                tracked.extend("scripts/mcp-clients/" + group + ext for ext in (".in", ".txt"))
             for item in tracked:
                 target = root / item
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -434,6 +511,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertFalse(list(dest.glob("*.zip")))
             attributes.unlink()
             run(*build, str(base / "bundle"), "--tag", tag, cwd=root)
+            run(sys.executable, ".github/scripts/components.py", str(base / "bundle"), cwd=root)
             output = root / "detached-install"
             stem = PROJECT + "-" + tag
             with zipfile.ZipFile(base / "bundle" / (stem + ".zip")) as archive:
@@ -447,6 +525,29 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(identity["manifestDigest"], "sha256:" + hashlib.sha256(manifest).hexdigest())
             self.assertEqual(identity["verification"]["state"], "match")
             self.assert_published_assets_verified(base / "bundle", tag, identity["commit"], root)
+            source = base / "bundle" / (stem + ".zip")
+            sbom = source.with_suffix(".sbom.zip")
+            with zipfile.ZipFile(sbom) as companion:
+                entries = {name: companion.read(name) for name in companion.namelist()}
+            for i, (name, mutate, reason) in enumerate((
+                ("scripts/agents-sdk/spdx.json", lambda o: o["packages"][-1].update(licenseDeclared="unknown"), "License"),
+                ("scripts/update/cyclonedx.json", lambda o: o["components"][0]["hashes"][0].update(content="a"*128), "Integrity"),
+                ("scripts/mcp-clients/spdx.json", lambda o: o["relationships"].pop(), "graph|relationship"),
+                ("scripts/update/portable-node/cyclonedx.json", lambda o: o["components"].pop(), "count"),
+                ("external.json", lambda o: o["tiktoken"]["o200k_base"].update(sha256="0"*64), "contents"),
+            )):
+                with self.subTest(file=name):
+                    record = json.loads(entries[name])
+                    mutate(record)
+                    changed = components["encode"](record)
+                    index = json.loads(entries["index.json"])
+                    index["sha256"][name] = hashlib.sha256(changed).hexdigest()
+                    mutated = base / f"changed-{i}.zip"
+                    with zipfile.ZipFile(mutated, "w") as archive:
+                        for file, body in {**entries, name: changed, "index.json": components["encode"](index)}.items():
+                            archive.writestr(file, body)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        components["verify"](source, mutated)
             # Even a perfectly self-consistent manifest must not authorize a different blob.
             altered = base / "altered"
             shutil.copytree(base / "bundle", altered)

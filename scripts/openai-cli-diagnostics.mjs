@@ -94,8 +94,10 @@ export async function inspectClients(plan,resolve={},runner){
 }
 
 export async function countPlainText(plan,resolve=selectedCli,runner){
-    check(keys(plan,'text')&&typeof plan.text==='string'&&plan.text.length&&plan.text.isWellFormed()&&
+    check(keys(plan,'text','encoding')&&typeof plan.text==='string'&&plan.text.isWellFormed()&&
         Buffer.byteLength(plan.text)<=1024*1024,'Expected up to 1 MiB of UTF-8 text.');
+    const encoding=plan.encoding===undefined?'o200k_base':plan.encoding;
+    check(['o200k_base','cl100k_base','p50k_base','r50k_base'].includes(encoding),'Unsupported OpenAI CLI encoding.');
     const file=await resolve();
     check(file&&path.isAbsolute(file),'OpenAI CLI unavailable.');
     return offline('isolated',run=>{
@@ -104,8 +106,9 @@ export async function countPlainText(plan,resolve=selectedCli,runner){
         check(v.status===0&&/^openai version (\d+\.\d+\.\d+)$/i.test(v.stdout?.trim()),'OpenAI CLI unconfirmed.');
         const help=call(['tokenizer','count','--help']);
         check(usage(help,/^openai tokenizer count\b[\s\S]*locally[\s\S]*stdin/i,call(['--help'])),'Local tokenizer unconfirmed.');
-        const row=json(call(['tokenizer','count','--encoding','o200k_base','--format','json'],Buffer.from(plan.text)));
-        check(row?.encoding==='o200k_base'&&natural(row.token_count)&&row.token_count>0&&row.input_bytes===Buffer.byteLength(plan.text),
+        const row=json(call(['tokenizer','count','--encoding',encoding,'--format','json'],Buffer.from(plan.text)));
+        check(row?.encoding===encoding&&natural(row.token_count)&&row.token_count<=row.input_bytes&&
+            (row.token_count===0)===(plan.text.length===0)&&row.input_bytes===Buffer.byteLength(plan.text),
             'Unverified local count or inconsistent UTF-8 byte length.');
         return {encoding:row.encoding,scope:'plain-text-only',bytes:row.input_bytes,tokens:row.token_count,
             completeRequestCount:false,includesTools:false,serverRequest:false};

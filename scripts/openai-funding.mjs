@@ -1,4 +1,5 @@
-import { assessDailyRequest,previewBenefits,readBalanceSchema } from './openai-funding-contract.mjs';
+import {sourceEvidence} from './public-contract.mjs';
+import { assessDailyRequest,termIssues,previewBenefits,readBalanceSchema } from './openai-funding-contract.mjs';
 import { billingFailure } from './openai-daybreak.mjs';
 import { exactZonedTime, parseZonedTime } from './openai-json.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -112,6 +113,10 @@ export function fundingReview(input, now = Date.now()) {
     let {estimatedAmount,unit,modelGroup,sharingEligible}=input;
     if(typeof freeOnly!=='boolean'||input.free_only!==undefined)throw Error('Use freeOnly with a boolean value.');
     const check=workload==='platform'?assessDailyRequest(input,now):null;
+    // Historical caller declarations describe arithmetic at that time. A host
+    // decision also considers its own current public evidence.
+    const termWarnings=!check && input[sourceEvidence] && workload==='platform'&&sharingEligible===true?termIssues(input,now):[];
+    if(termWarnings.length)sharingEligible=false;
     const benefits=workload==='platform'?previewBenefits(input.preview??(panel?.offer||panel?.benefit?panel:undefined),scope,now):null;
     if(check){
         if(check.estimatedTokens!=null){estimatedAmount??=check.estimatedTokens;unit??='tokens';}
@@ -261,7 +266,7 @@ export function fundingReview(input, now = Date.now()) {
             warnings.add('legacy-balance-disagrees');
     }
     const daily=currentRows.filter(r=>r.kind==='daily-sharing' && r.modelGroup===modelGroup && r.applicable);
-    const missing=[...(check?.issues??[])];
+    const missing=[...(check?.issues??[]),...termWarnings];
     if(check && daily.some(r=>r.remaining>check.ceiling)) missing.push('allowance-above-group-ceiling');
     if(check && input.expectedFinish!=null){
         const edge=exactZonedTime(input.expectedFinish);
@@ -335,6 +340,12 @@ export async function reviewAtHostTime(input) {
             input={...input,capabilities:explicit?local.filter(t=>explicit.some(e=>
                 e.name===t.name&&e.version===t.version&&e.surface===t.surface)):local};
         }catch{input={...input,capabilities:[]};}
+    }
+    if(input?.workload==='platform'){
+        const {withLifecycle,fundingEvidence}=await import('./openai-watch.mjs');
+        const model=input.request?.model??input.model;
+        const prepared=await withLifecycle({model});
+        input={...input,...fundingEvidence(prepared,model)};
     }
     return fundingReview(input);
 }

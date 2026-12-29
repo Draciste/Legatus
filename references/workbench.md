@@ -516,6 +516,13 @@ Use CLI or file tools when the entire file is needed in one read. The default to
 [Opt-in recovery](continuity.md#recover-by-id) adds a project-scoped API read
 and saves terminal results on disk. Use the launchers to submit API work.
 
+### Count a local input
+
+Run `node scripts/openai-workbench.mjs tokens.local o200k_base README.md`.
+Choose the actual encoding for your model. [Selection and limits](dependencies.md#count-local-text)
+cover the OpenAI tiktoken path, the required gpt-tokenizer backup,
+the independent CLI counter and the distinction from a full API request.
+
 ### Select an MCP protocol
 
 The local `legatus-mcp` server is independent of the OpenAI Docs MCP
@@ -530,6 +537,12 @@ line** on stdio. The result carries `resultType: "complete"` and server
 identity in `_meta`. Inspect `supportedVersions` and `capabilities`, then
 call `tools/list` with the same per-request metadata. You can also start
 directly with `tools/list`. No `initialize` step is needed on this route.
+On this protocol `server/discover` and `tools/list` return `ttlMs: 0`
+and `cacheScope: "private"`. Discover again for the current client.
+Do not reuse tool rights across sessions or send a legacy `ping` here.
+Read `update_status` on the connection that will do the work.
+[Run both client generations](releases.md#exercise-the-packaged-interfaces)
+when changing protocol behavior.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}

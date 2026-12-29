@@ -63,6 +63,11 @@ directly to the OpenAI API, where OpenAI's usage charges may apply.
 
 **Autoupdate.** Notifications are the default. Skip one version or request a reminder without losing notices for future releases. The CLI and MCP share these choices separately for each product and dependency. Legatus can check for new stable releases and newer versions of installed dependencies in the background. Managed installations can opt into verified compatible patch updates and roll back. Dependencies follow their own installation channels. An earlier or later SDK can qualify against its own lockfile and the required operations. [Update guide](references/updates.md)
 
+**Count text offline.** Legatus prefers OpenAI tiktoken with local data.
+If the interpreter, package or dictionary cannot provide a verified count,
+the required gpt-tokenizer backup takes over on the same UTF-8 bytes.
+[Choose an encoding and check the result](references/dependencies.md#count-local-text).
+
 **Plan a request.** Compare eligible processing windows, costs, project
 settings, retention and recovery [before sending](references/planning.md).
 Keep a single context when splitting would change the result. For independent
@@ -113,6 +118,11 @@ also run at the ordinary rate. Check the selected completion window, model,
 service tier, and shared queued input-token limit before submission. Save the
 returned ID to retrieve the result after an interruption.
 See the [deferred work guide](references/deferred-work.md).
+
+**Changing public information.** Check [prices, sharing terms, service tiers,
+limits, API revisions and time zones](references/public-sources.md) before
+relying on a saved plan. A changed reference can affect a particular model,
+route or region. Legatus separates public information from account access.
 
 **Model changes and longer work.** Inspect announced shutdown dates and
 check whether queued work could cross one. Estimate short and long requests
@@ -270,7 +280,10 @@ Product and dependency updates default to notifications. Run `node scripts/opena
 
 ## Install from source
 
-Node.js **22+** and npm are required. A standard Legatus installation in OpenAI Codex
+Use stable **Node.js 22+** and compatible npm. Prefer a current supported LTS.
+On Windows, `doctor` checks whether Node and the filesystem agree on file
+identity. See [runtime choices and repair](references/dependencies.md) if it fails.
+A standard Legatus installation in OpenAI Codex
 also requires both of the following companion tools.
 
 1. Install the [official OpenAI CLI](https://developers.openai.com/api/docs/libraries/openai-cli).
@@ -292,12 +305,16 @@ The core HTTP and SDK paths use their own project credential and also work in
 headless environments or agent hosts without the Platform app.
 
 Install the locked [OpenAI JavaScript and TypeScript SDK](https://github.com/openai/openai-node)
-and check the local interface from the checkout root.
+together with [Ajv](https://github.com/ajv-validator/ajv),
+[saxes](https://github.com/lddubeau/saxes) and
+[gpt-tokenizer](https://github.com/niieani/gpt-tokenizer).
+Run the following commands at the checkout root.
 
 ```text
 npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional
 node scripts/openai-agents.mjs doctor
 node scripts/openai-agents.mjs qualify
+node scripts/openai-workbench.mjs tokens.local o200k_base README.md
 ```
 
 `qualify` uses a synthetic transport. No API key or billable work is needed.
@@ -353,7 +370,8 @@ when `stream` is true. A new Responses request establishes its own stream
 history. Use the same route that owns the stored response.
 
 The PowerShell launchers, buffered API helper, queue and checkpoint inventory
-are also available. Use PowerShell 7.4+ on macOS/Linux or 7.2+ on Windows.
+are also available. Prefer supported PowerShell 7.6 LTS or newer. The
+technical minimum is 7.4 on macOS/Linux and 7.2 on Windows.
 These use the same Node API implementation for SDK calls. On macOS/Linux,
 the launcher reads the scoped environment key. On Windows, the existing
 Credential Manager default is kept and `-CredentialSource Environment` on the
@@ -380,11 +398,14 @@ for updates, offline installation and separate state roots, and
 - [OpenAI Daybreak Defense Factory](references/funding.md#daybreak-defense-factory)
   provides optional on-demand scan status, findings and allowance checks in a
   connected Codex host. Its allowance belongs to the scan service.
-- [OpenAI tiktoken](SKILL.md#token-counts) counts tokens in local text offline
-  when the matching encoding is cached. Legatus uses the API input-count
-  operation to count complete request framing.
+- [OpenAI tiktoken](SKILL.md#token-counts) is the preferred local text
+  counter when Python and the matching dictionary are available. For request
+  framing, use the appropriate API input-count operation.
 - [FFmpeg](https://ffmpeg.org/) supplies the optional local decoding step in
-  `audio.verify`. It is not required for normal recording or synthesis.
+  `audio.verify`. Use [audio.decoder](references/dependencies.md#reuse-a-media-installation)
+  to test an existing installation and optionally its ffprobe companion.
+- [OpenAI Tunnel Client](https://github.com/openai/tunnel-client) is optional
+  for controlled network access. Discovering it never opens a tunnel.
 
 ## Test
 
@@ -420,15 +441,15 @@ separate route table. A passing test name alone cannot establish that its
 assertions cover the intended behavior. Try changing the behavior in an
 isolated copy and check that the corresponding test fails for that reason.
 
-The [CI matrix](.github/workflows/portability.yml) tests one ZIP on Windows,
-macOS and Linux at the minimum supported Node.js version and on Linux with
-the current LTS. It requires PowerShell for checkpoint recovery. The wrappers
-above check Python case identities and PowerShell check counts and milestones.
+The [CI matrix](.github/workflows/portability.yml) qualifies a single source
+ZIP on Windows, macOS and Linux at the Node minimum and on newer releases,
+including a Node 24 and npm 12 trial. It also checks native Linux and Windows
+ARM64 and Intel macOS with a smaller, explicit test set. Isolated official
+MCP clients exercise both protocol generations. The [release guide](references/releases.md)
+covers the component inventory, evidence and publication checks.
 A development run without `--qualify` can skip PowerShell cases when the
 shell is absent. Treat that integration as untested. A startup error, old
 version or timeout needs separate diagnosis.
-The [publisher](references/releases.md) verifies all eight required stages
-on each platform before accepting the archive.
 
 ## Field examples
 

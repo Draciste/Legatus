@@ -24,8 +24,14 @@ function Get-LegatusNode {
     return $node
 }
 
+function Get-LegatusMissingComponents([string]$Directory) {
+    foreach ($name in @('openai','saxes','ajv','gpt-tokenizer')) {
+        if (!(Test-Path -LiteralPath (Join-Path $Directory "node_modules/$name/package.json") -PathType Leaf)) { $name }
+    }
+}
+
 function Test-LegatusSdkInstalled([string]$Directory) {
-    return (Test-Path -LiteralPath (Join-Path $Directory 'node_modules/openai/package.json') -PathType Leaf)
+    return @(Get-LegatusMissingComponents $Directory).Count -eq 0
 }
 
 function Get-LegatusStateRoot {

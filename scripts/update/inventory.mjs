@@ -1,13 +1,54 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, realpath } from 'node:fs/promises';
+import { access, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { describe, npmScript, npmSupport } from './runtime.mjs';
 import { product } from './product.mjs';
 import { compare, json, remoteJson, settings, validVersion } from './core.mjs';
 const exec = promisify(execFile);
 const packageURL = (name) => 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/latest';
+
+const npmLatest = name => data => data?.name===name ? data.version : null;
+const pythonReleases='https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false';
+
+export function stableLine(installed,kind) {
+  const match=typeof installed==='string' && /^(\d+)\.(\d+)\.\d+(?:-[A-Za-z0-9.-]+)?$/.exec(installed);
+  const prefix=match && match[1]+'.'+(kind==='python'?match[2]+'.':'');
+  return v=>Boolean(prefix && validVersion(v) && v.startsWith(prefix));
+}
+
+export function lineVersion(data,installed,kind,platform=process.platform,arch=process.arch) {
+  if(!Array.isArray(data)||!['node','python'].includes(kind))return null;
+  const line=stableLine(installed,kind);
+  const archive={win32:'win-'+arch+'-zip',darwin:'osx-'+arch+'-tar',linux:'linux-'+arch}[platform];
+  let newest=null;
+  for(const entry of data) {
+    if(!entry)continue;
+    let version;
+    if(kind==='node'){
+      if(typeof entry.version!=='string'||!entry.version.startsWith('v')||
+          archive&&(!Array.isArray(entry.files)||!entry.files.includes(archive))) continue;
+      version=entry.version.slice(1);
+    }else{
+      if(entry.is_published!==true||entry.pre_release!==false||entry.version!==3||
+          typeof entry.name!=='string'||!entry.name.startsWith('Python '))continue;
+      version=entry.name.slice(7);
+    }
+    if(line(version) && (!newest||compare(version,newest)>0))newest=version;
+  }
+  return newest;
+}
+
+export function stableRelease(release) {
+  if (release?.prerelease !== false || release?.draft !== false ||
+      typeof release.tag_name !== 'string') return null;
+  const version=release.tag_name.replace(/^v/,'');
+  return validVersion(version)?version:null;
+}
 
 async function upstream(url, field, valid) {
   try {
@@ -30,7 +71,11 @@ async function npmRows(directory, available) {
           const file = path.join(directory, 'node_modules', name, 'package.json');
           let installed;
           try {
-            installed = (await json(file, null))?.version ?? null;
+            const pkg=await json(file,null);
+            if(pkg && (pkg.name!==name || !versionText(pkg.version) ||
+               path.relative(path.dirname(file),await realpath(path.dirname(file))) ||
+               path.relative(file,await realpath(file)))) throw Error('Package location or identity differs from the runtime lock.');
+            installed = pkg?.version ?? null;
           } catch (e) {
             return {
               name,
@@ -43,7 +88,7 @@ async function npmRows(directory, available) {
               diagnostic: e.message
             };
           }
-          const upstream = installed ? await available(packageURL(name), (x) => x.version) : { latest: null };
+          const upstream = installed ? await available(packageURL(name), npmLatest(name)) : { latest: null };
           return {
             name,
             owner: 'project lockfile',
@@ -74,12 +119,27 @@ export async function selectedCompanion(name){
   if(name!=='codex'&&name!=='tunnel-client')throw Error('Unknown optional client.');
   return binary(name);
 }
-async function binary(name) {
+// Keep a venv's symlink path. Resolving bin/python3 to the base interpreter
+// can select a different installation even with an otherwise correct PATH.
+export async function selectedPython() {
+  const preferred=await doctorFile('OpenAI-Tiktoken/.venv/Scripts/python.exe');
+  const override=process.env.LEGATUS_UPDATE_PYTHON;
+  const interpreter=override || preferred ||
+    (await binary(process.platform==='win32'?'python':'python3',false));
+  const selected=override?'explicit':preferred?'user-venv':'PATH';
+  const fallback=preferred ? path.resolve(path.dirname(preferred),'../../encodings') : path.join(tmpdir(),'data-gym-cache');
+  const cache=process.env.TIKTOKEN_CACHE_DIR ?? process.env.DATA_GYM_CACHE_DIR ?? fallback;
+  const valid=p=>Boolean(p&&path.isAbsolute(p)&&
+    (process.platform!=='win32' || /^[A-Za-z]:[\\/]/.test(p) && !/\\Microsoft\\WindowsApps\\/i.test(p)));
+  return {interpreter:valid(interpreter)?interpreter:null,preferred,selected,cache:valid(cache)?cache:null};
+}
+async function binary(name,resolve = true) {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute)) {
     const file = path.join(dir, process.platform === 'win32' ? name + '.exe' : name);
     try {
-      await access(file);
-      return await realpath(file);
+      await access(file,constants.X_OK);
+      if(!(await stat(file)).isFile())continue;
+      return resolve ? await realpath(file) : file;
     } catch {
       /* try next directory */
     }
@@ -99,9 +159,6 @@ async function output(file, args, probeEnv = {}) {
     env: { ...env, ...probeEnv, OPENAI_CLI_NO_UPDATE_CHECK: '1', OPENAI_CLI_NO_AUTO_UPDATE: '1' }
   });
   return result.stdout.trim();
-}
-function semver(text) {
-  return text?.match(/(?:^|[^0-9])v?(\d+\.\d+\.\d+)(?:$|[^.0-9])/i)?.[1] ?? null;
 }
 export function versionText(value) {
   return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9.+_:-]{0,95}$/.test(value) ? value : null;
@@ -149,8 +206,8 @@ async function npmTool(name, bin, extra = []) {
     candidates.push(path.join(dir, 'node_modules', name), path.join(dir, '../lib/node_modules', name));
   }
   for (const dir of candidates.filter((d) => d && path.isAbsolute(d))) {
-    const pkg = await json(path.join(dir, 'package.json'), null);
-    if (pkg?.name === name)
+    const pkg = await json(path.join(dir, 'package.json'), null).catch(()=>null);
+    if (pkg?.name === name && versionText(pkg.version))
       return {
         source: dir,
         installed: pkg.version,
@@ -168,8 +225,9 @@ const host = (name, owner, required) => ({
   installed: null,
   latest: null
 });
-export async function dependencies(ctx, {now = Date.now(), force = false, prior = {}, sources = {}} = {}) {
+export async function dependencies(ctx, {now = Date.now(), force = false, prior = {}, sources = {}, offline=false} = {}) {
   async function observe(key, read, valid = () => true) {
+    if (offline) return {latest:null};
     const cached = prior[key];
     if (cached?.until > now && (cached.value?.diagnostic || valid(cached.value?.latest)) && (!force || cached.value?.rateLimited)) {
       sources[key] = cached;
@@ -185,30 +243,29 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     rows = await npmRows(runtime, available);
   const versions = await available(
     'https://nodejs.org/dist/index.json',
-    (data) =>
-      data
-        .find((x) => x.version.startsWith('v' + process.versions.node.split('.')[0] + '.'))
-        ?.version.slice(1) ?? null
+    data=>lineVersion(data,process.versions.node,'node'),
+    stableLine(process.versions.node,'node')
   );
   rows.push({
     name: 'Node.js',
-    installed: process.versions.node,
+    installed: process.versions.node, libuv:process.versions.uv, platform:process.platform, arch:process.arch,
     minimum: product.minimum,
     source: process.execPath,
-    owner: 'runtime installation channel',
+    owner: 'runtime installation channel', reference:'stable releases in the active major and archive family',
     ...versions
   });
   if (product.name === 'Legatus') {
     for (const [name, repo, req] of [
       ['openai', 'openai/openai-cli', true],
-      ['codex-security', 'openai/codex-security', false],
+      ['codex', null, false],
+      ['codex-security', null, false],
       ['tunnel-client', 'openai/tunnel-client', false]
     ]) {
       const active=name==='openai'?await doctorFile('OpenAI-CLI/bin/openai.exe'):null;
       const pathFile=await binary(name);
       const file=active??pathFile;
       const row = {
-        name: name === 'openai' ? 'OpenAI CLI' : name,
+        name: name === 'openai' ? 'OpenAI CLI' : name==='codex'?'Codex CLI':name,
         owner: active?'OpenAI-CLI user installation':'selected executable on PATH',
         ...(active && pathFile && active.toLowerCase()!==pathFile.toLowerCase()?{alternateOnPath:pathFile}:{}),
         required: req,
@@ -219,32 +276,47 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
       if (file) {
         try {
           const banner = await output(file, ['--version']);
-          if (name !== 'openai' || /^openai version /i.test(banner)) row.installed = semver(banner);
-          else row.diagnostic = 'Another executable named openai; official CLI version unconfirmed';
+          const pattern = name==='openai' ? /^openai version (\d+\.\d+\.\d+)$/i
+            : name==='codex' ? /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/
+            : name==='codex-security' ? /^(?:codex-security(?: version)? )?v?(\d+\.\d+\.\d+)$/i
+            : /^(?:tunnel-client(?: version)? )?v?(\d+\.\d+\.\d+)(?:\s+\([^)]+\))?$/i;
+          row.installed = banner.match(pattern)?.[1]??null;
+          if (!row.installed) row.diagnostic = 'Unrecognized '+name+' version banner. Check the selected executable.';
         } catch (e) {
           row.diagnostic = 'Version unavailable: ' + (e.code ?? 'unknown');
         }
         if (row.installed)
           Object.assign(
             row,
-            await available('https://api.github.com/repos/' + repo + '/releases/latest', (r) =>
-              semver(r.tag_name)
-            )
+            !repo ? await available(packageURL('@openai/'+name), npmLatest('@openai/'+name)) :
+            await available('https://api.github.com/repos/' + repo + '/releases/latest', stableRelease)
           );
       } else {
-        const pkg = name === 'codex-security' ? await npmTool('@openai/codex-security', name) : null;
+        const pkg = !repo ? await npmTool('@openai/'+name, name) : null;
         if (pkg)
-          Object.assign(row, pkg, await available(packageURL('@openai/codex-security'), (p) => p.version));
+          Object.assign(row, pkg, {probe:'package metadata only'}, await available(packageURL('@openai/'+name), npmLatest('@openai/'+name)));
         else row.presence = 'not found on PATH; other client or WSL routes may exist';
       }
       rows.push(row);
     }
-    const tokenizer=await doctorFile('OpenAI-Tiktoken/.venv/Scripts/python.exe');
-    const interpreter =
-      process.env.LEGATUS_UPDATE_PYTHON || tokenizer ||
-      (await binary(process.platform === 'win32' ? 'python' : 'python3'));
+    // A background check can inspect the resolved file. Run a known input
+    // only on explicit refresh or with a matching user-specified file digest.
+    const {decoderInfo}=await import('./audio-decoder.mjs');
+    const info=await decoderInfo({probe:force});
+    const media={...host('FFmpeg','host media installation',false),
+      source:info.source??null, installed:info.version??null, presence:info.state,
+      evidence:info, purpose:'audio.verify with decode enabled', maintenance:'host package manager'};
+    if(info.state==='verified-sample' && info.version && /-(?:essentials|full)_build-www\.gyan\.dev$/.test(info.build)){
+      media.versionFamily='Gyan stable Windows';
+      Object.assign(media,await available('https://api.github.com/repos/GyanD/codexffmpeg/releases/latest',
+        r=>!r.draft&&!r.prerelease&&/^v?\d{1,6}\.\d{1,6}(?:\.\d{1,6})?$/.test(r.tag_name)
+          ? r.tag_name.replace(/^v/,'') : null, v=>typeof v==='string'&&/^\d{1,6}\.\d{1,6}(?:\.\d{1,6})?$/.test(v)));
+    }
+    rows.push(media);
+    const {interpreter,preferred:tokenizer,selected}=await selectedPython();
+    const python={...host('Python','selected Python environment',false),source:interpreter,selection:selected};
     const py = {
-      name: 'tiktoken',
+      name: 'tiktoken', selection: selected,
       owner: tokenizer && interpreter===tokenizer?'OpenAI-Tiktoken user installation':'selected Python environment',
       ...(tokenizer && tokenizer!==interpreter?{doctorInterpreter:tokenizer,selection:'explicit-override'}:{}),
       probe: 'isolated distribution metadata, not tokenizer execution',
@@ -256,21 +328,33 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     };
     if (interpreter && path.isAbsolute(interpreter) && !/\\Microsoft\\WindowsApps\\/i.test(interpreter)) {
       try {
-        py.installed =
-          (await output(interpreter, [
-            '-I',
-            '-c',
-            "import importlib.metadata as m; print(next((d.version for d in m.distributions(name='tiktoken')), ''))"
-          ])) || null;
+        const result = JSON.parse(await output(interpreter, ['-I','-B','-c',
+          'import importlib.metadata as m,json,sys,sysconfig; d=next(iter(m.distributions(name="tiktoken")),None); '+
+          'print(json.dumps(dict(program=sys.executable,platform=sysconfig.get_platform(),implementation=sys.implementation.name,version=".".join(map(str,sys.version_info[:3])), '+
+          'release=sys.version_info.releaselevel,tiktoken=d.version if d else None,package=str(d.locate_file("tiktoken")) if d else None)))']));
+        if(!validVersion(result.version)||!path.isAbsolute(result.program)) throw Error('Invalid interpreter evidence');
+        Object.assign(python,{installed:result.version, executable:result.program, platform:result.platform, channel:result.release,
+          implementation:result.implementation});
+        if(result.implementation==='cpython' && result.release==='final')
+          Object.assign(python,{reference:'published CPython source releases in the selected minor line, check the installation owner for builds'},
+            await available(pythonReleases, data=>lineVersion(data,python.installed,'python'),stableLine(python.installed,'python')));
+        py.installed = versionText(result.tiktoken);
+        py.package = py.installed?result.package:null;
         if (py.installed)
-          Object.assign(py, await available('https://pypi.org/pypi/tiktoken/json', (v) => v.info.version, value => /^\d{1,8}(?:\.\d{1,8}){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?$/.test(value ?? '')));
+          Object.assign(py, await available('https://pypi.org/pypi/tiktoken/json', (v) => v.info?.name==='tiktoken'?v.info.version:null, value => /^\d{1,8}(?:\.\d{1,8}){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?$/.test(value ?? '')));
         else py.presence = 'absent in selected environment';
       } catch {
-        py.presence = 'interpreter unavailable';
+        python.presence = py.presence = 'interpreter unavailable';
       }
     } else py.presence = 'no selected interpreter';
+    // Describe the tested wheel gap without inferring the interpreter's architecture from Node.
+    if(python.platform==='win-arm64'||(!python.platform&&process.platform==='win32'&&process.arch==='arm64')){
+      py.platformNote='tiktoken 0.14.0 has no win_arm64 wheel on PyPI. Check the selected interpreter and current wheels. A working local build remains usable.';
+    }
+    if(!py.installed || py.platformNote)
+      py.alternatives='tokens.local uses required gpt-tokenizer when necessary. cli.tokens is separate for matching encodings up to 1 MiB.';
     rows.push(
-      py,
+      python, py,
       host('OpenAI Developers / OpenAI Platform', 'Codex plugin manager', true),
       host('Daybreak Defense Factory', 'Codex plugin manager', false),
       host('OpenAI Plugin Eval', 'Codex plugin manager (optional static review)', false)
@@ -312,23 +396,15 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
       Object.assign(native, detected, await available(packageURL('chrome-devtools-mcp'), (v) => v.version));
     rows.push(native);
   }
-  const npmNames = [
-    path.join(path.dirname(process.execPath), 'node_modules/npm/package.json'),
-    path.join(path.dirname(process.execPath), '../lib/node_modules/npm/package.json'),
-    path.join(path.dirname(process.execPath), '../share/nodejs/npm/package.json')
-  ];
   const npmRow = host('npm', 'Node.js installation channel', true);
-  for (const name of npmNames) {
-    const pkg = await json(name, null);
-    if (pkg?.name === 'npm') {
-      Object.assign(
-        npmRow,
-        { installed: pkg.version, source: name, presence: 'installed' },
-        await available(packageURL('npm'), (p) => p.version)
-      );
-      break;
-    }
-  }
+  try {
+    const script=await npmScript(), name=path.resolve(path.dirname(script),'../package.json');
+    const pkg=await json(name);
+    if(pkg?.name!=='npm' || !validVersion(pkg.version)) throw Error('Unexpected npm package.');
+    Object.assign(npmRow,{installed:pkg.version,source:name,script,presence:'installed',engine:pkg.engines?.node,
+      engineSupport:await npmSupport(pkg.engines?.node)},
+      await available(packageURL('npm'), npmLatest('npm')));
+  } catch { npmRow.presence='No usable npm-cli.js and version metadata in the selected locations.'; }
   rows.push(npmRow);
   if (product.name === 'Legatus') {
     const shell = await binary('pwsh');
@@ -342,17 +418,36 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     };
     if (shell) {
       try {
-        row.installed = semver(await output(shell, ['--version']));
+        const observed=JSON.parse(await output(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',
+          '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); @{version=$PSVersionTable.PSVersion.ToString();'+
+          'edition=$PSVersionTable.PSEdition;executable=[Environment]::ProcessPath} | ConvertTo-Json -Compress']));
+        if(observed.edition!=='Core' || !path.isAbsolute(observed.executable) || !versionText(observed.version))
+          throw Error('Insufficient PowerShell evidence.');
+        Object.assign(row,{installed:observed.version,edition:observed.edition,executable:observed.executable});
       } catch {
         row.diagnostic = 'Cannot read PowerShell version';
       }
       const state = process.env.LEGATUS_STATE_DIR;
       try {
         const selected = JSON.parse(await output(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-          '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $env:LEGATUS_SELECTOR -ManifestDirectory $env:LEGATUS_MANIFEST -ResolveSelected | ConvertTo-Json -Compress'],
+          '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference="Stop";'+
+          '$s=& $env:LEGATUS_SELECTOR -ManifestDirectory $env:LEGATUS_MANIFEST -ResolveSelected; '+
+          '. (Join-Path (Split-Path -LiteralPath $env:LEGATUS_SELECTOR) OpenAiPlatform.ps1);'+
+          '@{Runtime=$s.Runtime;Node=(Get-LegatusNode)} | ConvertTo-Json -Compress'],
         { LEGATUS_SELECTOR: path.join(ctx.root, 'scripts', 'Get-OpenAiRuntime.ps1'), LEGATUS_MANIFEST: runtime,
+          ...(process.env.LEGATUS_NODE_EXECUTABLE ? {LEGATUS_NODE_EXECUTABLE:process.env.LEGATUS_NODE_EXECUTABLE}:{}),
           ...(state ? { LEGATUS_STATE_DIR: state } : {}) }));
         if (!path.isAbsolute(selected.Runtime)) throw Error('SDK selector returned no path');
+        row.sdkRoot=selected.Runtime;
+        row.selectedNode=selected.Node;
+        if(offline && path.isAbsolute(selected.Node)) {
+          try {
+            const actual=JSON.parse(await output(selected.Node,['-p',
+              'JSON.stringify({node:process.versions.node,libuv:process.versions.uv,executable:process.execPath,arch:process.arch})']));
+            if(!validVersion(actual.node)||!path.isAbsolute(actual.executable))throw Error('Insufficient node evidence.');
+            row.nodeProbe={...actual,state:'observed',sameExecutable:!path.relative(actual.executable,process.execPath)};
+          } catch { row.nodeProbe={state:'unverified'}; }
+        }
         const packages = await npmRows(selected.Runtime, async () => ({ latest: null }));
         for (const sdk of rows.filter(dep => dep.owner === 'project lockfile')) {
           const observed = packages.find(dep => dep.name === sdk.name);
@@ -366,9 +461,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
       }
       Object.assign(
         row,
-        await available('https://api.github.com/repos/PowerShell/PowerShell/releases/latest', (r) =>
-          semver(r.tag_name)
-        )
+        await available('https://api.github.com/repos/PowerShell/PowerShell/releases/latest', stableRelease)
       );
     } else row.presence = 'absent on PATH';
     rows.push(row);
@@ -380,6 +473,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
     if (validVersion(row.latest) && validVersion(row.installed))
       row.newer = compare(row.latest, row.installed) > 0;
     annotateVersions(row);
+    describe(row);
   }
   return rows;
 }
@@ -387,7 +481,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
 // This module also runs in the standalone updater, outside the installed SDK.
 export const inventoryNames = product.name === 'Legatus'
   ? ['OpenAI Developers / OpenAI Platform', 'Daybreak Defense Factory', 'OpenAI Plugin Eval',
-    'OpenAI CLI', 'codex-security', 'tunnel-client', 'PowerShell', 'tiktoken', 'npm']
+    'OpenAI CLI', 'Codex CLI', 'codex-security', 'tunnel-client', 'PowerShell', 'Python', 'tiktoken', 'npm', 'FFmpeg']
   : ['Microsoft Playwright Extension', 'uBlock', 'chrome-devtools-mcp', 'npm'];
 export const inventorySource = file => file ? createHash('sha256').update(file).digest('hex') : null;
 
@@ -402,6 +496,14 @@ export function hostFreshness(value, now = Date.now()) {
   return now - stamp >= 7 * 86400000 ? 'stale' : 'fresh';
 }
 
+// A host report can describe a connected agent separately from a local
+// installation. It never authenticates an account or authorizes a request.
+export function hostObservation(host, now = Date.now()) {
+  const freshness = hostFreshness(host.observedAt, now);
+  const agentSignal = freshness !== 'fresh' || typeof host.agentAvailable !== 'boolean'
+    ? 'unknown' : host.agentAvailable ? 'reported-available' : 'reported-unavailable';
+  return { ...host, freshness, agentSignal };
+}
 export function applyHostInventory(rows, snapshot, supplied, now = Date.now()) {
   if (
     !Array.isArray(snapshot?.components) ||
@@ -420,13 +522,16 @@ export function applyHostInventory(rows, snapshot, supplied, now = Date.now()) {
     if (entry.present !== true && entry.present !== false)
       throw Error('Host inventory needs an explicit present boolean');
     // Keep direct observations; the host can use a different profile or installation.
-    row.host = {
+    if (Object.hasOwn(entry,'agentAvailable') && typeof entry.agentAvailable !== 'boolean')
+      throw Error('Host inventory agentAvailable must be a boolean when supplied');
+    row.host = hostObservation({
       observedAt: snapshot.observedAt,
+      ...(Object.hasOwn(entry,'agentAvailable') && {agentAvailable: entry.agentAvailable}),
       sourceId: inventorySource(supplied),
       present: entry.present,
       installed: entry.present ? versionText(entry.installed) : null,
       latest: entry.present ? versionText(entry.latest) : null
-    };
+    }, now);
     if (row.host.installed && row.host.latest)
       row.host.newer = hostNewer(row.host.latest, row.host.installed);
   }

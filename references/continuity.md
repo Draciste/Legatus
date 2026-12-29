@@ -391,7 +391,8 @@ audio paths use the process working directory. Use a regular file up to
 64 MiB with `pcm` (24 kHz mono signed 16-bit little-endian), `wav`, `mp3`,
 `aac`, `opus` or `flac`. Without `decode` a successful check means
 `structure-only`. With `decode: true` the same bytes go to a local FFmpeg
-through a pipe. Use a trusted executable on PATH or set the absolute
+through a pipe. [Test the decoder](dependencies.md#reuse-a-media-installation)
+separately with `audio.decoder`. Use a trusted executable on PATH or set the absolute
 `LEGATUS_FFMPEG_EXECUTABLE` in the process environment. The JSON cannot
 choose a command. Inspect `playback.state`. A missing decoder, decode
 failure, 30-second limit or 256 MiB decoded output limit prevents a

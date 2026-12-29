@@ -224,6 +224,12 @@ on a private JSON file. Use the same binary and account as the planned job.
   warnings or a missing credential. `profile` lets the selected CLI inspect
   local settings. Neither mode establishes live access.
 - `cli.tokens` with `{"text":"Dobrý den."}` counts UTF-8 plain text locally.
+  Set `encoding` to `o200k_base` (default), `cl100k_base`, `p50k_base`
+  or `r50k_base`. The 1 MiB cap applies to the UTF-8 bytes of `text`.
+  `cli.tokens` uses the official OpenAI CLI. An executable supplied by a
+  Python package can have the same name and different commands.
+  For up to 32 MiB use [tokens.local](dependencies.md#count-local-text)
+  with one of its three supported encodings.
   Compare input bytes, encoding and count. Measure full requests with their
   model and tools separately. For `inventory.review` supply the version 1
   `report`, its real `exitCode` and independently expected `projects` and

@@ -30,7 +30,11 @@ when a prior approval or a handoff conflicts with current evidence.
 ## Choose the local entry
 
 For updates or a version mismatch, [check the installation and the public release](references/releases.md). The direct Node runtime and the SDK selected by PowerShell can be inspected separately.
-For fresh dependency observations run `update check --fresh --only dependencies`.
+For local diagnosis use `update inspect`. For current public evidence use
+`update check --fresh --only dependencies`. Distinguish the [installed
+runtime](references/dependencies.md), connected client, account access
+and remaining credits. If file identities disagree, check the selected
+Node and target volume before retrying any work.
 `update_status` reports recorded versions and their observation times.
 When `clientObservation.reconnectRequired` is true, preserve pending
 results and reconnect before relying on new features. Check the actual
@@ -197,6 +201,12 @@ progress separately using the original API ID.
 
 ## Check changing API contracts
 
+[Reference changes](references/public-sources.md) can affect price, a service
+tier, rate limits, daily eligibility or the correct UTC instant. Read
+`publicSources` in update status with the observation times. Recheck
+plans that reach a shutdown or cross the reviewed terms window.
+
+
 - For model selection or a long queue, inspect `models.retrieve` or `models.list`
   and `receipt.modelLifecycle`. Revisit material changes on recovery. Use the
   exact model and a zoned finish estimate for [planning](references/workbench.md#planning-with-model-and-price-observations).
@@ -258,7 +268,8 @@ A failed assessment never authorizes a retry. See [review exercises](references/
 
 ## Buffered API calls
 
-Use the [PowerShell helper](scripts/openai-api.ps1) with PowerShell 7.4+
+For new setups prefer supported PowerShell 7.6 LTS or newer. The
+[PowerShell helper](scripts/openai-api.ps1) requires PowerShell 7.4+
 on Linux/macOS or 7.2+ on Windows. In the examples, set `$helper` to its absolute path. Use `&` to
 invoke it, and start a fresh `pwsh` after upgrading the helper if your current
 process has loaded a previous version of its compiled types.
@@ -481,8 +492,17 @@ for the native diagnostic fallback and interpretation. Completed Responses
 report actual usage and cache details. Project billing records determine charges
 and credit application.
 
-For optional local counts, use a Python venv with `tiktoken` and a prepared
-encoding cache. The example uses the Windows-installed venv under
+For plain text use `node scripts/openai-workbench.mjs tokens.local ENCODING FILE`.
+Choose `o200k_base`, `cl100k_base` or `o200k_harmony`. Use `-` for piped UTF-8.
+The offline limit is 32 MiB. Keep the text whole. Read `source`, `tokens`,
+`bytes` and `fallbackReason` when present. OpenAI tiktoken is preferred.
+If unavailable or unverifiable, the required gpt-tokenizer backup uses
+the same input. For an independent count with the official OpenAI CLI,
+use `cli.tokens` up to 1 MiB with a supported encoding. See
+[selection and limitations](references/dependencies.md#count-local-text).
+
+To check **tiktoken alone**, use a Python venv and a prepared encoding
+cache. The example uses the Windows-installed venv under
 `%LOCALAPPDATA%\Programs\OpenAI-Tiktoken`. On Linux/macOS, point it to the
 chosen venv's `bin/python` and the actual encoding cache. Set
 `LEGATUS_UPDATE_PYTHON` to that interpreter's absolute path so dependency
@@ -507,6 +527,11 @@ $count
 ```
 
 ## Optional integrations
+
+Use `node scripts/openai-workbench.mjs audio.decoder` for a local FFmpeg
+sample and optional ffprobe check. For a received file use `audio.verify`
+with `decode: true` and examine the actual decode result.
+[Media selection](references/dependencies.md#reuse-a-media-installation)
 
 **Optional Plugin Eval.** Use `plugin-eval:evaluate-skill` or
 `plugin-eval:evaluate-plugin` for a local static review when installed. Its

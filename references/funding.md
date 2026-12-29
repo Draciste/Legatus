@@ -9,6 +9,10 @@ token allowance and an explicit estimate are all needed. Check again
 after 00:00 UTC. An estimated fit cannot guarantee free execution.
 Use [recorded costs](operations.md) separately from credit evidence.
 
+For current terms check [public observations](public-sources.md).
+A changed sharing rule or an expired review can leave eligibility
+unresolved even with a recently observed balance.
+
 ## Test the intended request against a daily allowance
 
 This synthetic example is for a clock at 10:01 UTC on 28 December.

@@ -234,7 +234,7 @@ function Remove-LocalApiBatchSnapshot {
 }
 
 function Invoke-LocalApiReadinessProbe {
-    param([string]$Executable, [string[]]$Arguments, [string]$Expected, [switch]$Tokenizer)
+    param([string]$Executable, [string[]]$Arguments, [string]$Expected, [switch]$Tokenizer, [switch]$LocalCount)
     if (!$Executable -or !(Test-Path -LiteralPath $Executable -PathType Leaf)) { return [pscustomobject]@{ status = 'missing' } }
     $start = [Diagnostics.ProcessStartInfo]::new($Executable)
     $start.WorkingDirectory = if ($nativeHome) { $nativeHome } else { $PSScriptRoot }
@@ -256,11 +256,21 @@ function Invoke-LocalApiReadinessProbe {
         $result = Read-LocalApiResult $pending $budget.Token
         $match = [regex]::Match($result.Output.Trim(), $Expected)
         if ($result.ExitCode -eq 0 -and $match.Success) {
+            if ($LocalCount) {
+                return [pscustomobject]@{
+                    status = 'passed'
+                    source = $match.Groups['source'].Value
+                    version = $match.Groups['version'].Value
+                    selection = $match.Groups['selection'].Value
+                    installation = $match.Groups['installation'].Value
+                    fallbackReason = $match.Groups['reason'].Value
+                }
+            }
             return [pscustomobject]@{ status = 'passed'; version = $match.Groups['version'].Value }
         }
         if ($Tokenizer) {
             $reason = $capture.Snapshot($true).Item1
-            if ($reason -and $reason.Trim() -cin 'tokenizer-cache-corrupt','tokenizer-cache-missing','tokenizer-wrong-answer') {
+            if ($reason -and $reason.Trim() -cin 'tokenizer-cache-corrupt','tokenizer-cache-missing','tokenizer-wrong-answer','tokenizer-import-unavailable') {
                 return [pscustomobject]@{ status = 'failed'; exitCode = $result.ExitCode; reason = $reason.Trim() }
             }
         }
@@ -286,12 +296,17 @@ function Test-LocalApiReadiness {
             Add-Type -LiteralPath (Join-Path $PSScriptRoot 'OpenAiLocalTransport.cs')
         }
     } finally { [Threading.Monitor]::Exit($lock) }
+    $selectedNode = try { Get-LegatusNode } catch { $null }
+    $countPattern = '\A(?<source>tiktoken|gpt-tokenizer) (?<version>[\w.+-]+) (?<selection>explicit|user-venv|PATH) (?<installation>primary|(?:direct|legacy|versioned)-locked) (?<reason>none|tokenizer-[a-z-]+)\z'
+    $localCount = Invoke-LocalApiReadinessProbe $selectedNode @((Join-Path $PSScriptRoot 'openai-tokens.mjs'), '--probe') $countPattern -LocalCount
     if (!$IsWindows) {
         return [pscustomobject]@{
-            scope = 'offline executable checks'
+            scope = 'offline executable checks and the selected local o200k_base route'
+            tokenizerLocal = $localCount
+            tokenizerEnvironment = 'tokenizerLocal uses tokens.local selection. tokenizerO200kBase only checks the Windows private venv.'
             cli = Invoke-LocalApiReadinessProbe $openAiCli @('--version') '\Aopenai version (?<version>[A-Za-z0-9.+-]+)\z'
             node = Invoke-LocalApiReadinessProbe (Find-LegatusProgram 'node') @('--version') '\Av(?<version>\d+\.\d+\.\d+)\z'
-            tokenizerO200kBase = [pscustomobject]@{ status = 'missing' }
+            tokenizerO200kBase = [pscustomobject]@{ status = 'not-applicable' }
             codexSecurityWindowsBuild = $false
         }
     }
@@ -302,8 +317,9 @@ function Test-LocalApiReadiness {
     } else { [pscustomobject]@{ status = 'unavailable'; reason = 'LocalApplicationData unavailable' } }
     $nodeProbe = Invoke-LocalApiReadinessProbe $node @('--version') '\Av(?<version>\d+\.\d+\.\d+)\z'
     [pscustomobject]@{
-        scope = 'offline executable checks, build entrypoints and one cached tokenizer known answer'
-        tokenizerEnvironment = 'OpenAI-Tiktoken private venv (independent of update inventory)'
+        scope = 'offline executable checks, build entrypoints and o200k_base known answers'
+        tokenizerLocal = $localCount
+        tokenizerEnvironment = 'tokenizerLocal uses tokens.local selection. tokenizerO200kBase checks the separate OpenAI-Tiktoken private venv.'
         cli = Invoke-LocalApiReadinessProbe $openAiCli @('--version') '\Aopenai version (?<version>[A-Za-z0-9.+-]+)\z'
         node = $nodeProbe
         tokenizerO200kBase = $tokenProbe

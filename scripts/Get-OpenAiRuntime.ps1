@@ -39,7 +39,10 @@ if ($ResolveSelected) {
         (Get-FileHash -LiteralPath $runtimeLock).Hash -ne $hash) {
         throw 'The SDK runtime is missing or its lock differs. See the runtime-maintenance guide.'
     }
-    if (!(Test-LegatusSdkInstalled $target)) { throw 'The optional Agents API runtime is missing. See references/agents-api.md.' }
+    $missing = @(Get-LegatusMissingComponents $target)
+    if ($missing.Count) {
+        throw "The required Agents API runtime is missing $($missing -join ', '). Repair it using references/agents-api.md."
+    }
 }
 
 [pscustomobject]@{ Root = $root; Runtime = $target; Version = $version; Hash = $hash;

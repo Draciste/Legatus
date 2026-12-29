@@ -10,7 +10,7 @@ import {portableVerifier,run} from './update/process.mjs';
 export async function inspectPins(load=name=>readFile(new URL('update/'+name,import.meta.url))) {
     const pkg=await load('portable-node/package.json');
     const lock=await load('portable-node/package-lock.json');
-    const {node}=JSON.parse(await load('verifier-files.json'));
+    const {node,libraries}=JSON.parse(await load('verifier-files.json'));
     assert.equal(digest(pkg),node.manifest);
     assert.equal(digest(lock),node.lock);
     const pins=JSON.parse(pkg).optionalDependencies;
@@ -37,6 +37,25 @@ export async function inspectPins(load=name=>readFile(new URL('update/'+name,imp
     assert.equal(new Set(Object.values(pins)).size,1);
     const version=pins[names[0]];
     assert.ok(isCurrentVerifier(version));
+    const api=await load('package.json');
+    const libs=await load('package-lock.json');
+    assert.equal(digest(api),libraries.manifest,'Stale verifier manifest');
+    assert.equal(digest(libs),libraries.lock,'Stale verifier lock');
+    const pinned=JSON.parse(api).dependencies;
+    const entries=JSON.parse(libs).packages;
+    assert.deepEqual(entries[''].dependencies,pinned);
+    assert.deepEqual(Object.keys(entries).sort(),['',...Object.keys(libraries.packages).map(k=>'node_modules/'+k).sort()]);
+    for(const [name,item] of Object.entries(libraries.packages)){
+        assert.match(name,/^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/);
+        assert.ok(!name.includes('..'));
+        const row=entries['node_modules/'+name];
+        const archive='https://registry.npmjs.org/'+name+'/-/'+name.split('/').pop()+'-'+row.version+'.tgz';
+        assert.equal(row.resolved,archive);
+        assert.match(row.integrity,/^sha512-[A-Za-z0-9+/]{86}==$/);
+        assert.match(item.sha256,/^[a-f0-9]{64}$/);
+        assert.ok(Number.isSafeInteger(item.files)&&item.files>0&&Number.isSafeInteger(item.size)&&item.size>0);
+    }
+    for(const [name,declared] of Object.entries(pinned))assert.equal(entries['node_modules/'+name].version,declared);
     return version;
 }
 

@@ -1,0 +1,167 @@
+{
+  "files": {
+    "cjs/BytePairEncodingCore.js": {
+      "sha256": "018835ef27727878031a0ae8112f0c210b96407ddd57ba8c3691ad76df077c8c",
+      "size": 24314
+    },
+    "cjs/GptEncoding.js": {
+      "sha256": "d64eb7e8c465df2cb8189e6023775c0695a08d7cbc6be15a82173319b8e3bda6",
+      "size": 20162
+    },
+    "cjs/IncrementalTokenCounter.js": {
+      "sha256": "ada0ceadd99666c23c56b2a42b950e7ef57d5670ee65dc3e9c829f45c1c4abfe",
+      "size": 3169
+    },
+    "cjs/_virtual/_rolldown/runtime.js": {
+      "sha256": "46e02fb67e02b9ee6c9cb8ad9c7ddfcd412a8f5209ca38634a69d82d5e679765",
+      "size": 366
+    },
+    "cjs/bpeRanks/cl100k_base.js": {
+      "sha256": "a74638237eb47286513645aeb2857f383e46e079067fca26692960b0d7a03c78",
+      "size": 1159324
+    },
+    "cjs/bpeRanks/o200k_base.js": {
+      "sha256": "06a665b5a0fcecf000f0b641990bd6175edc3a4db905d72cf5fc30b66bacaf0b",
+      "size": 2431443
+    },
+    "cjs/bpeRanks/p50k_base.js": {
+      "sha256": "2efeeac2bb875fc2a236879073ffe7c1731543b524f8f2b860fe28d74cd8b59d",
+      "size": 575346
+    },
+    "cjs/bpeRanks/r50k_base.js": {
+      "sha256": "c11f5baa76acd478e6560d9cf0e1fd2108e54246281af13c56f5b447ce47c3c2",
+      "size": 574899
+    },
+    "cjs/constants.js": {
+      "sha256": "d747c522a2929f29fef6ab1a766ef782476e9c162f3fe0888af6af90b940dfe5",
+      "size": 333
+    },
+    "cjs/encoding/cl100k_base.js": {
+      "sha256": "1d09e61c16713658f9188805b0d5a2fed9e367a0e8ef1e4352957e5080dd035e",
+      "size": 2477
+    },
+    "cjs/encoding/gpt2.js": {
+      "sha256": "521b20bc43df220741114c4a8f0798e93817b29f075b14eb6aa6f3b7c27746be",
+      "size": 2333
+    },
+    "cjs/encoding/o200k_base.js": {
+      "sha256": "2a36a6267508d04016fcb8ff71e3f8b1a941e96ffe64cece7cd1854d7baa082a",
+      "size": 2471
+    },
+    "cjs/encoding/o200k_harmony.js": {
+      "sha256": "3cd18ce1f59958de217daaa65d68d79c1593e61988f7f81fc8394b1157953456",
+      "size": 2480
+    },
+    "cjs/encoding/p50k_base.js": {
+      "sha256": "0cda524e5cc46d1fc8818d6b80f669ded0f41f4b0fe1d611df2cf13ee3f123e7",
+      "size": 2348
+    },
+    "cjs/encoding/p50k_edit.js": {
+      "sha256": "ae34cc16379d9d3ef6862aea3a07793b962504ec5f5618734d856080c28e6ff5",
+      "size": 2465
+    },
+    "cjs/encoding/r50k_base.js": {
+      "sha256": "dfdfd64954428780bdbd80c86f73e132c806d4d550a6239890c11f053ecd3754",
+      "size": 2348
+    },
+    "cjs/encodingParams/cl100k_base.js": {
+      "sha256": "e63ef6eea97a149df9edb3365c70905db0de1835fe8494689520f8ebec777977",
+      "size": 907
+    },
+    "cjs/encodingParams/constants.js": {
+      "sha256": "c58f9959b5a453a6a671f801f49de7a10ae346c25088bcaca17b51fb4318c5ee",
+      "size": 4729
+    },
+    "cjs/encodingParams/o200k_base.js": {
+      "sha256": "9a48316dd68e55d1b8d846590e04bb69b41aedfb102b1b4e2f9a4cc825f95367",
+      "size": 1075
+    },
+    "cjs/encodingParams/o200k_harmony.js": {
+      "sha256": "8b50084b095275d363b20c56f461c8969427d8bfae8ce35bf83fe68d67764b9e",
+      "size": 1610
+    },
+    "cjs/encodingParams/p50k_base.js": {
+      "sha256": "2f31b07f17ef9343a76c645c43e781032adcb82d2f2651a4404029709488a1bc",
+      "size": 636
+    },
+    "cjs/encodingParams/p50k_edit.js": {
+      "sha256": "b732b85de784440d229ccef3eb630947bd8830cc2e8eaf7311d483a6b8ee69f4",
+      "size": 745
+    },
+    "cjs/encodingParams/r50k_base.js": {
+      "sha256": "f930070c43da6572302a54823b358889295effa7cdec5e8d970e623efd903060",
+      "size": 636
+    },
+    "cjs/encodingParams/unicode16Data.js": {
+      "sha256": "68b961460ee1b0d3a3c1883ea699cd864b5111fa7d9a0a300dc67f38c6131b7c",
+      "size": 43082
+    },
+    "cjs/functionCalling.js": {
+      "sha256": "bb12dc5e4f28f8907e6ae2cca41bcbae04e03939d9c53f457ad1237ea08811bb",
+      "size": 5560
+    },
+    "cjs/main.js": {
+      "sha256": "7310ede126b49c90e435e329333ff46260e2e53e683129a965c9c840e6a7de9d",
+      "size": 2382
+    },
+    "cjs/mapping.js": {
+      "sha256": "0d80352ef83947f174905d3245142915e28ff08bf550e5468869abac232fda02",
+      "size": 1801
+    },
+    "cjs/modelParams.js": {
+      "sha256": "c0fa809d5820dc7ae4c5d4c36e9f429042b17152b3d2075332b9ca3cbbb24be6",
+      "size": 1555
+    },
+    "cjs/modelTypes.js": {
+      "sha256": "d5eedf2cc2b16ca9aedca6b764107874d552988b5fcb6b3779cbb9aba6bbd084",
+      "size": 73
+    },
+    "cjs/models.gen.js": {
+      "sha256": "495e2e2b38a9d381e5aed068c87fb8d34b51c3978c4885d38613c6934c39f523",
+      "size": 65528
+    },
+    "cjs/models.js": {
+      "sha256": "588f51e3e38536e91fb7d07d159f0c3f23be1658c3c2bc12ecdf3dd94073fe8e",
+      "size": 28644
+    },
+    "cjs/modelsChatEnabled.gen.js": {
+      "sha256": "ab9d3d13706bc66f6188f9f347d774d0f82570b095e036d8024005871b7a9a1f",
+      "size": 2704
+    },
+    "cjs/modelsMap.js": {
+      "sha256": "5181175c38e04fc3fbc47dbf369647482e256a6a759047bfe08ed0654cf8c501",
+      "size": 2314
+    },
+    "cjs/package.json": {
+      "sha256": "b0b37bcaf7674cc7c8559563ce313033576949688bbc70cd223247827e9430a6",
+      "size": 43
+    },
+    "cjs/resolveEncoding.js": {
+      "sha256": "7fa45df08fb51887ad09727e92cd1fa345bc186626fc93301cca73a38f82a6e1",
+      "size": 954
+    },
+    "cjs/resolveEncodingAsync.js": {
+      "sha256": "ee77c9da428fc6a7430870d32844baca1648fdf4a5e587983c0147b4290c592d",
+      "size": 1047
+    },
+    "cjs/specialTokens.js": {
+      "sha256": "5a8fb328eb537f72f9a2d3c7164ad8f97cccd4c81977bce65260f19963139d21",
+      "size": 1277
+    },
+    "cjs/utfUtil.js": {
+      "sha256": "d34cfb6918fa7bf046feb129a69d05777ed2b72118b44c6f645a7218232245ed",
+      "size": 2335
+    },
+    "cjs/util.js": {
+      "sha256": "6da2f6264ed9063a292f452f71ba6459ae7736f5e25e015246d8ec90acd73a09",
+      "size": 622
+    },
+    "package.json": {
+      "sha256": "68076da914ce7d06845d8cdaee3a4d519b048d1540fb6191a2eb8ce2db52667f",
+      "size": 3750
+    }
+  },
+  "integrity": "sha512-5GwcLcZd6IqCdrGTTPcoKqbJk8cCWHHsoTHR/uQGZKT29CFcnJEg69qisGbKesQpzxRq9yQO4lBgsaZ8SawcGQ==",
+  "name": "gpt-tokenizer",
+  "version": "4.1.2"
+}

@@ -1,54 +1,11 @@
 // Optional, explicitly requested local replay. Do not select a decoder
 // or a command from a provider response or an untrusted JSON document.
-import {spawn} from 'node:child_process';
+import {selectDecoder,decodeAudio,formats} from './update/audio-decoder.mjs';
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
-import {access,lstat,open} from 'node:fs/promises';
-import path from 'node:path';
+import {lstat,open} from 'node:fs/promises';
 import {verifySpeech} from './openai-speech-structure.mjs';
 import {requireOrdinaryWindowsPath} from './publish-openai-file.mjs';
-
-const formats={mp3:'mp3',aac:'aac',opus:'ogg',flac:'flac',wav:'wav',pcm:'s16le'};
-async function decoder() {
-    const override=process.env.LEGATUS_FFMPEG_EXECUTABLE;
-    const windows=process.platform==='win32';
-    const paths=override!==undefined?[override]:(process.env.PATH??'').split(path.delimiter)
-        .filter(p=>path.isAbsolute(p)&&path.resolve(p)!==process.cwd()).map(p=>path.join(p,windows?'ffmpeg.exe':'ffmpeg'));
-    for(const file of paths){
-        if(!path.isAbsolute(file)||windows&&!/\.exe$/i.test(file))continue;
-        try{await access(file,constants.X_OK);return file;}catch{}
-    }
-}
-
-// Decode stdin only, never ask the demuxer to identify a playlist or to
-// resolve an input URL. Bound the sample count, process lifetime and heap.
-async function decode(bytes,format,command,structure) {
-    if(!command)return {state:'unavailable'};
-    const args=['-nostdin','-hide_banner','-v','error','-xerror','-max_alloc','67108864',
-        '-protocol_whitelist','pipe','-err_detect','explode','-threads','1','-f',structure.validation==='mp4-aac-sample-map'?'mov':formats[format],
-        ...(format==='pcm'?['-ar','24000','-ac','1']:[]),'-i','pipe:0','-map','0:a:0',
-        '-vn','-sn','-dn','-ac','1','-ar','24000','-f','s16le','pipe:1'];
-    return new Promise(resolve=>{
-        const worker=spawn(command,args,{windowsHide:true,stdio:['pipe','pipe','pipe'],shell:false,
-            env:process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{}});
-        let fault,decodedBytes=0;
-        function stop(reason){fault??=reason;if(!worker.killed)worker.kill('SIGKILL');}
-        const timer=setTimeout(()=>stop('timeout'),30000);
-        worker.on('error',()=>{fault??='unavailable';});
-        worker.stderr.on('data',()=>stop('decode-error'));
-        worker.stdout.on('data',chunk=>{
-            decodedBytes+=chunk.length;
-            if(decodedBytes>256*1024*1024)stop('output-limit');
-        });
-        worker.stdin.on('error',()=>{fault??='input-not-consumed';});
-        worker.once('close',code=>{
-            clearTimeout(timer);
-            if(code!==0||!decodedBytes||decodedBytes%2)fault??='decode-error';
-            resolve({state:fault??'decoded',decoder:'FFmpeg',decodedBytes,output:'24kHz-mono-s16le'});
-        });
-        worker.stdin.end(bytes);
-    });
-}
 
 // A closed session and a decodable file say nothing about omitted names
 // or extra words. Compare the receipt with a separately pinned source,
@@ -146,7 +103,7 @@ export async function verifyAudio(spec) {
     const memory={read:async(buffer,offset,count,at)=>({bytesRead:data.copy(buffer,offset,at,at+count)})};
     const structure=await verifySpeech(memory,format,data.length,AbortSignal.timeout(10000));
     const review=translation===undefined?undefined:checkTranslation(translation,data,digest);
-    const playback=strict?await decode(data,format,await decoder(),structure):{state:'not-requested'};
+    const playback=strict?await decodeAudio(data,format,await selectDecoder(),structure):{state:'not-requested'};
     return {format,bytes:data.length,sha256:digest,structure,playback,...(review?{translation:review}:{}),
         state:review?.concerns.length?'review':strict?playback.state==='decoded'?'decoded':'review':'structure-only',
         sourceCompletenessVerified:false,contentVerified:false};

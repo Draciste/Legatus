@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "reviewed": "2026-12-28",
-  "revision": "62d7cac5fbb5ed2cc44ebe113812ed4b490a18a4",
-  "sha256": "b615d725c7c9044243f884e3a50c02b34f724b9b956e7e84d447df5f403ea1a3",
+  "reviewed": "2026-12-29",
+  "revision": "832ebbf92bf305bd6f508eb6d6a0ef6cb7165233",
+  "sha256": "606e0154893d2d00e8b153d418c6d79ff52b93af47ea6781f83df7944c4288b1",
   "operations": 437,
   "upstream": {
     "openai": "7.82.1",

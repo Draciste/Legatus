@@ -50,6 +50,34 @@ do
 done
 ```
 
+The current release also ships `Legatus-$tag.sbom.zip`. Download that
+specific asset into the same empty download set and verify it before use.
+The command below needs a trusted checkout of the matching release and
+Python. Older releases can lack the companion.
+
+```sh
+gh release download "$tag" --repo Draciste/Legatus --dir downloads --pattern "Legatus-$tag.sbom.zip"
+gh release verify-asset "$tag" "downloads/Legatus-$tag.sbom.zip" --repo Draciste/Legatus
+python -IBX utf8 .github/scripts/components.py "downloads/Legatus-$tag.zip" --verify "downloads/Legatus-$tag.sbom.zip"
+```
+
+For an independent review, check every SPDX and CycloneDX document against
+its matching official schema. Compare the package names and versions for
+each lock separately with a second inventory tool such as
+[Syft](https://github.com/anchore/syft). Keep the source, installation and
+test roots separate. Nested package metadata and a development fixture can
+appear in a directory scan even when no separate package was installed.
+Check such entries against the locked tarball and the actual dependency tree.
+
+An optional [OSV-Scanner](https://google.github.io/osv-scanner/installation/)
+pass can compare the public dependency versions with advisory records.
+Check all four npm locks and both Python test requirements. SPDX may
+include the local document root as an extra package. Verify the root
+against the release manifest before excluding it from registry queries.
+A failed advisory lookup leaves that result unknown even when the tool
+printed a complete package list. Keep external executables and data
+sources in the separate inventory.
+
 GitHub's automatically generated source archives have a different verification
 path. For a Git installation, fetch from the trusted remote and compare the
 tag's resolved **commit**, including for annotated tags, before selecting it.
@@ -79,6 +107,88 @@ of the generated manifest. `RELEASE-REVISION` expands to the commit ID and
 `RELEASE-BUILD.json` is generated separately. ZIP timestamps and compression
 can differ across tools. Verify the actual published asset and its digest.
 
+## Reproduce the release inputs
+
+Use a clean checkout, Python 3.14 as in CI, compatible Node and npm, Git,
+and a supported PowerShell. Use [the runtime guide](dependencies.md) for
+different minimums. The following maintainer checks use public sources.
+Normal offline counts and plan previews need no installer or API credential.
+
+```text
+python -IBX utf8 .github/scripts/check-inputs.py
+node .github/scripts/check-private.mjs
+python -IBX utf8 .github/scripts/qualify-release.py
+```
+
+The first command reproduces the release inventories from the npm archives
+and signed-off hashes, and the IANA table from the pinned tzdata wheel. For
+a prepared cache pass `--cache DIRECTORY --wheel PATH`. The private check
+repairs damaged verifier files independently of the installed SDK. On a
+lock change, reproduce the **existing** inputs first. Inspect the new
+package contents and compare the candidates printed by
+`python -IBX utf8 scripts/verifier-inventory.py` and
+`python -IBX utf8 scripts/tokenizer-inventory.py` with
+`scripts/update/verifier-files.json` and `scripts/tokenizer-files.json`.
+The former also covers the runtime lock, including its release version.
+Preserve UTF-8 and LF. Recheck a clean install and a damaged copy even when
+the version labels agree.
+
+For zone changes review the wheel hash, source, table bounds, data notice,
+transition tests and digest used by the reader. Generate only in a staging
+tree with `python -IBX utf8 scripts/zone-data.py --fetch --write`. For public
+references review [the affected decisions](public-sources.md) and source
+pins, then compare the candidate from
+`node .github/scripts/public-pins.mjs pricing.md sharing.html` with
+`scripts/public-pins.json`. Use the original pricing Markdown and public
+help page. A changed rule requires tests at the consumer, including an
+unaffected counterexample.
+
+## Exercise the packaged interfaces
+
+With the locked SDK installed in the extracted ZIP, run these release checks
+in addition to [the main suite](../README.md#test).
+
+```text
+python -IBX utf8 .github/scripts/check-clients.py
+python -IBX utf8 .github/scripts/check-npm.py
+node .github/scripts/check-media.mjs ABSOLUTE_FFMPEG_PATH ABSOLUTE_FFPROBE_PATH
+```
+
+The first command installs official JS clients from two SDK generations and
+the Python client in temporary environments. It also compares tiktoken
+with gpt-tokenizer. It fetches the two BPE dictionaries for the test only,
+or accepts `--cache ABSOLUTE_DIRECTORY`. Use `--js-only` for a deliberately
+narrow protocol check without Python packages or BPE downloads. The second
+command exercises an isolated, pinned npm release with compatible Node.
+For the third, substitute absolute paths to a matching FFmpeg and ffprobe pair. No command needs a
+billable OpenAI request.
+
+Inspect the protocol actually spoken. A client with a recent SDK can still
+send legacy `initialize` by default. Check `server/discover`, `tools/list`
+and a real tool read on the per-request path, including a profile with no
+result directory. Compare rights with the configured directories. Use
+[MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector)
+for focused diagnosis. When running [conformance](https://github.com/modelcontextprotocol/conformance)
+through a bridge, distinguish HTTP adapter requirements, optional fixtures
+and the server's actual stdio capabilities. A command-line protocol label
+alone cannot establish coverage.
+
+To reproduce the release files use a new directory and the committed source.
+
+```text
+python scripts/build-release.py dist
+python -IBX utf8 .github/scripts/components.py dist
+```
+
+The companion contains SPDX and CycloneDX documents for the runtime, private
+verifier, portable Node alternatives and test clients. Versionless auxiliary
+roots receive the release version only in isolated generation copies.
+Compare each package, version, integrity and placement with the original
+lock before trusting the totals. A native install selects one platform.
+Read the index and external component information for licenses, optional
+tools, Python inputs and data. A lock inventory cannot identify every
+binary installed on a user's machine.
+
 ## Maintainer release procedure
 
 Before tagging, run `node scripts/qualification-evidence.mjs` and the full
@@ -107,10 +217,16 @@ unreadable sources leave the affected check open. Recheck examples, links,
 permissions and the negotiated MCP protocol before refreshing the index.
 1. Keep unpublished work identifiable by its commit and local changes. If a distinct local build already used a version, record it as a local build and allocate a fresh patch version for a different public payload. Keep the product manifest, package versions, lockfile root, changelog, CLI and MCP consistent. Third-party dependencies retain their upstream versions.
 2. Commit the intended source, create an annotated `vX.Y.Z` tag on that commit and push the branch and new tag together with `git push --atomic origin main refs/tags/vX.Y.Z`. A tag selects a candidate. The portability workflow builds one ZIP from the committed tree and tests those bytes on each operating system. A simultaneous branch push defers to the tag run.
-3. Identify the **Portability** run for this tag. The branch summary identifies runs that defer to a matching tag. Each platform must complete extraction, installed inventory verification, Python release tests, version checks, SDK installation and qualification, Node and MCP tests, PowerShell compatibility and recovery, and PowerShell discovery and delegation. Check the tag's completed platform matrix and its `Release archive verified` job. From a trusted checkout, use `python .github/scripts/publish-release.py vX.Y.Z RUN_ID` with an authenticated maintainer GitHub CLI. It can wait for the run, retrieves the tested archive by its workflow receipt, checks the tag and repository immutability, fills a draft, compares GitHub's asset digests, publishes it and verifies each asset. The workflow token only needs read access to repository contents. An interrupted attempt can be resumed with the same tag and run. Existing conflicting assets stop publication.
+3. Identify the **Portability** run for this tag. The branch summary identifies runs that defer to a matching tag. Each platform must complete extraction, installed inventory verification, Python release tests, version checks, SDK installation and qualification, Node and MCP tests, PowerShell compatibility and recovery, and PowerShell discovery and delegation. Check the tag's completed platform matrix and its `Release archive verified` job. From a trusted checkout, use `python .github/scripts/publish-release.py vX.Y.Z RUN_ID` with an authenticated maintainer GitHub CLI. It can wait for the run, retrieves the tested archive by its workflow receipt, checks the tag and repository immutability, fills a draft, compares GitHub's asset digests, publishes it and verifies each asset. Test jobs use read access. The tag job also needs permissions to request
+an identity token and write build attestations. The publisher checks the
+source commit, tag, workflow, run attempt and exact archive, manifest and
+SBOM digests. The immutable release also includes `SHA256SUMS`. An interrupted attempt can be resumed with the same tag and run. Existing conflicting assets stop publication.
 
    Publication checks actual Node, MCP and PowerShell job steps on Windows,
-   macOS ARM64 and Linux at the minimum Node version, plus Linux on Node LTS.
+   macOS ARM64 and Linux at the minimum Node version, plus Linux on LTS
+   and Node 24, and Windows and macOS ARM64 on Node 26. Three narrower
+   native jobs check Windows ARM64, Linux ARM64 and Intel macOS. On pull
+   requests a separate dependency review checks proposed changes.
    Use the latest result for each required job. Within a partial rerun of
    that release, retain a successful job only if the archive digest, platform,
    runtime requirements and checks still match. Identify the source attempt

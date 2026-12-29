@@ -209,6 +209,7 @@ export async function request(url, { limit = 2 * 1024 * 1024, etag, asset = fals
           'api.github.com',
           'registry.npmjs.org',
           'pypi.org',
+          'www.python.org',
           'nodejs.org',
           'googlechromelabs.github.io',
           'versionhistory.googleapis.com',

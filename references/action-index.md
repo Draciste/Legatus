@@ -21,7 +21,7 @@ Start with the exact ID. A local plan describes supported combinations, costs an
 | [`chatkit.review`](operations.md) | Check ChatKit thread ownership and job identity across opening and resumption. | workbench | none | local |
 | [`cli.preview`](operations.md) | Inspect a redacted Responses preview or local schema check in the installed OpenAI CLI. | workbench | none | local |
 | [`cli.probe`](operations.md) | Check the local OpenAI CLI and optional Codex help without starting work. | workbench | none | local |
-| [`cli.tokens`](operations.md) | Count plain text locally using the optional OpenAI CLI tokenizer. | workbench | none | local |
+| [`cli.tokens`](operations.md) | Check a local text count with the official OpenAI CLI. | workbench | none | local |
 | [`codex.review`](operations.md) | Read Codex exec JSONL by turn and item, including failures and file readbacks. | workbench | none | local |
 | [`discover`](workbench.md) | query, optional limit and optional --read-only | workbench or MCP `find_action` | none | local |
 | [`estimate`](deferred-work.md) | Estimate token cost, context headroom and current capacity. | workbench | none | local |
@@ -32,6 +32,7 @@ Start with the exact ID. A local plan describes supported combinations, costs an
 | [`mcp.review`](operations.md) | Check remote MCP tool identity, consent, data, tunnel and actual recorded output. | workbench | none | local |
 | [`provider.review`](operations.md) | Compare the selected service, account, model, route and payer with dated evidence. | workbench | none | local |
 | [`retention.plan`](planning.md) | Inspect actual storage intent, temporary state and project retention before dispatch. | workbench | none | local |
+| [`tokens.local`](workbench.md) | Count exact UTF-8 bytes as ordinary text with offline tiktoken, using the required gpt-tokenizer backup if needed. | workbench | none | local |
 | [`work.plan`](planning.md) | Check one proposed API invocation, scoped permissions, cost, deadline, retention and recovery offline. | workbench or MCP `plan_work` | none | local |
 
 ## Funding and permissions
@@ -318,6 +319,7 @@ Keep the selected formats, session identity and verified byte counts. Check deco
 | ID and guide | Purpose | Entry point | Credential | Effect |
 |---|---|---|---|---|
 | [`audio.captions`](api-workflows.md) | Render local SRT or WebVTT from a saved timed transcript. | workbench | none | local |
+| [`audio.decoder`](api-workflows.md) | Identify and test local FFmpeg with known WAV and PCM bytes, plus an explicitly selected ffprobe. | workbench | none | local |
 | [`audio.estimate`](api-workflows.md) | Separate audio context tokens, pricing units and decoded size limits for Responses. | workbench | none | local |
 | [`audio.speech.create`](api-workflows.md) | Legacy Speech API. Listed TTS models retire January 6, 2027. | API | project | network + work |
 | [`audio.transcriptions.create`](api-workflows.md) | Transcribe a local recording. | API | project | network + work |

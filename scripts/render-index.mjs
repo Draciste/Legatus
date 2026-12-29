@@ -6,7 +6,7 @@ import {compactCatalog,discover} from './openai-workbench.mjs';
 
 const path=new URL('../references/action-index.md',import.meta.url);
 const groups=[
-    ['Find and plan','discover work lanes retention cache estimate benchmark cli inventory interfaces mcp codex chatkit provider','work.plan',
+    ['Find and plan','discover work lanes retention cache estimate benchmark tokens cli inventory interfaces mcp codex chatkit provider','work.plan',
         'Start with the exact ID. A local plan describes supported combinations, costs and missing evidence. Rerun against the same snapshot if interrupted. An online check needs current source access.'],
     ['Funding and permissions','funding controls daybreak defense-factory workload costs','funding',
         'Keep the organization, project and observation time with each decision. Reread stale amounts. Missing coverage leaves the paid remainder unknown.'],

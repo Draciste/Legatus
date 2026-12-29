@@ -1,6 +1,7 @@
 // Public terms are a dated local aid. No code here activates a benefit, opts
 // into sharing, follows a remote ref, dispatches work or claims a reservation.
 import {exactZonedTime} from './openai-json.mjs';
+import {sourceEvidence} from './public-contract.mjs';
 import {bundledShutdown} from './openai-review.mjs';
 
 const obj=v=>v!==null && typeof v==='object' && !Array.isArray(v);
@@ -22,6 +23,22 @@ const dailyTerms={
             'gpt-4.1-nano-2025-04-14 gpt-4o-mini-2024-07-18 o4-mini-2025-04-16 o1-mini-2024-09-12 codex-mini-latest').split(' ')
     }
 };
+
+export function reviewedTerms(){return structuredClone(dailyTerms);}
+
+export function termIssues(input,now){
+    const evidence=input?.[sourceEvidence];
+    const terms=evidence?.terms;
+    const issues=[];
+    const until=terms?.reviewUntil??Date.parse(dailyTerms.checked)+30*86400000;
+    if(now<Date.parse(dailyTerms.checked)||now>=until ||
+        input.expectedFinish!=null && exactZonedTime(input.expectedFinish)>=BigInt(until)*1000000n)
+        issues.push('refresh-public-terms');
+    if(terms?.state==='review')issues.push('public-terms-changed');
+    if(evidence?.unreadable || ['invalid-clock','unverified'].includes(terms?.freshness))
+        issues.push('unverified-public-terms');
+    return issues;
+}
 
 export function assessDailyRequest(input,now){
     const {scope,sharing,model,tools,estimatedAmount,unit,modelGroup,sharingEligible,inputTokens}=input;
@@ -57,7 +74,13 @@ export function assessDailyRequest(input,now){
         sharingEligible!==undefined && sharingEligible!==true || !clock(sharing?.checkedAt,now,86400000) ||
         time===null || end===null || end<BigInt(now)*1000000n || time/86400000000000n!==BigInt(day))
         issues.push('current-project-eligibility');
-    if(now<Date.parse(dailyTerms.checked)||now>=Date.parse(dailyTerms.checked)+30*86400000)issues.push('refresh-public-terms');
+    issues.push(...termIssues(input,now));
+    const {terms,retirement}=input[sourceEvidence]??{};
+    const warning=retirement?.warningDate??ended;
+    if(retirement?.conflict||retirement?.omitted ||
+        warning && (Date.parse(warning)<=now||input.expectedFinish!=null&&
+        exactZonedTime(input.expectedFinish)>=BigInt(Date.parse(warning))*1000000n))
+        issues.push('check-daily-model-lifecycle');
     const allowance=[request?.max_output_tokens,request?.max_completion_tokens,request?.max_tokens].filter(v=>v!==undefined);
     const total=pos(inputTokens)&&allowance.length===1 && pos(allowance[0]) && pos(inputTokens+allowance[0])?inputTokens+allowance[0]:null;
     if(!prepared||!total||unit!==undefined && unit!=='tokens'||estimatedAmount!==undefined&&estimatedAmount!==total)
@@ -68,6 +91,8 @@ export function assessDailyRequest(input,now){
             issues.push('request-window-unconfirmed');
     }
     return {checked:dailyTerms.checked,source:dailyTerms.source,model:name,group,tier,ceiling,
+        ...(terms?{publicReview:{state:terms.reviewState,base:terms.reviewBase,until:terms.reviewUntil,
+            lastSuccess:terms.lastSuccess,freshness:terms.freshness}}:{}),
         modelListed:!!group,toolUseExcluded:toolRisk,projectConfirmed:!issues.includes('current-project-eligibility'),
         estimatedTokens:total,issues,qualified:issues.length===0};
 }

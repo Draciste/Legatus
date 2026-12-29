@@ -39,6 +39,11 @@
     "fallback never cleans a different identity observed at the output name",
     "publication refuses to commit when the admitted directory identity cannot be confirmed"
   ],
+  "scripts/tests/audio-decoder.test.mjs": [
+    "Decoder paths come from the host, exclude relative searches, and keep an invalid override terminal",
+    "Equal size replacements and mismatched pins cannot reuse a decoder observation",
+    "A known WAV, one distribution version and its licence are distinct from playback evidence"
+  ],
   "scripts/tests/audit-regressions.test.mjs": [
     "Batch separates provider completion, saved bytes, counts and input reconciliation",
     "Responses stream without a prefix stays incomplete while a resumed stream keeps its completion",
@@ -190,6 +195,11 @@
     "intent syntax, segmented speech and measurement thresholds retain meaning",
     "qualification permits callback comments but rejects empty and constant controls"
   ],
+  "scripts/tests/dependency-proof.test.mjs": [
+    "npm selection evaluates the actual engine declarations and rejects an impossible pair",
+    "release qualification detects stale verifier inventories and damaged dependency identity",
+    "the immutable release binds the SBOM without installing it and preserves earlier releases"
+  ],
   "scripts/tests/dialogue.test.mjs": [
     "beta output binds actor, recipient and hosted call without publishing internal answers",
     "same message identity, sequence and text cannot substitute another streaming actor",
@@ -286,7 +296,8 @@
     "published funding examples cross the time and overrun boundaries using the original observations",
     "release examples execute at the CLI with realistic files and discriminating outputs",
     "published local links target existing files and headings and action metadata is current",
-    "each portable package must match its target even if the local lock digest was also replaced"
+    "each portable package must match its target even if the local lock digest was also replaced",
+    "published counter and Havana examples run offline on the documented inputs"
   ],
   "scripts/tests/handoff-039.test.mjs": [
     "Receipt compaction reconciles one immutable decision and never replays the operation"
@@ -329,6 +340,16 @@
     "bad cumulative duration preserves received audio with no second start and no fabricated bill",
     "audio evidence binds nested response IDs and never infers source content from token counts"
   ],
+  "scripts/tests/local-tokens.test.mjs": [
+    "All fallback IDs match independent ordinary-text tiktoken vectors with BOM, controls and special text",
+    "The public local count chooses the locked backup without Python, preserving one exact snapshot and no secret text",
+    "Invalid Unicode, model guesses and excess bytes fail before either engine can claim a count",
+    "Equal length, byte count and encoding cannot rescue a digest substitution, failed process or malformed count",
+    "Backup pin checks reject a changed merge table with identical name, size and version",
+    "CLI counts bind all four explicit encodings and can count zero bytes without guessing a model",
+    "Empty direct directory can use a versioned backup but damaged pins cannot redirect to a legacy or ancestor copy",
+    "Offline inspection binds the table and known answer to the selected Python and imported tokenizer"
+  ],
   "scripts/tests/mcp-modern.test.mjs": [
     "A dual or modern MCP client obtains tools on first contact with per-request metadata",
     "Durable MCP tasks bind checkpoint scope across restart, including tool errors and repeated retrieval",
@@ -336,7 +357,8 @@
     "MCP persisted read survives graceful stdio EOF before polling",
     "Actual stdio lookup returns the intended action for the full valid multilingual set",
     "Modern local reads reserve capacity before directory IO and expire without touching unrelated data",
-    "The MCP entry answers on the native directory identity and durable reads reject redirects and overlap"
+    "The MCP entry answers on the native directory identity and durable reads reject redirects and overlap",
+    "unknown wire revisions receive the actual discovery offers and can retry"
   ],
   "scripts/tests/mcp-queue-039.test.mjs": [
     "Both new and retrieved Tasks bind the same task ID, regardless of incoming metadata",
@@ -422,6 +444,15 @@
     "request-level daily credit review separates token groups, limits, UTC windows and a paid overrun",
     "balance schema discovery follows bounded local aliases and intersections without invoking candidates"
   ],
+  "scripts/tests/public-references.test.mjs": [
+    "a lightweight revision probe, daily notices and weekly zone check stay distinct and make no account calls",
+    "failed refresh keeps the exact last success, cannot extend it, and cannot hide earlier changes",
+    "daily terms check the exact group, caps, exclusions, reset and whole-request risk independently",
+    "pricing deltas identify model, mode, tool, field and regional changes without inferring a price",
+    "model, region and endpoint use different clocks and the earlier risk follows the consumer",
+    "A context note cannot hide the affected model or a dated variant from a pricing change",
+    "The Whisper rate reaches whisper-1 without catching realtime transcriptions or accepting unknown display labels"
+  ],
   "scripts/tests/recovery-036.test.mjs": [
     "a failed, unresolved or malformed tool cannot reserve a handoff, even alongside a correct answer",
     "the same signed delivery succeeds after a corrected tool read and binds only the usable output",
@@ -476,6 +507,7 @@
     "external copies compare local inventory bytes even when version numbers agree",
     "dependency comparisons distinguish versions on either side without trusting optional tools",
     "fresh launcher refuses a broken runtime despite matching CLI and MCP identities",
+    "matching runtime reports must refer to the selected installation and its own lock",
     "SDK qualification requires the same runtime and all distinct offline cases",
     "conditional rollback identifies the direction and rejects stale selection without a second switch",
     "plan distinguishes series compatibility, mode, selection and a rollback hold",
@@ -592,6 +624,23 @@
     "valid media structure or cosmetic transcript alignment cannot attest to content identity",
     "false rejections are expanded by the population of each stratum before aggregation"
   ],
+  "scripts/tests/runtime-consumers.test.mjs": [
+    "Runtime diagnostic distinguishes path device zero from replacement beyond numeric precision and failed cleanup",
+    "The actual output directory retains a replacement at a Unicode path even with the same length",
+    "Qualification preserves the first error and independently reports all secondary cleanup failures",
+    "Qualification never discards changed files, an unexpected rejected output or a redirected directory",
+    "The release consumer rejects incorrect cache policy, stale server, wrong schema and cached calls independently"
+  ],
+  "scripts/tests/runtime-profiles.test.mjs": [
+    "Node requirements stay specific to the pinned consumer and release line",
+    "local inspection works without optional tools or credentials and never asserts account access",
+    "a same-version package with another identity cannot establish a trusted install",
+    "runtime qualification checks the loaded entries, lock and independent backup controls",
+    "live MCP distinguishes in-place replacement, unreadable metadata and a new connection",
+    "physical dependencies, same-version shadows and modified locks are distinguished locally",
+    "dependency checks stay on the installed stable line and archive family even after a cached selection",
+    "host reports distinguish local installation, current agent exposure, stale evidence and account access"
+  ],
   "scripts/tests/schedule.test.mjs": [
     "Preview distinguishes northern and southern wall-time gaps and folds without claiming provider policy",
     "Automation preview distinguishes description, reactivation, delivery and session outcome"
@@ -614,6 +663,12 @@
     "ordinary Legatus runner includes nested suites and propagates a nested failure",
     "PowerShell diagnostics separate missing, access, timeout, signal, version and abnormal exit"
   ],
+  "scripts/tests/time-zones.test.mjs": [
+    "pinned IANA rules cover the Cuban exception, its end, aliases, Prague and UTC",
+    "offset evidence is instant-specific. A stale version alone does not establish a conflict",
+    "half-hour folds, skipped dates, quarter hours and midnight use UTC round trips",
+    "damaged or unknown data are not interpreted as a zero offset"
+  ],
   "scripts/tests/transcription.test.mjs": [
     "Transcription sends the actual WAV once and separates requested format, language, speakers, timing and rounded usage",
     "Transcription rejects unsupported migrations before a paid upload without hiding valid legacy evidence",
@@ -632,7 +687,9 @@
     "An enterprise reservation remains paid and is not interchangeable across currencies, modes, deadlines or models",
     "Observed visibility cannot override an actual access denial or zero-retention constraint",
     "Dynamic tools, references and first-class tools share the same planning controls",
-    "Dynamic MCP still has its own data lifetime and exposure even when store is false"
+    "Dynamic MCP still has its own data lifetime and exposure even when store is false",
+    "Plan advice measures the actual UTF-8 input boundary and checks a count projection without disclosing or sending text",
+    "A Flex comparison requires a listed family and separately dated rates. It never inherits a Batch discount"
   ],
   "scripts/tests/workbench.test.mjs": [
     "MCP inventories real checkpoints with legacy names and ignores unrelated files",

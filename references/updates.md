@@ -12,9 +12,20 @@ notice or a pin difference alone cannot establish compatibility. Reproducible
 installations still use the release lockfile.
 
 Check the runtime result alongside the fresh CLI and MCP results during
-verification and recovery. An already connected MCP may need a restart.
+verification and recovery. In 0.1.42 and later, the candidate check also
+compares both reports with the selected release directory, its manifest,
+lock digest, installed package versions and the resolved entry points of
+OpenAI, Ajv and saxes. A matching pair of reports from a different directory
+fails. An already connected MCP may need a restart.
 
-The [model watchlist and funding discovery](continuity.md#watch-services-and-access)
+`node scripts/openai-agents.mjs update inspect` reports the local
+environment, [ownership and runtime choices](dependencies.md).
+Distinguish `core`, `installation`, `codex-profile` and `feature` requirements.
+The tiktoken row also reports a known-answer check for each cached encoding.
+Inspecting the selected executable cannot establish account access.
+
+The [public references](public-sources.md) and
+[model watchlist and funding discovery](continuity.md#watch-services-and-access)
 share the dependency refresh. Only public reference URLs are fetched for
 these checks. Recipe identifiers and account data stay local. Keep region,
 endpoint and project tier current when editing watched recipes. A deferral
@@ -179,13 +190,36 @@ A read-only attribute on an installer file being replaced stops that write. Exis
 
 Each installation admits one maintenance writer. If work was forcibly terminated, inspect the PID and host in `update.lock`. Once the owner has exited, remove that exact stale lock. Use `verify` before retrying a failed or interrupted switch, including a failure releasing the writer lock. When access prevents saving a receipt, the current command's output is the available evidence.
 
-Dependency checks compare installed npm packages with their release pins and public registry versions. Native tools, browser extensions and host plugins follow their original installation channel. An absent optional tool is left alone. Some hosts do not expose presence, versions or the selected profile to a standalone CLI. To supply host observations use `update configure --inventory ABSOLUTE_JSON_PATH`, then `update check --only dependencies --fresh`. Use `--inventory none` to stop reading the file. The snapshot takes `observedAt` in ISO 8601 and a `components` array of `{ "name": "...", "present": true, "installed": "1.2.3", "latest": "1.2.4" }`. Use an exact name from `inventoryNames` in offline `update status`, even when
+Dependency checks compare installed npm packages with their release pins and public registry versions. Native tools and host plugins follow their original installation channel. An absent optional tool is left alone. Some hosts do not expose presence, versions or the selected profile to a standalone CLI. To supply host observations use `update configure --inventory ABSOLUTE_JSON_PATH`, then `update check --only dependencies --fresh`. Use `--inventory none` to stop reading the file. The snapshot takes `observedAt` in ISO 8601 and a `components` array of `{ "name": "...", "present": true, "installed": "1.2.3", "latest": "1.2.4" }`. Use an exact name from `inventoryNames` in offline `update status`, even when
 `dependencies` is empty. For example, use `OpenAI Plugin Eval`. Unknown names
 are rejected. Include a time zone and use a real calendar date. Observations
 over five minutes ahead are invalid. At seven days they become historical
 (`host.freshness` is `stale`) and cannot trigger a new version notice.
 Removing or switching the inventory invalidates its cached observations.
 Distinguish unknown host presence from absence in a particular interpreter.
+
+You can supply `agentAvailable` separately when you know what the current
+agent can actually invoke. Use a boolean and omit it when unknown. For
+example, a host can have a plugin installed while the current agent has no
+tool for it. A remote tool can also be available through a different host.
+The following illustrative observation has an expiration date.
+
+```json
+{
+  "observedAt": "2026-12-29T10:00:00Z",
+  "components": [
+    {"name":"OpenAI Developers / OpenAI Platform","present":true,"agentAvailable":false},
+    {"name":"Daybreak Defense Factory","present":false,"agentAvailable":true}
+  ]
+}
+```
+
+`update inspect` reads the selected inventory. `update status` reads the
+previously checked snapshot. Use `host.agentSignal` together with `freshness`
+for the reported availability. An expired or missing signal is `unknown`.
+Record a new snapshot when changing profiles. Do not copy tokens or account
+details into the inventory. Neither signal demonstrates permission to use a
+particular service or to spend money.
 
 Set `LEGATUS_UPDATE_PYTHON` to the absolute interpreter used for optional tiktoken. Other Python environments or WSL installations can differ. The OpenAI Developers/Platform, optional Daybreak Defense Factory and optional Plugin Eval entries reflect information the Codex host provides. Logging into a plugin or querying an OpenAI account is unnecessary for these checks.
 
@@ -229,6 +263,16 @@ offer does not install it. Product and dependency checks have separate clocks.
 
 For tiktoken, compare the Python environment identified by the update inventory
 with the private OpenAI-Tiktoken environment checked by Windows Doctor.
-The former reads installed distribution metadata. The latter runs a cached
-o200k_base example. The environments can differ without requiring another
-installation. Other platforms should verify the intended interpreter directly.
+The inventory reads distribution metadata. Windows Doctor's private
+`tokenizerO200kBase` check uses a cached example. With `-CheckReadiness`
+the separate `tokenizerLocal` check exercises the automatic selection
+used by `tokens.local`, including the backup. A package version alone cannot
+prove a working dictionary in the chosen environment.
+
+A Node or Python update notice compares stable releases within the installed
+Node major or CPython minor line. Confirm the OS, architecture, distributor
+and package availability before upgrading. For npm compare the active
+runtime with its engine requirement. For Codex Security from npm check
+`@openai/codex-security`. Action tags describe a separate integration. For FFmpeg check the
+distributor and recheck the selected binary after an upgrade. Only the
+component owner should replace a system installation.
