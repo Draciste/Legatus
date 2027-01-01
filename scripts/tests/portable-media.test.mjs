@@ -115,6 +115,57 @@ test('A stalled media reader reports its last verified phase without exposing st
     });
 });
 
+// Make a real provider open fail. Keep the fixture files intact and exercise
+// the public installer, including a lock that appears after staging.
+async function checkMediaContention(home,target,seed){
+    const fs=(await import('node:fs/promises')).default;
+    const {syncBuiltinESMExports}=await import('node:module');
+    const original=fs.open,download=globalThis.fetch;
+    const other=path.join(portablePath(),pkg.packages[ff].files[0].file);
+    const before=await lstat(target,{bigint:true});
+    let failure='EBUSY',mixed=false,late=false,reads=0,network=0;
+    const fail=code=>{throw Object.assign(new Error('Injected media open error'),{code});};
+    try{
+        fs.open=async(file,...args)=>{
+            if(file===other && mixed)fail('ENOENT');
+            if(file===target){
+                reads++;
+                fail(late && reads===1?'ENOENT':failure);
+            }
+            return original(file,...args);
+        };
+        syncBuiltinESMExports();
+        globalThis.fetch=async()=>{network++;fail('UNEXPECTED_DOWNLOAD');};
+        const status=await portableStatus();
+        assert.equal(status.ready,false);
+        assert.deepEqual(status.providers.map(p=>p.code??p.state),['verified-files','MEDIA_PACK_BUSY']);
+        assert.match(status.providers[1].next,/retry/i);
+        await assert.rejects(portableMedia(mb,wav,{operation:'inspect'}),code('MEDIA_PACK_BUSY'));
+        await assert.rejects(installPortableMedia({offline:true,repair:true}),code('MEDIA_PACK_BUSY'));
+        mixed=true;
+        await assert.rejects(installPortableMedia({repair:true}),code('MEDIA_PACK_BUSY'));
+        assert.equal(network,0);
+        for(const [cause,expected] of [['EMFILE','MEDIA_PACK_IO'],['EACCES','MEDIA_PERMISSION']]){
+            failure=cause;
+            await assert.rejects(installPortableMedia({repair:true,offline:true}),code(expected));
+        }
+        mixed=false;failure='EBUSY';late=true;reads=0;
+        await assert.rejects(installPortableMedia({repair:true,offline:true,from:seed}),code('MEDIA_PACK_BUSY'));
+        assert.equal(reads,2);
+        assert.equal(network,0);
+    }finally{
+        fs.open=original;
+        syncBuiltinESMExports();
+        globalThis.fetch=download;
+    }
+    assert.deepEqual(await readdir(home),[portableID]);
+    const after=await lstat(target,{bigint:true});
+    assert.equal(after.ino,before.ino);
+    assert.equal(after.mtimeNs,before.mtimeNs);
+    assert.equal((await portableStatus()).ready,true);
+}
+
+
 test('Media setup supports offline sharing, concurrent publication and explicit recovery of a damaged generation',async t=>{
     const base=await work(t),seed=path.join(base,'Přenos 丸.zip'),home=path.join(base,'shared');
     const exported=await exportMediaSeed(seed);
@@ -137,6 +188,7 @@ test('Media setup supports offline sharing, concurrent publication and explicit 
     assert.deepEqual(await readdir(home),[portableID]);
     assert.equal((await installPortableMedia({offline:true})).installation,'reused');
     const target=path.join(portablePath(),pkg.packages.mediabunny.files[0].file);
+    await checkMediaContention(home,target,seed);
     const corrupt=await readFile(target);corrupt[9]^=1;
     await writeFile(target,corrupt);
     const report=await portableStatus();

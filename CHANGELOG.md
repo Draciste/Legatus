@@ -66,6 +66,10 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 This release includes the changes from [0.1.44](#changes-in-0144)
 and [0.1.45](#changes-in-0145).
 
+- Distinguish files in use, permission failures and other I/O errors from
+  missing or damaged portable media dependencies. Recheck both readers
+  before replacing a directory during explicit repair.
+
 - Check the same media directory in isolated qualification tests and the
   actual CLI, including custom user directories. A missing selected pack
   must fail even if another working copy exists in the default location.

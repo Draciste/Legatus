@@ -18,12 +18,21 @@ async function fresh(file,bytes) {
     const fd=await open(file,'wx',0o600);
     try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}
 }
-async function qualified(dir) {
+const repairable=code=>code==='MEDIA_PACK_INTEGRITY'||code==='MEDIA_PACK_MISSING';
+function checkFailures(result,allowRepair=false){
+    if(result.ready)return;
+    // A missing file in one provider must not hide a lock or access
+    // failure in another. Recheck this before moving the old directory.
+    const fault=result.providers.find(p=>p.code && !repairable(p.code)) ??
+        result.providers.find(p=>p.code);
+    if(!fault)throw mediaFault('MEDIA_PACK_IO','The media check returned no reliable status.');
+    if(allowRepair && repairable(fault.code))return;
+    const hint=fault.reason.includes(fault.next)?'':' '+fault.next;
+    throw mediaFault(fault.code,fault.provider+': '+fault.reason+hint,{status:result,diagnostic:fault.diagnostic});
+}
+async function qualified(dir){
     const result=await portableStatus({probe:true,dir});
-    if(!result.ready){
-        const fault=result.providers.find(p=>p.code);
-        throw mediaFault(fault.code,fault.provider+': '+fault.reason+' '+fault.next,{status:result,diagnostic:fault.diagnostic});
-    }
+    checkFailures(result);
     return result;
 }
 async function directory(dir) {
@@ -57,7 +66,7 @@ export async function installPortableMedia({offline=false,from,repair=false}={})
         await directory(dir);
         try{return {...await qualified(dir),installation:'reused'};}
         catch(e){
-            if(!repair || !['MEDIA_PACK_INTEGRITY','MEDIA_PACK_MISSING'].includes(e.code))throw e;
+            if(!repair || !repairable(e.code))throw e;
         }
     }
     if(!payload && seed!==undefined)payload=await readSeed();
@@ -73,7 +82,9 @@ export async function installPortableMedia({offline=false,from,repair=false}={})
         await qualified(stage);
         if(exists){
             await directory(dir);
-            if((await portableStatus({dir})).ready)return {...await qualified(dir),installation:'reused'};
+            const current=await portableStatus({dir});
+            if(current.ready)return {...await qualified(dir),installation:'reused'};
+            checkFailures(current,repair);
             retained=path.join(home,'.unverified-'+randomUUID());
             await rename(dir,retained);
         }
@@ -123,7 +134,9 @@ if(process.argv[1] && pathToFileURL(await realpath(process.argv[1]).catch(()=>pr
     }catch(error){
         console.error(JSON.stringify({ready:false,code:error.code??error.cause?.code??'MEDIA_INSTALL',
             reason:error.message,retained:error.retained,diagnostic:error.diagnostic,
-            next:error.code==='MEDIA_TOOL_TIMEOUT'?'Check the last worker phase, available resources and time budget.':
+            next:['MEDIA_PACK_BUSY','MEDIA_PACK_IO','MEDIA_PERMISSION'].includes(error.code)?
+                error.status?.providers.find(p=>p.code===error.code)?.next??'Resolve the read failure before retrying.':
+                error.code==='MEDIA_TOOL_TIMEOUT'?'Check the last worker phase, available resources and time budget.':
                 'Check storage, permissions, the pinned npm source or an offline export. Use --repair only to replace damaged media files.'}));
         process.exitCode=1;
     }

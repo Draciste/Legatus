@@ -197,6 +197,14 @@ A late phase such as `flushed` points to shutdown. Check host resources
 and the deadline before trying another reader. Reinstalling a healthy pack
 does not address a shutdown stall.
 
+If a file is locked or changing (`MEDIA_PACK_BUSY`), wait for the other
+process to finish and run `node scripts/setup-portable-media.mjs check`
+again. Read-only files work if readable. For `MEDIA_PERMISSION` check
+access to the selected directory and the worker. For `MEDIA_PACK_IO`
+check storage and open-file limits. These conditions block repair, even
+if the other reader has a missing file. The installer checks again before
+replacing the directory so a new lock also stops the switch.
+
 `ffmpeg.wasm` uses the single-threaded [@ffmpeg/core](https://ffmpegwasm.netlify.app/docs/faq/)
 build with FFmpeg and ffprobe. The upstream core is GPL-2.0-or-later.
 [Mediabunny](https://github.com/Vanilagy/mediabunny) is MPL-2.0. The product
