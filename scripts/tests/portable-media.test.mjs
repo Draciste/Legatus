@@ -66,6 +66,28 @@ test('Both mandatory media providers decode the exact pinned waveform with scope
     await assert.rejects(bindPortable(root,swapped),code('MEDIA_QUALIFICATION_FAILED'));
 });
 
+test('One-shot worker finishes after flushing the complete binary, JSON and error frames even if the event loop stays busy',async t=>{
+    const folder=await work(t);
+    const child='portable-media-child.mjs';
+    for(const name of [child,'portable-media.mjs','portable-media-lock.json']){
+        const original=await readFile(path.join(tools,name),'utf8');
+        // Load the real implementation with a test-only exit sentinel. Relying on
+        // event-loop quiescence rather than finishing at the last write fails.
+        const extra=name===child?"process.once('beforeExit',()=>{process.exitCode=72;setImmediate(()=>{});});\n":'';
+        await writeFile(path.join(folder,name),extra+original,{flag:'wx'});
+    }
+    const {portableMedia:run}=await import(pathToFileURL(path.join(folder,'portable-media.mjs')));
+    const large=Buffer.concat([wav.subarray(0,44),...Array(256).fill(pcm)]);
+    large.writeUInt32LE(large.length-8,4);
+    large.writeUInt32LE(large.length-44,40);
+    const copy=await run(ff,large,{operation:'derive',extension:'wav',mode:'remux',streamIndices:[0]});
+    assert.equal(copy.outputSha256,sha(copy.body));
+    assert.deepEqual(copy.body.subarray(-pcm.length*256),large.subarray(44));
+    const decoded=await run(mb,wav,{operation:'qualify'});
+    assert.equal(decoded.playback.outputSha256,sha(pcm));
+    await assert.rejects(run(ff,wav,{operation:'audio',demuxer:'invalid'}),code('MEDIA_REQUEST'));
+});
+
 test('Media setup supports offline sharing, concurrent publication and explicit recovery of a damaged generation',async t=>{
     const base=await work(t),seed=path.join(base,'Přenos 丸.zip'),home=path.join(base,'shared');
     const exported=await exportMediaSeed(seed);

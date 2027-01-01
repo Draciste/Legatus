@@ -65,6 +65,9 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 This release includes the [0.1.44 candidate](#changes-in-0144) with
 additional fixes for Node 22.0 and local token counting.
 
+- Finish each dedicated media worker after its complete reply has drained.
+  A lingering runtime handle should not turn a finished decode into a timeout.
+
 - [Verify a local audio file](references/continuity.md#verify-a-local-audio-file)
   with ffmpeg.wasm, Mediabunny or an available native FFmpeg. Use the
   second reader to compare evidence on the same bytes. Inspect sample

@@ -269,11 +269,10 @@ function send(result,body) {
     const size=Buffer.alloc(4);
     size.writeUInt32BE(header.length);
     process.stdout.write(size);
-    // Windows Node 22.0.0 can stall during natural shutdown after a completed
-    // Wasm decode. This one-shot worker owns no external files. Only finish
-    // after the last write (including a derivative, if present) has drained.
-    const flushed=process.platform==='win32' && process.versions.node==='22.0.0'
-        ? error=>process.exit(error?1:0) : undefined;
+    // A runtime handle can outlive a complete reply. This dedicated, single-use
+    // process owns no external files. Exit only after the last write (including
+    // a binary result) has drained, independently of platform and event-loop state.
+    const flushed=error=>process.exit(error?1:0);
     if(body){
         process.stdout.write(header);
         process.stdout.write(body,flushed);
