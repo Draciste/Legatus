@@ -1,5 +1,6 @@
 // Same lock and byte protocol in DevAiAye and Legatus. This module never installs or fetches.
 import {spawn} from 'node:child_process';
+import {pipeline} from 'node:stream/promises';
 import {createHash} from 'node:crypto';
 import {constants,readFileSync} from 'node:fs';
 import {lstat, open, realpath} from 'node:fs/promises';
@@ -58,14 +59,16 @@ export async function readMediaBytes(file, limit, exact, deadline) {
 
 export async function verifyPackDirectory(dir) {
     const s=await lstat(dir);
-    if(!s.isDirectory() || path.relative(dir,await realpath(dir))!=='' ||
-       (process.platform!=='win32' && ((s.mode&0o022)!==0 || s.uid!==process.getuid())))
-        throw invalid('Media directory must be user-owned, physical and private.');
+    if(!s.isDirectory() || path.relative(dir,await realpath(dir))!=='')
+        throw invalid('Use a physical media directory without links or aliases. Set DRACISTE_MEDIA_HOME to its absolute real path.');
+    if(process.platform!=='win32' && (s.uid!==process.getuid() || (s.mode&0o022)!==0))
+        throw invalid('Media directory must belong to this user and deny writes by group and others.');
 }
 export async function loadProvider(provider, dir=portablePath(),deadline) {
     if(!portableProviders.includes(provider))throw mediaFault('MEDIA_PROVIDER','Unknown portable provider.');
     const files=[];
     try {
+        if(path.basename(dir)===portableID)await verifyPackDirectory(path.dirname(dir));
         await verifyPackDirectory(dir);
         for(const item of lock.packages[provider].files) {
             const file=path.join(dir,item.file);
@@ -87,7 +90,9 @@ export function providerInfo(provider) {
     return {provider,name:p.name,version:p.version,license:p.license,pack:portableID,
         ...(p.engine?{engine:p.engine}:{}),files:p.files.map(({file,sha256,bytes})=>({file,sha256,bytes}))};
 }
-export const portableTimeout=()=>mediaFault('MEDIA_TOOL_TIMEOUT','Portable media deadline expired.',{killed:true});
+export const portableTimeout=diagnostic=>mediaFault('MEDIA_TOOL_TIMEOUT','Portable media deadline expired.',
+    {killed:true,...(diagnostic?{diagnostic}:{})});
+const timeoutHint='Check the last worker phase, available resources and time budget. No partial result was accepted.';
 const childPath=fileURLToPath(new URL('./portable-media-child.mjs',import.meta.url));
 const lockPath=fileURLToPath(new URL('./portable-media-lock.json',import.meta.url));
 function launch(provider, request, modules, data, remaining) {
@@ -100,27 +105,41 @@ function launch(provider, request, modules, data, remaining) {
         throw mediaFault('MEDIA_PERMISSION','Unsupported character in media worker location.');
     const permissionFlag=process.allowedNodeEnvironmentFlags.has('--permission')?'--permission':'--experimental-permission';
     const args=[permissionFlag,'--allow-fs-read='+childPath,'--allow-fs-read='+lockPath,
-        '--max-old-space-size=192','--wasm-max-mem-pages=8192',childPath];
+        // Only this disposable child runs V8 without background tasks. On
+        // affected runtimes shutdown can hang even after the last write and
+        // the JS exit event (see nodejs/node#67596). Keep the hard deadline.
+        '--single-threaded','--max-old-space-size=192','--wasm-max-mem-pages=8192',childPath];
     const env=process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{};
     const budget=(request.operation==='derive'?request.outputBytes:0)+portableLimits.log+65536;
     const timeout=remaining();
     return new Promise((resolve,reject)=>{
         const child=spawn(process.execPath,args,{env,windowsHide:true,shell:false,stdio:['pipe','pipe','pipe']});
         let fault,bytes=0,diagnosticBytes=0;
-        const output=[];
+        const output=[],diagnostics=[];
+        let exited=false;
+        child.once('exit',()=>{exited=true;});
+        function timeoutError(){
+            // The diagnostic pipe may also carry runtime warnings. Keep only a
+            // closed set of worker milestones, never native stderr or media data.
+            const phases=Buffer.concat(diagnostics).toString('utf8').matchAll(
+                /^media-stage:(reading|input-verified|loading|processing|reply|flushed)$/gm);
+            return portableTimeout({kind:'media-timeout',provider,lastPhase:[...phases].at(-1)?.[1]??'starting',
+                inputFlushed:child.stdin.writableFinished,replyStarted:bytes>0,exited});
+        }
         function stop(error){
             if(fault)return;
             fault=error;
             child.stdin.destroy();
             child.kill('SIGKILL');
         }
-        const timer=setTimeout(()=>stop(portableTimeout()),timeout);
+        const timer=setTimeout(()=>stop(timeoutError()),timeout);
         const bad=()=>mediaFault('MEDIA_WORKER_FAILED','Portable media process did not return a valid result.');
         child.on('error',e=>stop(permission(e)?e:bad()));
         child.stdout.on('error',()=>stop(bad()));
         child.stderr.on('error',()=>stop(bad()));
         child.stderr.on('data',chunk=>{
             if((diagnosticBytes+=chunk.length)>65536)stop(bad());
+            else if(!fault)diagnostics.push(chunk);
         });
         child.stdin.on('error',e=>{if(e.code!=='EPIPE')stop(bad());});
         child.stdout.on('data',chunk=>{
@@ -143,10 +162,17 @@ function launch(provider, request, modules, data, remaining) {
                     result.outputSha256!==mediaHash(body) : body.length!==0))throw bad();
                 remaining();
                 resolve({...result,identity:providerInfo(provider),...(body.length?{body}:{})});
-            }catch(e){reject(e instanceof SyntaxError?bad():e);}
+            }catch(e){reject(e instanceof SyntaxError?bad():e.code==='MEDIA_TOOL_TIMEOUT'?timeoutError():e);}
         });
-        for(const part of [lead,header,...modules])child.stdin.write(part);
-        child.stdin.end(data);
+        // A single Wasm module exceeds host pipe buffers by orders of magnitude.
+        // Respect backpressure and do not enqueue the whole file in one write.
+        function* chunks(){
+            for(const part of [lead,header,...modules,data])
+                for(let i=0;i<part.length;i+=65536)yield part.subarray(i,i+65536);
+        }
+        pipeline(chunks(),child.stdin).catch(e=>{
+            if(!['EPIPE','ERR_STREAM_PREMATURE_CLOSE'].includes(e.code))stop(bad());
+        });
     });
 }
 export async function portableMedia(provider, data, request, {timeoutMs=30000,dir=portablePath(),deadline}={}) {
@@ -158,7 +184,7 @@ export async function portableMedia(provider, data, request, {timeoutMs=30000,di
     const end=performance.now()+Math.min(timeoutMs,portableLimits.timeout);
     const remaining=()=>{
         const ms=Math.min(Math.floor(end-performance.now()),deadline?.remaining()??Infinity);
-        if(ms<1)throw portableTimeout();
+        if(ms<1)throw portableTimeout({kind:'media-timeout',provider,lastPhase:'preparation'});
         return ms;
     };
     const spec={...request};
@@ -211,7 +237,9 @@ export async function portableStatus({probe=false,dir=portablePath()}={}) {
             providers.push({...id,state:'verified-sample',sample:row.playback,permissions:row.permissions});
         }catch(error){
             providers.push({...id,state:'unverified',code:error.code??'MEDIA_PACK_FAILURE',reason:error.message,
-              next:error.code==='MEDIA_PERMISSION'?'Check local read and scoped subprocess permissions.':
+              ...(error.code==='MEDIA_TOOL_TIMEOUT'&&{diagnostic:error.diagnostic}),
+              next:error.code==='MEDIA_TOOL_TIMEOUT'?timeoutHint:
+                error.code==='MEDIA_PERMISSION'?'Check local read and scoped subprocess permissions.':
                 'Run setup-portable-media.mjs for this release. Check the directory and pinned file digests.'});
         }
     }
@@ -259,6 +287,7 @@ export function compareMediaReads(first,second) {
         scope:'Container family, A/V tracks by kind and order, reported language and timelines within 100 ms. No content, completeness, chapter, subtitle or cross-parser index guarantee.'};
 }
 export function portableFailure(e) {
+    if(e.code==='MEDIA_TOOL_TIMEOUT')return {state:'unverified',code:e.code,diagnostic:e.diagnostic,reason:timeoutHint};
     return {state:'unverified',code:e.code??'MEDIA_READ_FAILED',
         reason:e.code==='MEDIA_PERMISSION'?'Check the host permissions. No retry.':
             'Inspect the selected media provider, input and budget. No substitution was made.'};

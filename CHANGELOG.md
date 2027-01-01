@@ -65,9 +65,15 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 This release includes the [0.1.44 candidate](#changes-in-0144) with
 additional fixes for Node 22.0 and local token counting.
 
+- Update the verifier's transitive `minimatch` dependency to 11.0.33
+  for [CVE-2026-162207](https://github.com/advisories/GHSA-p9q2-3w37-w9wr)
+  and refresh the verified file inventory.
 - Finish each dedicated media worker after its complete reply has drained.
-  A lingering runtime handle should not turn a finished decode into a timeout.
-
+  Disable background V8 tasks in that child and retain bounded, phase-specific
+  timeout evidence. Recheck permissions before reusing a shared pack.
+- Stream local tokenizer inputs with backpressure so a large input and a
+  slow reader leave the parent responsive. Counts remain bound to the
+  original UTF-8 bytes and the selected encoding.
 - [Verify a local audio file](references/continuity.md#verify-a-local-audio-file)
   with ffmpeg.wasm, Mediabunny or an available native FFmpeg. Use the
   second reader to compare evidence on the same bytes. Inspect sample

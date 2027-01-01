@@ -173,7 +173,10 @@ coexist so an update to one product leaves the other usable. Allow about
 on Linux. For a different location set `DRACISTE_MEDIA_HOME` to the same
 absolute, private, physical directory in the installer, CLI and agent host.
 Keep access restricted to your account. On Unix the directory must be owned
-by your user and must not be writable by group or others.
+by your user and must not be writable by group or others. These checks
+also apply when reusing an existing pack. Resolve the parent folder before
+choosing a custom location. For example, macOS can expose a system temp
+directory via a symbolic link. Choose a persistent private folder instead.
 
 Initial online setup needs HTTPS access to `registry.npmjs.org`. It checks
 the release-pinned SHA-512 of each npm archive before extracting any data,
@@ -184,6 +187,15 @@ input on stdin. The child has read access to its worker and lock, no file
 writes or subprocesses, no attached browser and no remote media loader.
 Node [permissions](https://nodejs.org/api/permissions.html) limit accidental
 access. For hostile inputs use appropriate OS isolation as well.
+
+The helper receives input in bounded chunks. Only this process runs V8
+with background work disabled to avoid hangs during shutdown. This can
+add startup time. A timeout stays unverified even when a reply has started.
+The diagnostic records the last observed phase, whether the input finished
+writing, whether a reply started and whether the OS reported an exit.
+A late phase such as `flushed` points to shutdown. Check host resources
+and the deadline before trying another reader. Reinstalling a healthy pack
+does not address a shutdown stall.
 
 `ffmpeg.wasm` uses the single-threaded [@ffmpeg/core](https://ffmpegwasm.netlify.app/docs/faq/)
 build with FFmpeg and ffprobe. The upstream core is GPL-2.0-or-later.

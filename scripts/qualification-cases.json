@@ -348,7 +348,8 @@
     "Backup pin checks reject a changed merge table with identical name, size and version",
     "CLI counts bind all four explicit encodings and can count zero bytes without guessing a model",
     "Empty direct directory can use a versioned backup but damaged pins cannot redirect to a legacy or ancestor copy",
-    "Offline inspection binds the table and known answer to the selected Python and imported tokenizer"
+    "Offline inspection binds the table and known answer to the selected Python and imported tokenizer",
+    "A slow tokenizer can wait for its parent and consume a multibyte stream larger than the pipe"
   ],
   "scripts/tests/mcp-modern.test.mjs": [
     "A dual or modern MCP client obtains tools on first contact with per-request metadata",
@@ -440,6 +441,7 @@
   "scripts/tests/portable-media.test.mjs": [
     "Both mandatory media providers decode the exact pinned waveform with scoped subprocesses",
     "One-shot worker finishes after flushing the complete binary, JSON and error frames even if the event loop stays busy",
+    "A stalled media reader reports its last verified phase without exposing stderr or promoting partial output",
     "Media setup supports offline sharing, concurrent publication and explicit recovery of a damaged generation",
     "Portable acquisition checks npm integrity before decompression and refuses extra download routes",
     "The host can deny a portable subprocess without falling back or broadening its permissions",

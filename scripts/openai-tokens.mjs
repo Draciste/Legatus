@@ -1,6 +1,7 @@
 // An explicit local count must never fall through to a network client.
 // The caller supplies one immutable UTF-8 snapshot, never a child command or a model alias.
-import {spawnSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
+import {pipeline} from 'node:stream/promises';
 import {readFile,lstat,access} from 'node:fs/promises';
 import {existsSync,realpathSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -49,11 +50,28 @@ export async function backupRoot(direct=runtimeRoot,root=managedSdk()) {
     throw Error('No matching backup installation.');
 }
 
-function isolated(file,args,input,timeout) {
+// Keep the event loop responsive while the other process imports the codec.
+// An input can exceed the kernel pipe buffer on every supported platform.
+async function isolated(file,args,input,timeout) {
     const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>
         /^(?:SystemRoot|WINDIR|TMPDIR|TEMP|TMP|LANG|LC_ALL)$/i.test(k)));
-    return spawnSync(file,args,{input,env,cwd:path.dirname(worker),encoding:'utf8',
-        timeout,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true});
+    function* chunks(){
+        for(let i=0;i<input.length;i+=65536)yield input.subarray(i,i+65536);
+    }
+    let child;
+    const completion=new Promise(resolve=>{
+        child=execFile(file,args,{env,cwd:path.dirname(worker),encoding:'utf8',shell:false,
+            timeout,killSignal:'SIGKILL',maxBuffer:8192,windowsHide:true},(error,stdout,stderr)=>{
+            const timedOut=error?.killed && error.signal==='SIGKILL';
+            resolve({error:timedOut?{code:'ETIMEDOUT'}:error,stdout,stderr,
+                status:error?.code??0,signal:error?.signal});
+        });
+    });
+    const sending=child?.stdin ? pipeline(chunks(),child.stdin).then(()=>null,e=>e) : null;
+    const [result,sendError]=await Promise.all([completion,sending]);
+    // Preserve a specific interpreter/worker fault. Never credit an incomplete send.
+    if(sendError&&!result.error)result.error=sendError;
+    return result;
 }
 
 export function readCount(r, expected) {
@@ -102,11 +120,14 @@ export async function inspectTables(rows) {
         !cache ? 'tokenizer-cache-unavailable' :
         !python?.executable ? 'tokenizer-interpreter-unavailable' :
         !sdk?.installed ? 'tokenizer-import-unavailable' : null;
-    sdk.encodingChecks=encodings.map(encoding=>{
-        if(reason)return {encoding,state:'unverified',reason};
-        const r=isolated(interpreter,['-I','-B','-X','utf8',pythonHelper,cache,encoding,'--table-json'],Buffer.alloc(0),8000);
-        return verifyTable(encoding,r,python,sdk);
-    });
+    sdk.encodingChecks=[];
+    for(const encoding of encodings){
+        if(reason)sdk.encodingChecks.push({encoding,state:'unverified',reason});
+        else{
+            const r=await isolated(interpreter,['-I','-B','-X','utf8',pythonHelper,cache,encoding,'--table-json'],Buffer.alloc(0),8000);
+            sdk.encodingChecks.push(verifyTable(encoding,r,python,sdk));
+        }
+    }
     sdk.probe='Offline ordinary-text sample for each encoding, separate from installation metadata';
 }
 
@@ -122,14 +143,14 @@ export async function countLocal(encoding, data) {
     const {interpreter,cache,selected}=await selectedPython();
     const primary=!interpreter ? {reason:'tokenizer-interpreter-unavailable'} :
         !cache ? {reason:'tokenizer-cache-unavailable'} :
-        readCount(isolated(interpreter,['-I','-B','-X','utf8',pythonHelper,cache,encoding,'--stdin-json'],input,budget),base);
+        readCount(await isolated(interpreter,['-I','-B','-X','utf8',pythonHelper,cache,encoding,'--stdin-json'],input,budget),base);
     if(!primary.reason) return {...base,source:'tiktoken',selection:selected,...primary};
     let backup,installation;
     try {
         const selectedBackup=await backupRoot();
         const dir=selectedBackup.directory;
         installation=selectedBackup.installation;
-        backup=readCount(isolated(process.execPath,['--max-old-space-size=768',worker,'count',encoding,dir],input,budget),base);
+        backup=readCount(await isolated(process.execPath,['--max-old-space-size=768',worker,'count',encoding,dir],input,budget),base);
     } catch { backup={reason:'tokenizer-runtime-unavailable'}; }
     if(backup.reason)
         throw Error('tiktoken: '+primary.reason+'. gpt-tokenizer: '+backup.reason+

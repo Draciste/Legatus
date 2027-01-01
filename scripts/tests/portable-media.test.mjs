@@ -73,7 +73,7 @@ test('One-shot worker finishes after flushing the complete binary, JSON and erro
         const original=await readFile(path.join(tools,name),'utf8');
         // Load the real implementation with a test-only exit sentinel. Relying on
         // event-loop quiescence rather than finishing at the last write fails.
-        const extra=name===child?"process.once('beforeExit',()=>{process.exitCode=72;setImmediate(()=>{});});\n":'';
+        const extra=name===child?"if(!process.execArgv.includes('--single-threaded'))process.exit(71);\nprocess.once('beforeExit',()=>{process.exitCode=72;setImmediate(()=>{});});\n":'';
         await writeFile(path.join(folder,name),extra+original,{flag:'wx'});
     }
     const {portableMedia:run}=await import(pathToFileURL(path.join(folder,'portable-media.mjs')));
@@ -86,6 +86,33 @@ test('One-shot worker finishes after flushing the complete binary, JSON and erro
     const decoded=await run(mb,wav,{operation:'qualify'});
     assert.equal(decoded.playback.outputSha256,sha(pcm));
     await assert.rejects(run(ff,wav,{operation:'audio',demuxer:'invalid'}),code('MEDIA_REQUEST'));
+});
+
+test('A stalled media reader reports its last verified phase without exposing stderr or promoting partial output',async t=>{
+    const folder=await work(t);
+    const child='portable-media-child.mjs';
+    for(const name of [child,'portable-media.mjs','portable-media-lock.json']){
+        let source=await readFile(path.join(tools,name),'utf8');
+        if(name===child){
+            assert.equal(source.split('checkWave(data);').length,2);
+            source=source.replace('checkWave(data);',`
+                process.stderr.write('do-not-echo\\nmedia-stage:invented\\n');
+                process.stdout.write(Buffer.from([0,0,0,34]));
+                await new Promise(()=>setInterval(()=>{},100));`);
+        }
+        await writeFile(path.join(folder,name),source,{flag:'wx'});
+    }
+    const {portableMedia:run,portableFailure:describe}=await import(pathToFileURL(path.join(folder,'portable-media.mjs')));
+    await assert.rejects(run(mb,wav,{operation:'qualify'},{timeoutMs:3000}),error=>{
+        assert.equal(error.code,'MEDIA_TOOL_TIMEOUT');
+        assert.equal(error.killed,true);
+        const summary=describe(error);
+        assert.equal(summary.state,'unverified');
+        assert.deepEqual(summary.diagnostic,{kind:'media-timeout',provider:mb,lastPhase:'input-verified',
+            inputFlushed:true,replyStarted:true,exited:false});
+        assert.doesNotMatch(JSON.stringify({error,summary}),/do-not-echo|invented/);
+        return true;
+    });
 });
 
 test('Media setup supports offline sharing, concurrent publication and explicit recovery of a damaged generation',async t=>{
@@ -126,6 +153,14 @@ test('Media setup supports offline sharing, concurrent publication and explicit 
     await assert.rejects(installPortableMedia({repair:true}),code('MEDIA_PACK_INTEGRITY'));
     assert.equal(await readFile(stray,'utf8'),'keep');
     if(process.platform!=='win32'){
+        // Changing the owner directory must invalidate a previously healthy
+        // pack, even if its generation and both file digests are unchanged.
+        await chmod(home,0o777);
+        const unsafe=e=>e.code==='MEDIA_PACK_INTEGRITY'&&e.message.includes('group and others');
+        await assert.rejects(portableMedia(mb,wav,{operation:'inspect'}),unsafe);
+        await assert.rejects(installPortableMedia({offline:true,repair:true}),unsafe);
+        await chmod(home,0o700);
+        assert.equal((await portableStatus()).ready,true);
         await chmod(portablePath(),0o777);
         await assert.rejects(portableMedia(ff,wav,{operation:'inspect'}),code('MEDIA_PACK_INTEGRITY'));
     }

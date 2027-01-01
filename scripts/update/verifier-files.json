@@ -1,6 +1,6 @@
 {
   "libraries": {
-    "lock": "572c365a7f184c94882d0019436fc34c06322003d53c3eb5e2998838f3297b6d",
+    "lock": "b2d4277a0781bc630fd7cd4585ea383996f607d4228f6617a5ad55766da76115",
     "manifest": "b72c734d7831bf966428317d55ce959a45328aec022386b5fada7a2572238bef",
     "packages": {
       "@gar/promise-retry": {
@@ -10,8 +10,8 @@
       },
       "@isaacs/nonrecursive-glob-match": {
         "files": 36,
-        "sha256": "5a2ec6f80dc8c961f93b8cb2c41e760b3b88314397229a3e301cc792d25f956c",
-        "size": 290356
+        "sha256": "1c0d2d48df1cb03de89eb19a8e462f2e22604ba7635cb72e9d5bf20520fb37e6",
+        "size": 297142
       },
       "@sigstore/bundle": {
         "files": 17,
@@ -85,8 +85,8 @@
       },
       "minimatch": {
         "files": 45,
-        "sha256": "19bf1d5d9c4b7211e6bc7886a6f0f2b09c4349117299e8e30dc06249ab92d88d",
-        "size": 743048
+        "sha256": "6ecc116331a3be5c4f3260b780e6206008ecbf43d6d1e1118fb6795634fde463",
+        "size": 779665
       },
       "ms": {
         "files": 4,

@@ -4,7 +4,8 @@ import {spawnSync} from 'node:child_process';
 import {mkdtemp, mkdir, writeFile, rm, readFile, copyFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {existsSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {backupRoot,countLocal,readCount} from '../openai-tokens.mjs';
 import {inputLimit,lockedBackup,runtimeRoot} from '../tokenizer-engine.mjs';
@@ -177,4 +178,51 @@ test('Offline inspection binds the table and known answer to the selected Python
     }
     assert.equal(run({},{}).state,'unverified');
     assert.equal(verifyTable(encoding,{status:1,stderr:'tokenizer-cache-corrupt'},python,sdk).reason,'tokenizer-cache-corrupt');
+});
+
+test('A slow tokenizer can wait for its parent and consume a multibyte stream larger than the pipe',async t=>{
+    const dir=await scratch(t);
+    const engine=pathToFileURL(path.join(root,'tokenizer-engine.mjs')).href;
+    // Keep the real counter and real byte/ID checks. Only the test peer waits
+    // for a parent acknowledgement before it starts to read from the pipe.
+    for(const name of ['openai-tokens.mjs','openai-json.mjs'])
+        await copyFile(path.join(root,name),path.join(dir,name));
+    await mkdir(path.join(dir,'update'));
+    await writeFile(path.join(dir,'update','inventory.mjs'),
+        'export async function selectedPython(){return {interpreter:null,selected:"fixture"}}');
+    await writeFile(path.join(dir,'tokenizer-engine.mjs'),`
+        export * from ${JSON.stringify(engine)};
+        import {boundedInput,lockedBackup,sha256,decode} from ${JSON.stringify(engine)};
+        import {existsSync,writeFileSync} from 'node:fs';
+        import {setTimeout as delay} from 'node:timers/promises';
+        if(process.argv[2]==='count'){
+            writeFileSync('ready','waiting');
+            const end=performance.now()+8000;
+            while(!existsSync('read')){
+                if(performance.now()>end)process.exit(70);
+                await delay(20);
+            }
+            const raw=await boundedInput(process.stdin);
+            const impl=await lockedBackup(process.argv[4]);
+            const encoding=process.argv[3];
+            console.log(JSON.stringify({version:impl.version,encoding,bytes:raw.length,
+                sha256:sha256(raw),tokens:impl.codec(encoding).count(decode(raw))}));
+        }`);
+    const api=await import(pathToFileURL(path.join(dir,'openai-tokens.mjs')));
+    const sample=Buffer.from('Tři koně. \ufeff 123,40\u00a0€ / 10 kg «سلام» yes ů 👩‍💻 日本語\r\n<|endoftext|>.'.repeat(24000));
+    assert.equal(sample.length,2232000);
+    const poll=setInterval(()=>{
+        if(existsSync(path.join(dir,'ready'))){
+            clearInterval(poll);
+            writeFileSync(path.join(dir,'read'),'proceed');
+        }
+    },20);
+    try{
+        const result=await api.countLocal('o200k_base',sample);
+        assert.equal(result.source,'gpt-tokenizer');
+        assert.equal(result.fallbackReason,'tokenizer-interpreter-unavailable');
+        assert.equal(result.tokens,888000);
+        assert.equal(result.bytes,sample.length);
+        assert.equal(result.sha256,sha(sample));
+    }finally{clearInterval(poll);}
 });

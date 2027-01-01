@@ -7,6 +7,8 @@ import {readFileSync} from 'node:fs';
 
 // Keep stderr clean on Node 22.0, where importing JSON emits a warning.
 const lock=JSON.parse(readFileSync(new URL('./portable-media-lock.json',import.meta.url),'utf8'));
+// Closed milestones only. Content, paths and third-party diagnostics stay private.
+const stage=name=>process.stderr.write('media-stage:'+name+'\n');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const maxBytes=64*1024**2;
 function fail(code,message,diagnostic) {throw Object.assign(Error(message),{code,diagnostic,known:true});}
@@ -89,6 +91,7 @@ async function ffmpeg(q,modules,data){
     runInContext(loader.toString('utf8'),context,{filename:'ffmpeg-core.js'});
     const core=await context.createFFmpegCore({locateFile:name=>'mem:/'+name});
     core.setThreads(1);
+    stage('processing');
     async function command(name,args,bound=q.logBytes) {
         const lines=[];
         let size=0,errors=false;
@@ -201,6 +204,7 @@ async function bunny(q,[source],data) {
     const context=scope({AbortController,AbortSignal,DOMException,ReadableStream,WritableStream,setTimeout,clearTimeout,queueMicrotask});
     const mb=runInContext(source.toString('utf8')+'\n;Mediabunny',context,{filename:'mediabunny.min.cjs'});
     const Bytes=runInContext('Uint8Array',context);
+    stage('processing');
     const input=new mb.Input({formats:mb.ALL_FORMATS,source:new mb.BufferSource(new Bytes(data))});
     try{
         const container=(await input.getFormat()).name;
@@ -268,11 +272,15 @@ function send(result,body) {
     if(header.length>4194304+65532)fail('MEDIA_OUTPUT_LIMIT','Portable metadata exceeded the result limit.');
     const size=Buffer.alloc(4);
     size.writeUInt32BE(header.length);
+    stage('reply');
     process.stdout.write(size);
     // A runtime handle can outlive a complete reply. This dedicated, single-use
     // process owns no external files. Exit only after the last write (including
     // a binary result) has drained, independently of platform and event-loop state.
-    const flushed=error=>process.exit(error?1:0);
+    const flushed=error=>{
+        if(!error)stage('flushed');
+        process.exit(error?1:0);
+    };
     if(body){
         process.stdout.write(header);
         process.stdout.write(body,flushed);
@@ -282,8 +290,11 @@ try {
     const allowed=scope=>process.permission?.has(scope);
     if(!process.permission || ['child','fs.write','addons','worker','fs.read'].some(allowed))
         fail('MEDIA_PERMISSION','The media worker requires scoped Node permissions.');
+    stage('reading');
     const {q,modules,data}=await input();
+    stage('input-verified');
     checkWave(data);
+    stage('loading');
     const {body,...result}=await (q.provider==='ffmpeg.wasm'?ffmpeg:bunny)(q,modules,data);
     send({...result,ok:true,provider:q.provider,inputSha256:hash(data),permissions:{
         node:process.version,mode:'scoped-child',worker:false,child:false,write:false,addons:false,

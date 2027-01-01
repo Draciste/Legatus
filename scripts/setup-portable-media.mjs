@@ -22,7 +22,7 @@ async function qualified(dir) {
     const result=await portableStatus({probe:true,dir});
     if(!result.ready){
         const fault=result.providers.find(p=>p.code);
-        throw mediaFault(fault.code,fault.provider+': '+fault.reason+' '+fault.next,{status:result});
+        throw mediaFault(fault.code,fault.provider+': '+fault.reason+' '+fault.next,{status:result,diagnostic:fault.diagnostic});
     }
     return result;
 }
@@ -53,6 +53,7 @@ export async function installPortableMedia({offline=false,from,repair=false}={})
     let payload=explicit?await readSeed():undefined;
     const exists=!await absent(dir);
     if(exists){
+        await verifyPackDirectory(home);
         await directory(dir);
         try{return {...await qualified(dir),installation:'reused'};}
         catch(e){
@@ -121,8 +122,9 @@ if(process.argv[1] && pathToFileURL(await realpath(process.argv[1]).catch(()=>pr
         if(result.ready===false)process.exitCode=1;
     }catch(error){
         console.error(JSON.stringify({ready:false,code:error.code??error.cause?.code??'MEDIA_INSTALL',
-            reason:error.message,retained:error.retained,
-            next:'Check storage, permissions, the pinned npm source or an offline export. Use --repair only to replace damaged media files.'}));
+            reason:error.message,retained:error.retained,diagnostic:error.diagnostic,
+            next:error.code==='MEDIA_TOOL_TIMEOUT'?'Check the last worker phase, available resources and time budget.':
+                'Check storage, permissions, the pinned npm source or an offline export. Use --repair only to replace damaged media files.'}));
         process.exitCode=1;
     }
 }
