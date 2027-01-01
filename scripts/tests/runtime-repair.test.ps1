@@ -36,7 +36,16 @@ try {
     $exported = & $initial.nodeExecutable $mediaSetup export $seed | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $exported.pack -cne $initial.portableMedia.pack -or
         $exported.sha256 -ne (Get-FileHash -LiteralPath $seed).Hash) { throw 'Unexpected offline media export.' }
-    $env:DRACISTE_MEDIA_HOME = Join-Path $workspace 'shared media'
+    # macOS can expose a temporary directory through /var -> /private/var.
+    # Keep the no-link rule for the media store. Resolve the fixture's parent once.
+    $physicalWorkspace = & $initial.nodeExecutable -p "require('node:fs').realpathSync.native(process.argv[1])" $workspace
+    if ($LASTEXITCODE -ne 0 -or $physicalWorkspace -isnot [string] -or
+        ![IO.Path]::IsPathFullyQualified($physicalWorkspace) -or
+        (Split-Path -Leaf $physicalWorkspace) -cne (Split-Path -Leaf $workspace) -or
+        (Get-FileHash -LiteralPath (Join-Path $physicalWorkspace (Split-Path -Leaf $seed))).Hash -ne $exported.sha256) {
+        throw 'Cannot identify the private repair workspace.'
+    }
+    $env:DRACISTE_MEDIA_HOME = Join-Path $physicalWorkspace 'shared media'
     $env:DRACISTE_MEDIA_SEED = $seed
     $onlyLocal = & $installer -Activate -Offline
     if (!$onlyLocal.portableMedia.ready -or !$onlyLocal.selected -or

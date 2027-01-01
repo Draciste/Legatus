@@ -300,7 +300,7 @@
     "scripts/tests/reviewer.test.mjs": "59f7dcc8324c0e7148bcacec23d260e67a1a4db2438f6ba71e0c1798bc5e9ddc",
     "scripts/tests/runtime-consumers.test.mjs": "6323c2efe538bb19a0d9e4b6b17a6c55e1cb87c9e50c604a7fa5ad0ae12ebcf5",
     "scripts/tests/runtime-profiles.test.mjs": "4da65366dfaeb9428f194db0fb9bb6c1327662a57e5fc33d7fd89ea6c2874419",
-    "scripts/tests/runtime-repair.test.ps1": "dad1061bb7f4e23a73145f1a0f579148a4200d17b55cd1b55b0e5b2f528e88c8",
+    "scripts/tests/runtime-repair.test.ps1": "7616d13b880ba9029a980fff6fbf32ecc24761f4c2b652392177ac3a844a486e",
     "scripts/tests/schedule.test.mjs": "16fa33248efcf48290cc96639941160a6a75ade24eafbf2c2c34f315eea449c8",
     "scripts/tests/session-evidence.test.mjs": "5d7c0a8447d56fb84df016ad3d6d6e48c273c662f2e58c48c711bd09e06b0f0b",
     "scripts/tests/stream-decisions-039.test.mjs": "11a352fe55e54ad23df474b557579f00e106b8769808bbcbde6625819ab2c692",
