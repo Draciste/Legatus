@@ -1,3 +1,4 @@
+import { reconcileMedia } from './portable.mjs';
 import { choices, choose, notificationStatus, productOffer, validateChoice } from './decisions.mjs';
 import path from 'node:path';
 
@@ -36,7 +37,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, realpath } from 'node:fs/promises';
 import { at, diagnostic, fault } from './diagnostics.mjs';
 import { inspectRuntime,clientObservation } from './runtime.mjs';
-import { versionText, dependencies, hostFreshness, hostObservation, inventoryNames, inventorySource } from './inventory.mjs';
+import { versionText, dependencies, inventoryBasis, reconcileInventory, hostFreshness, hostObservation, inventoryNames, inventorySource } from './inventory.mjs';
 const productTTL = day,
   dependencyTTL = 7 * day;
 const cacheFile = (c) => path.join(c.stateDir, 'cache.json');
@@ -112,6 +113,10 @@ export async function cacheOf(ctx) {
           issues.add(key);
           delete cache[key];
         }
+      }
+      if (ctx.root) {
+        await reconcileMedia(cache.dependencies,ctx.root);
+        reconcileInventory(cache.dependencies,ctx);
       }
       if (issues.size) {
         cache.cacheIssues = [...issues];
@@ -206,7 +211,7 @@ export async function refresh(
         }
       }
       const failed = rows.filter(row => row.diagnostic && !row.latest);
-      return { value: rows, sources, partial:failed.length>0, ...(failed.length ? {
+      return { value: rows, sources, ...(inventory===dependencies?{basis:inventoryBasis(ctx)}:{}), partial:failed.length>0, ...(failed.length ? {
         error: 'Incomplete dependency observations: ' + failed.map(row => row.name).join(', '),
         retryAt: now + 3600000
       } : {}) };
@@ -331,6 +336,7 @@ export async function status(ctx, cache, loadedVersion = ctx.local, insideWriter
         row.host=hostObservation(host, now);
       if (row.observation==='reported-only' && !(row.host?.present && row.host.freshness==='fresh'))
         row.observation='not-observed';
+      if(row.selectionChanged)return {...row,localObservation:'unverified',localObservedAt:null};
       return { ...row, localObservation:'recorded', localObservedAt:row.localObservedAt ?? cache.dependencies.at ?? null };
     }) ?? null,
     publicSources: sourceStatus(cache.platform?.sources,now),

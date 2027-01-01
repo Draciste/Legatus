@@ -1,3 +1,4 @@
+import { mediaEnvironment } from './media-paths.mjs';
 import path from 'node:path';
 import { claim, confirm, release } from './decisions.mjs';
 import { watchFile, unwatchFile } from 'node:fs';
@@ -93,6 +94,17 @@ export async function monitor(deliver, initial = null) {
   stop.refresh = observe;
   return stop;
 }
+export const workerEnvironment = (source=process.env) => ({
+  ...mediaEnvironment(source),
+  ...Object.fromEntries(
+    Object.entries(source).filter(([k]) =>
+      /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|ProgramW6432|ProgramFiles(?:\(x86\))?|TEMP|TMP|TMPDIR|LANG|LC_ALL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|XDG_(?:CACHE|STATE)_HOME|DEVAIAYE_(?:UPDATE_DIR|VERIFIER_NODE|UPDATE_CHROME(?:_CHANNEL)?)|LEGATUS_(?:UPDATE_DIR|VERIFIER_NODE|UPDATE_PYTHON|FF(?:MPEG|PROBE)_(?:EXECUTABLE|SHA256)|STATE_DIR|NODE_EXECUTABLE)|TIKTOKEN_CACHE_DIR|DATA_GYM_CACHE_DIR|CHROME_DEVTOOLS_MCP_PACKAGE_DIR)$/i.test(
+        k
+      )
+    )
+  )
+});
+
 export async function startup({ root, managed, protocol = false, deliver } = {}) {
   if (passiveDisabled()) return null;
   try {
@@ -103,13 +115,7 @@ export async function startup({ root, managed, protocol = false, deliver } = {})
     if (state.effectiveMode === 'manual' && !state.settingsDiagnostic) return null;
     if (state.passiveRefreshEligible) {
       // The worker serializes check/apply and rechecks freshness after acquiring the lock.
-      const env = Object.fromEntries(
-        Object.entries(process.env).filter(([k]) =>
-          /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|ProgramW6432|ProgramFiles(?:\(x86\))?|TEMP|TMP|TMPDIR|LANG|LC_ALL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|XDG_(?:CACHE|STATE)_HOME|DEVAIAYE_(?:UPDATE_DIR|VERIFIER_NODE|UPDATE_CHROME(?:_CHANNEL)?)|LEGATUS_(?:UPDATE_DIR|VERIFIER_NODE|UPDATE_PYTHON|FF(?:MPEG|PROBE)_(?:EXECUTABLE|SHA256)|STATE_DIR|NODE_EXECUTABLE)|TIKTOKEN_CACHE_DIR|DATA_GYM_CACHE_DIR|CHROME_DEVTOOLS_MCP_PACKAGE_DIR)$/i.test(
-            k
-          )
-        )
-      );
+      const env = workerEnvironment();
       const child = spawn(
         process.execPath,
         [fileURLToPath(new URL('cli.mjs', import.meta.url)), '--background', ctx.root, ctx.managed ?? ''],

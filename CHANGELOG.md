@@ -13,7 +13,8 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
-| [0.1.46](#changes-in-0146) | 2027-01-01 | Share verified media readers, qualify the selected runtime, and complete dependency checks after upstream interface changes. |
+| [0.1.47](#changes-in-0147) | 2027-01-01 | Verify audio with shared ffmpeg.wasm and Mediabunny readers. Keep their location across updates. Upgrading from 0.1.43 or earlier? Prepare the pack first and use the new updater for custom locations. |
+| [0.1.46](#changes-in-0146) | 2027-01-01 | Candidate only. Follow-up testing found that a background check could inspect the default media directory instead of the selected one. |
 | [0.1.45](#changes-in-0145) | 2027-01-01 | Candidate only. Additional testing revealed a mismatch between the media directories used by tests and the CLI. |
 | [0.1.44](#changes-in-0144) | 2027-01-01 | Candidate only. The portability checks failed before publication. |
 | [0.1.43](#changes-in-0143) | 2026-12-29 | Preview a Responses call without a token forecast. Report incomplete counts by field in the CLI and MCP. |
@@ -61,10 +62,31 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
 
+## Changes in 0.1.47
+
+This release includes [0.1.44](#changes-in-0144), [0.1.45](#changes-in-0145)
+and [0.1.46](#changes-in-0146).
+
+- Install and check the required ffmpeg.wasm and Mediabunny readers in
+  the same per-user store as DevAiAye. Choose either reader directly when
+  it supports the request. Native FFmpeg remains available. See
+  [dependencies](references/dependencies.md) and [updates](references/updates.md).
+- Preserve `DRACISTE_MEDIA_HOME`, `DRACISTE_MEDIA_SEED` and the applicable
+  system directory in update workers. A scheduler needs these settings
+  in its own environment. The default update mode remains notification.
+- Discard stale dependency observations when the selected store, release
+  or tools change. Retain independent host evidence and service retry
+  limits. Report recognized media failures by reader and code.
+- Keep media setup and checks usable during partial runtime repair without
+  the updater. A matching verified shared pack can be reused.
+- Follow the [first upgrade steps](references/updates.md#portable-media-updates)
+  for installations through 0.1.43. With a custom media directory, use
+  the new updater to avoid checking a different pack.
+
 ## Changes in 0.1.46
 
-This release includes the changes from [0.1.44](#changes-in-0144)
-and [0.1.45](#changes-in-0145).
+The [qualification tag](https://github.com/Draciste/Legatus/tree/v0.1.46)
+was not published as a release. Its changes ship in [0.1.47](#changes-in-0147).
 
 - Distinguish files in use, permission failures and other I/O errors from
   missing or damaged portable media dependencies. Recheck both readers
@@ -110,13 +132,13 @@ the [portability checks](https://github.com/Draciste/Legatus/actions/runs/531715
 after retries. In an isolated Debian environment, two test subprocesses
 looked for media in the account's default directory instead of the selected
 home. On Windows, the same tests could pass using a different installation.
-No release was published for this tag. See [0.1.46](#changes-in-0146).
+No release was published for this tag. See [0.1.47](#changes-in-0147).
 
 ## Changes in 0.1.44
 
 The [tag](https://github.com/Draciste/Legatus/tree/v0.1.44) introduced
 shared media readers. It did not pass the [portability checks](https://github.com/Draciste/Legatus/actions/runs/53151454664).
-No release was published for this tag. See [0.1.46](#changes-in-0146).
+No release was published for this tag. See [0.1.47](#changes-in-0147).
 
 ## Changes in 0.1.43
 

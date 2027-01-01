@@ -296,7 +296,7 @@ async function fixtureHome(t) {
   const boot = path.join(home, 'bootstrap');
   await mkdir(boot);
   await copyFile(path.join(codeDir, '..', 'file-identity.mjs'), path.join(boot, 'file-identity.mjs'));
-  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs', 'runtime.mjs', 'portable.mjs'])
+  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs', 'runtime.mjs', 'portable.mjs', 'media-paths.mjs'])
     await copyFile(path.join(codeDir, f), path.join(boot, f));
   await copyFile(path.join(codeDir, 'launch.mjs'), path.join(home, 'launch.mjs'));
   await atomic(path.join(home, 'managed.json'), {

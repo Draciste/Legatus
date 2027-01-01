@@ -165,12 +165,16 @@ explicitly. Do not solve a denied probe by running as administrator.
 
 DevAiAye and Legatus share one generation per user when the
 [media lock](../scripts/portable-media-lock.json) matches. Different generations
-coexist so an update to one product leaves the other usable. Allow about
+coexist so an update to one product leaves the other usable. For a managed
+installation through 0.1.43, use the [first upgrade procedure](updates.md#portable-media-updates)
+before switching to a release with these readers. Allow about
 34 MiB per generation plus space for staging. The default locations are
 `%LOCALAPPDATA%/Draciste/media` on Windows,
 `~/Library/Application Support/Draciste/media` on macOS and
 `$XDG_DATA_HOME/Draciste/media` (usually `~/.local/share/Draciste/media`)
-on Linux. For a different location set `DRACISTE_MEDIA_HOME` to the same
+on Linux. An empty or relative `XDG_DATA_HOME` uses the per-user Linux
+default. A malformed explicit override fails the check. For a different
+location set `DRACISTE_MEDIA_HOME` to the same
 absolute, private, physical directory in the installer, CLI and agent host.
 Keep access restricted to your account. On Unix the directory must be owned
 by your user and must not be writable by group or others. These checks

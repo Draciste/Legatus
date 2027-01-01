@@ -4,7 +4,7 @@ import {pipeline} from 'node:stream/promises';
 import {createHash} from 'node:crypto';
 import {constants,readFileSync} from 'node:fs';
 import {lstat, open, realpath} from 'node:fs/promises';
-import os from 'node:os';
+import {homedir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -21,17 +21,24 @@ const busyHint='Wait for the other process to release the files, then retry the 
 const ioHint='Check the storage and file handle limits, then retry the check before considering repair.';
 const permission = e => ['ERR_ACCESS_DENIED','EPERM','EACCES'].includes(e?.code);
 
-export function portableHome(env=process.env, platform=process.platform, home=os.homedir()) {
-    const base=platform==='win32'?env.LOCALAPPDATA || path.join(home,'AppData','Local'):
-        platform==='darwin'?path.join(home,'Library','Application Support'):
-            env.XDG_DATA_HOME || path.join(home,'.local','share');
-    const folder=env.DRACISTE_MEDIA_HOME ?? path.join(base,'Draciste','media');
-    if(!path.isAbsolute(folder) || /[\u0000-\u001f]/.test(folder) ||
+// Recovery can run without the update tree, and the bootstrap without this
+// runtime. A contract test keeps this resolver identical in both entry points.
+export function portableHome(env=process.env, platform=process.platform, home) {
+    const local=(...parts)=>path.join(home??homedir(),...parts);
+    let folder=env.DRACISTE_MEDIA_HOME;
+    if(folder===undefined){
+        const base=platform==='win32'?env.LOCALAPPDATA || local('AppData','Local'):
+            platform==='darwin'?local('Library','Application Support'):
+            path.isAbsolute(env.XDG_DATA_HOME||'')?env.XDG_DATA_HOME:local('.local','share');
+        folder=path.join(base,'Draciste','media');
+    }
+    if(typeof folder!=='string'||!path.isAbsolute(folder) || /[\u0000-\u001f]/.test(folder) ||
        (platform==='win32' && !/^[a-z]:[\\/][^:*?<>|"]+$/i.test(folder)) ||
        path.resolve(folder)===path.parse(folder).root)
-        throw mediaFault('MEDIA_PACK_PATH','Use a private, absolute local media directory.');
+        throw Object.assign(Error('Use a private, absolute local media directory.'),{code:'MEDIA_PACK_PATH'});
     return path.resolve(folder);
 }
+
 export const portablePath = () => path.join(portableHome(),portableID);
 const stats={bigint:true};
 const same=(a,b)=>a.isFile() && b.isFile() && ['dev','ino','size','mtimeNs','ctimeNs'].every(k=>a[k]===b[k]);

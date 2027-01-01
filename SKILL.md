@@ -6,6 +6,9 @@ description: Use an OpenAI project key for Responses, Decisions, files, managed 
 # LEGATVS NATVS
 
 For update notices and the connected MCP process's version, use the read-only `update_status` tool. For a silent updater, compare `lastSuccess` and `passiveCheckBlock` using `node scripts/openai-agents.mjs update status` in a checkout or `node launch.mjs update status` in a managed home. A cached `current` alone says nothing about refresh eligibility. After a managed switch, `node launch.mjs update verify --expect X.Y.Z` tests fresh CLI and MCP clients and checks the SDK with offline requests. An earlier or later SDK can qualify against its own lockfile and the required operations. See [maintenance and recovery](references/updates.md) for partial installs, dependencies and update policies.
+For a [first upgrade from 0.1.43 or earlier](references/updates.md#portable-media-updates),
+use a verified new updater with any custom media directory. An old updater
+can qualify the default pack instead.
 
 When receiving a new update notice, briefly tell the user the component and the available version. Check the current offer and owner with `update status` before acting. On a clear decline use `update skip --version X.Y.Z` for just that offer. For a requested delay use `update snooze --version X.Y.Z --hours N` (1–8760), or `update remind --version X.Y.Z` to re-arm it. Add `--dependency NAME` for a component. Use exact values from `notifications`. Silence is not a decision. Only disable all passive checks on explicit request. Use the installation owner's normal update route for an approved install. MCP status is read-only.
 

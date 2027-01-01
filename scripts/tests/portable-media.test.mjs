@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import {chmod,lstat,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
+import {chmod,mkdir,lstat,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -69,6 +69,7 @@ test('Both mandatory media providers decode the exact pinned waveform with scope
 test('One-shot worker finishes after flushing the complete binary, JSON and error frames even if the event loop stays busy',async t=>{
     const folder=await work(t);
     const child='portable-media-child.mjs';
+    // Standalone repair cannot rely on anything in update/.
     for(const name of [child,'portable-media.mjs','portable-media-lock.json']){
         const original=await readFile(path.join(tools,name),'utf8');
         // Load the real implementation with a test-only exit sentinel. Relying on
@@ -91,6 +92,7 @@ test('One-shot worker finishes after flushing the complete binary, JSON and erro
 test('A stalled media reader reports its last verified phase without exposing stderr or promoting partial output',async t=>{
     const folder=await work(t);
     const child='portable-media-child.mjs';
+    // Standalone repair cannot rely on anything in update/.
     for(const name of [child,'portable-media.mjs','portable-media-lock.json']){
         let source=await readFile(path.join(tools,name),'utf8');
         if(name===child){
@@ -247,6 +249,9 @@ test('Portable acquisition checks npm integrity before decompression and refuses
     assert.throws(()=>portableHome({DRACISTE_MEDIA_HOME:path.parse(root).root}),code('MEDIA_PACK_PATH'));
     assert.equal(portableHome({},'darwin',root),path.join(root,'Library','Application Support','Draciste','media'));
     assert.equal(portableHome({XDG_DATA_HOME:root},'linux',root),path.join(root,'Draciste','media'));
+    assert.equal(portableHome({XDG_DATA_HOME:'relative'},'linux',root),
+        path.join(root,'.local','share','Draciste','media'));
+    assert.throws(()=>portableHome({DRACISTE_MEDIA_HOME:'',XDG_DATA_HOME:root},'linux',root),code('MEDIA_PACK_PATH'));
     if(process.platform==='win32')
         assert.equal(portableHome({LOCALAPPDATA:root}),path.join(root,'Draciste','media'));
 });
@@ -264,7 +269,223 @@ test('The host can deny a portable subprocess without falling back or broadening
     assert.deepEqual(JSON.parse(stdout),{code:'MEDIA_PERMISSION',child:false});
 });
 
-test('Media update signals distinguish the runtime package from upstream maintenance of its embedded engine',async()=>{
+async function checkRelatedSelections(dir,rows) {
+    const load=name=>import(pathToFileURL(path.join(tools,'update',name+'.mjs')));
+    const {cacheOf}=await load('cli');
+    const {inventoryBasis}=await load('inventory');
+    const {schedule}=await load('schedule');
+    const {mediaEnvironment,portableHome:bootstrapHome}=await load('media-paths');
+    assert.equal(portableHome.toString(),bootstrapHome.toString());
+    for(const env of [{},{DRACISTE_MEDIA_HOME:dir},{XDG_DATA_HOME:dir}]){
+        assert.equal(portableHome(env),bootstrapHome(env));
+    }
+    for(const resolve of [portableHome,bootstrapHome]){
+        assert.throws(()=>resolve({DRACISTE_MEDIA_HOME:''}),code('MEDIA_PACK_PATH'));
+    }
+    const lower=mediaEnvironment({draciste_media_home:'example',DRACISTE_MEDIA_OTHER:'omit'});
+    assert.deepEqual(Object.keys(lower),process.platform==='win32'?['draciste_media_home']:[]);
+    const controls=[
+        ['LEGATUS_FFMPEG_EXECUTABLE',['FFmpeg']],
+        ['LEGATUS_FFPROBE_SHA256',['FFmpeg']],
+        ['LEGATUS_UPDATE_PYTHON',['Python','tiktoken']],
+        ['TIKTOKEN_CACHE_DIR',['Python','tiktoken']],
+        ['LEGATUS_NODE_EXECUTABLE',['openai']]
+    ];
+    const ctx={root,stateDir:dir,local:'1.0.2'};
+    const basis=inventoryBasis(ctx), at=Date.now();
+    const sample=name=>({name,owner:'test',installed:'1.2.3',latest:'1.2.4',newer:true,
+        presence:'installed',observation:'version-matches',evidence:{state:'verified-sample'}});
+    const names=[...new Set(controls.flatMap(([,n])=>n))];
+    const value=[...rows,...names.map(sample),sample('unrelated')];
+    const put=items=>writeFile(path.join(dir,'cache.json'),JSON.stringify({
+        dependencies:{at,checked:at,retryAt:at+60000,rateLimited:true,basis,value:items}}));
+    await put(value);
+    for(const [key,targets] of controls){
+        const prior=process.env[key];
+        try{
+            process.env[key]=path.join(dir,'other');
+            const dep=(await cacheOf(ctx)).dependencies;
+            assert.equal(dep.at,0,key);
+            assert.equal(dep.retryAt,at+60000);
+            assert.equal(dep.rateLimited,true);
+            assert.deepEqual(dep.value.filter(row=>row.selectionChanged).map(row=>row.name),targets,key);
+            for(const row of dep.value.filter(row=>row.selectionChanged)){
+                assert.equal(row.installed,null);
+                assert.equal(row.observation,'unverified');
+                assert.equal(row.evidence,undefined);
+                assert.equal(row.presence,undefined);
+            }
+            assert.equal(dep.value.at(-1).installed,'1.2.3');
+            assert.ok(dep.value.slice(0,3).every(row=>row.installed===row.wanted));
+        } finally {
+            if(prior===undefined)delete process.env[key];
+            else process.env[key]=prior;
+        }
+    }
+    assert.equal((await cacheOf(ctx)).dependencies.at,at);
+    const previous=(await cacheOf({...ctx,local:'1.0.1'})).dependencies;
+    assert.equal(previous.at,0);
+    assert.ok(previous.value.every(row=>!row.installed));
+    await put(value.slice(3));
+    const legacy=(await cacheOf(ctx)).dependencies;
+    assert.equal(legacy.at,0);
+    assert.equal(legacy.value.filter(row=>row.owner==='shared media pack'&&row.installed===null).length,3);
+    const prior=process.env.DRACISTE_MEDIA_SEED;
+    try{
+        const file=path.join(dir,'private-seed-name.zip');
+        process.env.DRACISTE_MEDIA_SEED=file;
+        assert.ok(!JSON.stringify(inventoryBasis(ctx)).includes('private-seed-name.zip'));
+        for(const platform of ['darwin','win32','linux']){
+            const plan=schedule(ctx,platform);
+            assert.ok(plan.mediaEnvironment.some(k=>k.toUpperCase()==='DRACISTE_MEDIA_SEED'));
+            assert.ok(!JSON.stringify(plan).includes('private-seed-name.zip'));
+        }
+    } finally {
+        if(prior===undefined)delete process.env.DRACISTE_MEDIA_SEED;
+        else process.env.DRACISTE_MEDIA_SEED=prior;
+    }
+}
+
+// Runtime verification reads JSON on stdout even when the child fails.
+async function checkFailureDiagnostics(dir) {
+    const {run}=await import('../update/process.mjs');
+    const sample=await portableStatus({probe:false});
+    assert.equal(sample.ready,true);
+    sample.ready=false;
+    const secret='private-failure-payload';
+    const [first,second]=sample.providers;
+    Object.assign(first,{state:'unverified',code:'MEDIA_PACK_BUSY',reason:secret});
+    Object.assign(second,{state:'unverified',code:'MEDIA_PACK_MISSING',reason:secret});
+    async function fail(probeReport,value,expected=[]){
+        const args=['-e','process.stdout.write(process.argv[1]);process.exitCode=1',JSON.stringify(value)];
+        await assert.rejects(run(process.execPath,args,{cwd:dir,probeReport}),e=>{
+            assert.equal(e.code,'SUBPROCESS_FAILED');
+            assert.equal(e.exitCode,1);
+            assert.ok(!JSON.stringify([e.message,e.observed]).includes(secret));
+            const problems=e.observed?.portableMedia??[];
+            assert.deepEqual(problems.map(p=>[p.provider,p.code]),expected);
+            if(expected.length)assert.match(e.message,/setup-portable-media\.mjs check/);
+            else assert.doesNotMatch(e.message,/:\s*$/);
+            return true;
+        });
+    }
+    const issues=[['ffmpeg.wasm','MEDIA_PACK_BUSY'],['mediabunny','MEDIA_PACK_MISSING']];
+    await fail('media-check',sample,issues);
+    await fail('doctor',{portableMedia:sample},issues);
+    await fail(undefined,sample);
+    await fail('media-check',{...sample,ready:true});
+    await fail('media-check',{...sample,providers:[first,first]});
+    await fail('media-check',{...sample,providers:[{...first,code:secret},second]},issues.slice(1));
+}
+
+async function checkMediaUpdatePaths(dir,rows) {
+    // Capture the actual detached-worker dispatch in a fresh process. Never
+    // start a real update or expose the parent's credentials to this probe.
+    const code=`
+        import assert from 'node:assert/strict';
+        import cp from 'node:child_process';
+        import {syncBuiltinESMExports} from 'node:module';
+        import {pathToFileURL} from 'node:url';
+        import path from 'node:path';
+        const [tools,dir]=process.argv.slice(1);
+        const load=name=>import(pathToFileURL(path.join(tools,'update',name+'.mjs')));
+        for(const k of ['CI','LEGATUS_UPDATE_MODE','DEVAIAYE_UPDATE_MODE','NODE_TEST_CONTEXT']) delete process.env[k];
+        const expected={DRACISTE_MEDIA_HOME:path.join(dir,'Library 庫'),DRACISTE_MEDIA_SEED:path.join(dir,'Seed č.zip'),
+            XDG_DATA_HOME:path.join(dir,'Data')};
+        const excluded={DRACISTE_MEDIA_OTHER:'omit',XDG_OTHER_HOME:'omit',OPENAI_API_KEY:'synthetic'};
+        Object.assign(process.env,expected,excluded,{LEGATUS_UPDATE_DIR:path.join(dir,'B'),DEVAIAYE_UPDATE_DIR:path.join(dir,'A')});
+        const dispatch=[];
+        cp.spawn=(exe,args,opts)=>{dispatch.push({args,env:opts.env});return {on(){},unref(){}};};
+        syncBuiltinESMExports();
+        const {startup}=await load('notice');
+        await startup({root:path.dirname(tools),protocol:true});
+        assert.equal(dispatch.length,1);
+        assert.equal(dispatch[0].args[1],'--background');
+        for(const env of [dispatch[0].env,(await load('process')).cleanEnv()]){
+            for(const [k,v] of Object.entries(expected))assert.equal(env[k],v,k);
+            for(const k of Object.keys(excluded))assert.equal(Object.hasOwn(env,k),false,k);
+        }
+    `;
+    const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>
+        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|HOME|USERPROFILE|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG)$/i.test(k)));
+    await exec(process.execPath,['--input-type=module','-e',code,tools,dir],{env,timeout:30000,windowsHide:true});
+    const {cacheOf}=await import(pathToFileURL(path.join(tools,'update','cli.mjs')));
+    const ctx={root,stateDir:dir}, now=Date.now();
+    const cache=path.join(dir,'cache.json');
+    const save=items=>writeFile(cache,JSON.stringify({dependencies:{at:now,checked:now,
+        value:[...items,{name:'unrelated',installed:'1.2.3',latest:'1.2.4'}]}}));
+    const observe=async()=> (await cacheOf(ctx)).dependencies;
+    const marked=rows.map(r=>({...r,localObservedAt:now,presence:'installed',observation:'version-matches',
+        relativeToPin:'same',relativeToLatest:'older',matchesPin:true,newer:true}));
+    await save(marked);
+    const before=await observe();
+    assert.equal(before.at,now);
+    assert.deepEqual(before.value.slice(0,3).map(r=>r.installed),rows.map(r=>r.wanted));
+    const expectStale=async()=>{
+        const d=await observe();
+        assert.equal(d.at,0);
+        assert.equal(d.value.at(-1).installed,'1.2.3');
+        assert.equal(d.value.length,4);
+        for(const r of d.value.slice(0,3)){
+            assert.equal(r.installed,null);
+            assert.equal(r.verification,'unverified');
+            assert.match(r.diagnostic,/selection changed/i);
+            assert.equal(r.matchesPin,null);
+            assert.equal(r.relativeToPin,'unknown');
+            assert.equal(r.relativeToLatest,'unknown');
+            assert.equal(r.presence,undefined);
+            assert.equal(r.localObservedAt,undefined);
+            assert.equal(r.observation,'unverified');
+            assert.equal(r.newer,undefined);
+        }
+    };
+    const prior=process.env.DRACISTE_MEDIA_HOME;
+    try{
+        process.env.DRACISTE_MEDIA_HOME=path.join(dir,'different library');
+        await expectStale();
+    } finally {
+        if(prior===undefined)delete process.env.DRACISTE_MEDIA_HOME;
+        else process.env.DRACISTE_MEDIA_HOME=prior;
+    }
+    assert.equal((await observe()).at,now);
+    // A changed seed alone does not move the installation.
+    const seed=process.env.DRACISTE_MEDIA_SEED;
+    try{
+        process.env.DRACISTE_MEDIA_SEED=path.join(dir,'different-seed.zip');
+        assert.equal((await observe()).at,now);
+    } finally {
+        if(seed===undefined)delete process.env.DRACISTE_MEDIA_SEED;
+        else process.env.DRACISTE_MEDIA_SEED=seed;
+    }
+    await save(rows.map(({selection,...rest})=>rest));
+    await expectStale();
+    await save(rows.map(r=>({...r,pack:'e'.repeat(64)})));
+    await expectStale();
+    await save(rows.slice(1));
+    const partial=await observe();
+    assert.equal(partial.at,0);
+    assert.ok(partial.value.filter(r=>r.owner==='shared media pack').every(r=>!r.installed));
+    // Replace a missing pack by a partial tree in the very same location.
+    try{
+        const home=path.join(dir,'fresh');
+        process.env.DRACISTE_MEDIA_HOME=home;
+        const unavailable=await portableRows(root,async()=>({latest:null}));
+        await save(unavailable);
+        assert.equal((await observe()).at,now);
+        await mkdir(portablePath(),{recursive:true,mode:0o700});
+        await expectStale();
+        const empty=await portableRows(root,async()=>({latest:null}));
+        await save(empty);
+        assert.equal((await observe()).at,now);
+        await writeFile(path.join(portablePath(),pkg.packages[ff].files[0].file),'damaged');
+        await expectStale();
+    } finally {
+        if(prior===undefined)delete process.env.DRACISTE_MEDIA_HOME;
+        else process.env.DRACISTE_MEDIA_HOME=prior;
+    }
+}
+
+test('Media update signals distinguish the runtime package from upstream maintenance of its embedded engine',async t=>{
     const tags=[{name:'n9.0.10'},{name:'n9.0.5'},{name:'n9.0.55-dev'},{name:'n9.1.1'},{name:'n8.0.5'}];
     assert.equal(enginePatch(tags,'9.0.2'),'9.0.10');
     assert.equal(enginePatch(tags,'8.1.3'),null);
@@ -283,6 +504,10 @@ test('Media update signals distinguish the runtime package from upstream mainten
     });
     assert.equal(rows.length,3);
     assert.ok(rows.every(row=>row.pack===portableID&&row.required&&row.installed===row.wanted));
+    const dir=await work(t);
+    await checkMediaUpdatePaths(dir,rows);
+    await checkFailureDiagnostics(dir);
+    await checkRelatedSelections(dir,rows);
     assert.deepEqual(rows.map(row=>[row.name,row.latest]),[
         ['@ffmpeg/core','99.0.1'],['mediabunny','99.0.1'],['ffmpeg.wasm engine',pkg.packages[ff].engine]]);
     assert.equal(includesPortable('0.1.43'),false);

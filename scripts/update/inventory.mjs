@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import {portableRows} from './portable.mjs';
+import {portableRows,includesPortable} from './portable.mjs';
 import {tmpdir} from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ import { constants } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { describe, npmScript, npmSupport } from './runtime.mjs';
 import { product } from './product.mjs';
-import { compare, json, remoteJson, settings, validVersion } from './core.mjs';
+import { compare, digest, json, remoteJson, settings, validVersion } from './core.mjs';
 const exec = promisify(execFile);
 const packageURL = (name) => 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/latest';
 
@@ -226,6 +226,57 @@ const host = (name, owner, required) => ({
   installed: null,
   latest: null
 });
+// A shared maintenance directory can outlive a release or a user's
+// explicit selections. Bind observations to their inputs, not to the cache
+// file. Do not copy paths, credentials or other environment values into keys.
+const targetKey=(...values)=>digest(JSON.stringify(values));
+export function inventoryBasis(ctx) {
+  const env=process.env;
+  const key=(...keys)=>targetKey(...keys.map(k=>env[k]));
+  return {
+    release:targetKey(product.name,ctx.local,process.platform,process.arch),
+    runtime:targetKey(process.version,process.execPath),
+    search:key('PATH','PATHEXT','LOCALAPPDATA','HOME','USERPROFILE'),
+    media:key('LEGATUS_FFMPEG_EXECUTABLE','LEGATUS_FFMPEG_SHA256','LEGATUS_FFPROBE_EXECUTABLE','LEGATUS_FFPROBE_SHA256'),
+    python:key('LEGATUS_UPDATE_PYTHON','TIKTOKEN_CACHE_DIR','DATA_GYM_CACHE_DIR'),
+    sdk:key('LEGATUS_STATE_DIR','LEGATUS_NODE_EXECUTABLE')
+  };
+}
+export function reconcileInventory(section,ctx) {
+  if(!Array.isArray(section?.value))return;
+  const old=section.basis;
+  // A full pre-binding inventory is not evidence for the active version.
+  if(!old && !section.value.some(row=>row.name==='Node.js'&&row.owner==='runtime installation channel'))return;
+  const key=inventoryBasis(ctx);
+  const release=old?.release!==key.release;
+  const runtime=old?.runtime!==key.runtime;
+  const search=old?.search!==key.search;
+  section.value=section.value.map(row=>{
+    const name=row.name;
+    const stale=release || (runtime && ['Node.js','npm'].includes(name)) ||
+      ((old?.media!==key.media || search) && name==='FFmpeg') ||
+      ((old?.python!==key.python || search) && ['Python','tiktoken'].includes(name)) ||
+      ((old?.sdk!==key.sdk || search || runtime) && name==='openai') ||
+      (search && ['OpenAI CLI','Codex CLI','codex-security','tunnel-client','npm','PowerShell'].includes(name));
+    if(!stale)return row;
+    section.at=0;
+    // A configured host's timestamped report has its own freshness rules.
+    return {name,owner:'pending selection check',required:row.required,scope:row.scope,
+      ...(row.host?{host:row.host}:{}),
+      installed:null,latest:null,observation:'unverified',selectionChanged:true,
+      diagnostic:'Dependency selection changed. Refresh dependencies.'};
+  });
+  if(includesPortable(ctx.local)&&!section.value.some(row=>row.owner==='shared media pack')){
+    section.at=0;
+    for(const name of ['@ffmpeg/core','mediabunny','ffmpeg.wasm engine']){
+      if(!section.value.some(row=>row.name===name))
+        section.value.push({name,owner:'shared media pack',required:true,installed:null,latest:null,
+          observation:'unverified',verification:'unverified',selectionChanged:true,
+          diagnostic:'Shared media selection changed. Refresh dependencies.'});
+    }
+  }
+}
+
 export async function dependencies(ctx, {now = Date.now(), force = false, prior = {}, sources = {}, offline=false} = {}) {
   async function observe(key, read, valid = () => true) {
     if (offline) return {latest:null};

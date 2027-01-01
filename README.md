@@ -327,6 +327,9 @@ node scripts/openai-workbench.mjs tokens.local o200k_base README.md
 reuses a [per-user media pack](references/dependencies.md#required-portable-media-readers)
 shared with DevAiAye. The updater tracks both packages. The PowerShell
 runtime installer includes this step. No global PATH changes are needed.
+Upgrading from 0.1.43 or earlier? Follow the
+[first upgrade steps](references/updates.md#portable-media-updates).
+With a custom directory the old updater can check the wrong pack.
 
 `qualify` checks both readers with real WAV bytes and uses a synthetic transport. No API key or billable work is needed.
 Check the local Legatus version with `node scripts/openai-agents.mjs version`

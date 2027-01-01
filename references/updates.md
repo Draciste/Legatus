@@ -225,6 +225,26 @@ Set `LEGATUS_UPDATE_PYTHON` to the absolute interpreter used for optional tiktok
 
 To check while the agent is closed, `update schedule` prints a daily current-user Task Scheduler action on Windows, a LaunchAgent on macOS, or systemd user unit templates on Linux. Register them only if desired. All invoke `update tick` and honor the selected policy.
 
+The `mediaEnvironment` field lists the names of media settings in the
+invoking process. Values are private. Configure the same settings for the
+scheduler account and verify them there. A scheduled job may have a different
+environment from your interactive shell. The templates do not install a job.
+
+The background worker and its setup and check processes preserve
+`DRACISTE_MEDIA_HOME`, `DRACISTE_MEDIA_SEED` and `XDG_DATA_HOME`.
+The ZIP supplies the media pack only. A complete product update may still
+need network access. Before the first upgrade of a managed installation
+from 0.1.43 or earlier, see [Portable media updates](#portable-media-updates).
+A legacy updater can check the wrong directory even in the foreground.
+
+Changing media stores, replacing the pack or selecting a different lock
+invalidates cached local claims. The inventory also checks changes to
+the optional FFmpeg pair or selected Python interpreter.
+File metadata can invalidate a result. It cannot prove integrity or decoding.
+A recorded version is a past observation. Run `update check --fresh` for
+the current inventory and `node scripts/setup-portable-media.mjs check`
+for both sample decodes. Existing rate limits still apply.
+
 The offline status shows the configured mode, the effective mode and why passive
 checks are enabled or suppressed in this process. A partial dependency observation
 identifies the affected rows and schedules another check after one hour. Healthy
@@ -256,16 +276,35 @@ successful timestamp and lock release. Never clear a lock based on age alone.
 
 ## Portable media updates
 
-From 0.1.46 the release pins `@ffmpeg/core` and `mediabunny`. The dependency
+From 0.1.47 the release pins `@ffmpeg/core` and `mediabunny`. The dependency
 check also tracks `ffmpeg.wasm engine` for newer FFmpeg patch tags on the
 embedded branch. Use [the verified setup](dependencies.md#required-portable-media-readers)
-to install the product's pins. An older installer may lack this step. When
-upgrading from 0.1.43 or earlier, first run `node scripts/setup-portable-media.mjs install`
-from the verified new source or extracted ZIP using the same account and
-directory as the updater. Keep the same `DRACISTE_MEDIA_HOME` for setup,
-testing and normal use when selecting a custom location. Qualify, switch
-and reconnect MCP. If a probe
-fails, keep the working selection and inspect the reason before retrying.
+to install the product's pins. The installer reuses a matching pack.
+
+**First upgrade from 0.1.43 or earlier.** The 0.1.43 updater does not
+install the new readers. Its checks can also lose `DRACISTE_MEDIA_HOME`
+and `XDG_DATA_HOME`. If the default location has a working pack it can
+approve an empty custom location. If only the custom pack is present it
+can reject a working installation.
+
+For a managed installation use the updater from a verified **new** release.
+Keep the same user account and media settings for the commands, scheduler
+and agent host. Check the current selection and any pending operation first.
+From the extracted new release, replace `ABSOLUTE_MANAGED_HOME` with the
+existing managed directory and choose the matching version. For example,
+
+```sh
+node scripts/setup-portable-media.mjs install
+node scripts/openai-agents.mjs update apply --to "ABSOLUTE_MANAGED_HOME" --version 0.1.47
+```
+
+Run `node launch.mjs update verify --expect 0.1.47` in the managed directory
+with the same settings. Reconnect MCP and check the client's version.
+For a default store you can also prepare the pack as above and apply from
+the old launcher. With a custom store use the new updater even if a pack
+already exists. For a checkout or a manually copied skill use its usual
+installation method. If a probe fails, inspect the cause and the active
+selection before retrying.
 
 ## Offer and environment diagnostics
 

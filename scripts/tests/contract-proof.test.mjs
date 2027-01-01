@@ -38,7 +38,9 @@ test('reviewed suites and substantive Battleground variants survive independent 
         'scripts/mcp-clients/check.py','scripts/mcp-clients/check.mjs','scripts/tokenizer-files.json',
         'scripts/public-pins.json','scripts/zone-data.json',
         'scripts/portable-media-lock.json','scripts/portable-media-child.mjs','scripts/portable-media-source.mjs',
-        'scripts/portable-media.mjs','scripts/setup-portable-media.mjs','scripts/update/portable.mjs']){
+        'scripts/portable-media.mjs','scripts/setup-portable-media.mjs','scripts/update/portable.mjs',
+        'scripts/update/media-paths.mjs','scripts/update/notice.mjs','scripts/update/process.mjs','scripts/update/cli.mjs',
+        'scripts/update/inventory.mjs','scripts/update/schedule.mjs','scripts/update/managed.mjs']){
         assert.throws(()=>verifyEvidence(f=>f===source?'':load(f)),/Review changed qualification sources/i,source);
     }
     // Simulate losing one decisive check while retaining its siblings, name, and case count.

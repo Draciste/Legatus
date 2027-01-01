@@ -38,6 +38,8 @@ export function inventory(load=read){
         'scripts/portable-media-lock.json','scripts/setup-portable-media.mjs',
         'scripts/portable-media-child.mjs','scripts/portable-media-source.mjs',
         'scripts/portable-media.mjs','scripts/update/portable.mjs',
+        'scripts/update/media-paths.mjs','scripts/update/notice.mjs','scripts/update/process.mjs','scripts/update/cli.mjs',
+        'scripts/update/inventory.mjs','scripts/update/schedule.mjs','scripts/update/managed.mjs',
         'scripts/public-pins.json',
         'scripts/zone-data.json',
         'scripts/tzdata-NOTICE.txt',
