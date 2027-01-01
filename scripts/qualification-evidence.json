@@ -247,7 +247,7 @@
     "scripts/tests/continuity.test.mjs": "3554fce8e957c4c0fd0a1f95466645e5fec4aa59e0972c025da4dcfa7db1f739",
     "scripts/tests/contract-proof.test.mjs": "2a301d49ab984daa2e2e8521b8f0d72d6b48c7e1ae6263185555716431632d74",
     "scripts/tests/daybreak.test.mjs": "d01943ec6f7aa6ced44c4532bcd1f01be8de9e3e3c6f774d571f0d676eb41f41",
-    "scripts/tests/deadline-039.test.mjs": "20fade43c93c4b5b8231eae79998193d1ed40bd808a95f663755b2a8217891c2",
+    "scripts/tests/deadline-039.test.mjs": "99437307d345029df0271f35f3ed08bd5c8d9daffcdca52a9d3332a8eeb5095b",
     "scripts/tests/decision-boundaries.test.mjs": "ca0f7797be912636bbd508099a968a3291fbfc1e7852489981c8d50cbdb88966",
     "scripts/tests/delegation.test.ps1": "66d45ac6502baa43e72104e4f7da2fc34ac54205d00c354117b2c212f7f4ad7b",
     "scripts/tests/dependency-proof.test.mjs": "40c1ac884f9414ab9cb2c309902a9783d3f68e222ab09c876db14ac6b6cdd60a",

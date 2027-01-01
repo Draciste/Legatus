@@ -39,7 +39,8 @@ async function hold(tag){
     if(blocked||point!==tag)return;
     blocked=true;
     note('wait '+tag);
-    await new Promise(resolve=>setTimeout(resolve,point==='pending' && process.env.SLOW_FLUSH ? 2200 : 1150));
+    const seconds=Number(process.env.LEGATUS_FIXTURE_SECONDS);
+    await new Promise(resolve=>setTimeout(resolve,seconds*1000+200));
 }
 fs.open=async(...args)=>{
     const h=await original(...args), file=String(args[0]);
@@ -55,8 +56,17 @@ fs.open=async(...args)=>{
     }
     if(path.basename(file).startsWith('.legatus-part-')){
         const write=h.writeFile.bind(h),stat=h.stat.bind(h);
-        h.writeFile=async(...a)=>{const v=await write(...a);await hold('speech');return v;};
-        h.stat=async(...a)=>{const s=await stat(...a);if(s.size>0)await hold('file');return s;};
+        h.writeFile=async(...a)=>{
+            const v=await write(...a);
+            if(point==='empty'||point==='file')note('wrote');
+            await hold('speech');
+            return v;
+        };
+        h.stat=async(...a)=>{
+            const s=await stat(...a);
+            await hold(s.size>0?'file':'empty');
+            return s;
+        };
     }
     return h;
 };
@@ -68,14 +78,17 @@ test('A deadline just before opening a file stream returns one result and releas
     const hook=join(temp,'local.mjs');
     t.after(()=>fs.rm(temp,{recursive:true,force:true}));
     await fs.writeFile(hook,stub);
-    for(const point of ['batch','speech','file']){
+    // Reserve time to reach the intended operation even on a busy runner.
+    // Use real deadlines and prove whether a chunk was written before expiry.
+    for(const point of ['batch','speech','empty','file']){
         const dir=await fs.mkdtemp(join(temp,point)), checkpointPath=join(dir,'checkpoint.jsonl');
         const outputFile=join(dir,'download.bin');
         const run=(inv,mode)=>{
             const child=spawnSync(process.execPath,['--import',pathToFileURL(hook).href,cli],{windowsHide:true,
                 encoding:'utf8',timeout:24000,input:JSON.stringify(inv),
                 env:{...Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(OPENAI_|NODE_|LEGATUS_|CODEX_)/i.test(k))),
-                    LEGATUS_UPDATE_MODE:'manual',OPENAI_API_KEY:'sk-'+'OFFLINE'.repeat(4),LEGATUS_FIXTURE_DIR:dir,LEGATUS_FIXTURE_WAIT:mode}});
+                    LEGATUS_UPDATE_MODE:'manual',OPENAI_API_KEY:'sk-'+'OFFLINE'.repeat(4),LEGATUS_FIXTURE_DIR:dir,LEGATUS_FIXTURE_WAIT:mode,
+                    LEGATUS_FIXTURE_SECONDS:String(inv.timeoutSeconds??60)}});
             assert.ifError(child.error);
             assert.equal(child.status,mode?1:0,child.stderr+child.stdout.slice(-300));
             assert.doesNotMatch(child.stderr,/uncaught|unhandled/i);
@@ -86,12 +99,17 @@ test('A deadline just before opening a file stream returns one result and releas
         const retrieval={action:'files.content',id:'file-out',outputFile};
         const request=point==='batch'?{action:'batches.wait',id:'batch_t',outputDirectory:dir}:
             point==='speech'?{action:'audio.speech.create',outputFile,request:{model:'fixture',voice:'alloy',input:'ok',stream_format:'sse'}}:retrieval;
-        const result=run({...request,checkpointPath,timeoutSeconds:1},point);
+        const result=run({...request,checkpointPath,timeoutSeconds:3},point);
         const files=await fs.readdir(dir);
         assert.ok(files.includes('checkpoint.jsonl'),JSON.stringify(result));
         const last=JSON.parse((await fs.readFile(checkpointPath,'utf8')).trim().split('\n').at(-1));
         const calls=(await fs.readFile(join(dir,'requests.txt'),'utf8')).trim().split('\n');
-        assert.equal(calls.at(-1),'wait '+point);
+        assert.equal(calls.at(-1),'wait '+point,JSON.stringify({point,calls,result}));
+        if(point==='empty'||point==='file'){
+            assert.deepEqual(calls,['GET /v1/files/file-out/content',...(point==='file'?['wrote']:[]),'wait '+point]);
+            assert.equal(result.dispatch,'response-received');
+            assert.equal(result.localArtifact.state,'not-confirmed');
+        }
         assert.equal(calls.filter(s=>s.startsWith('POST')).length,point==='speech'?1:0);
         const expected=['requests.txt','checkpoint.jsonl'];
         if(point==='batch'){
@@ -136,10 +154,10 @@ test('Pending flush expiry sends nothing, sent writes retain uncertainty, and pe
         const inv={...spec,checkpointPath,timeoutSeconds:stream?2:1,...(stream?{eventFile:join(dir,'events-日本.jsonl')}:{})};
         const child=spawnSync(process.execPath,['--import',pathToFileURL(hook).href,cli],{windowsHide:true,
             encoding:'utf8',timeout:24000,input:JSON.stringify(inv),
-            env:{...Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(OPENAI_|NODE_|LEGATUS_|CODEX_|SLOW_FLUSH)/i.test(k))),
+            env:{...Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(OPENAI_|NODE_|LEGATUS_|CODEX_)/i.test(k))),
                 LEGATUS_UPDATE_MODE:'manual',OPENAI_API_KEY:'sk-'+'OFFLINE'.repeat(4),
                 OPENAI_WORKSPACE_AGENT_ACCESS_TOKEN:'fixture-token-0123456789',LEGATUS_FIXTURE_DIR:dir,
-                LEGATUS_FIXTURE_WAIT:sent?'sent':'pending',SLOW_FLUSH:stream?'yes':''}});
+                LEGATUS_FIXTURE_WAIT:sent?'sent':'pending',LEGATUS_FIXTURE_SECONDS:String(inv.timeoutSeconds)}});
         assert.ifError(child.error);
         assert.equal(child.status,1,child.stderr);
         const row=JSON.parse(child.stdout.trim()),info=spec.action+' '+JSON.stringify(row);

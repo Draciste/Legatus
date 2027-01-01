@@ -71,6 +71,8 @@ additional fixes for Node 22.0 and local token counting.
 - Finish each dedicated media worker after its complete reply has drained.
   Disable background V8 tasks in that child and retain bounded, phase-specific
   timeout evidence. Recheck permissions before reusing a shared pack.
+- Exercise both an empty download and a staged download at the real
+  deadline. Verify the write order, cleanup and safe reuse of the path.
 - Stream local tokenizer inputs with backpressure so a large input and a
   slow reader leave the parent responsive. Counts remain bound to the
   original UTF-8 bytes and the selected encoding.
