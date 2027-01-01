@@ -122,13 +122,16 @@ async function checkMediaContention(home,target,seed){
     const {syncBuiltinESMExports}=await import('node:module');
     const original=fs.open,download=globalThis.fetch;
     const other=path.join(portablePath(),pkg.packages[ff].files[0].file);
+    const engine=path.join(portablePath(),pkg.packages[ff].files[1].file);
+    let sibling=false;
     const before=await lstat(target,{bigint:true});
     let failure='EBUSY',mixed=false,late=false,reads=0,network=0;
     const fail=code=>{throw Object.assign(new Error('Injected media open error'),{code});};
     try{
         fs.open=async(file,...args)=>{
             if(file===other && mixed)fail('ENOENT');
-            if(file===target){
+            if(sibling && file===engine)fail(failure);
+            if(!sibling && file===target){
                 reads++;
                 fail(late && reads===1?'ENOENT':failure);
             }
@@ -149,6 +152,17 @@ async function checkMediaContention(home,target,seed){
             failure=cause;
             await assert.rejects(installPortableMedia({repair:true,offline:true}),code(expected));
         }
+        // A missing wrapper cannot hide an inaccessible Wasm binary in
+        // the SAME reader. Both are pinned and shipped together.
+        sibling=true;
+        for(const [cause,expected] of [['EBUSY','MEDIA_PACK_BUSY'],['EACCES','MEDIA_PERMISSION'],['EIO','MEDIA_PACK_IO']]){
+            failure=cause;
+            const state=await portableStatus();
+            assert.deepEqual(state.providers.map(p=>p.code??p.state),[expected,'verified-files']);
+            await assert.rejects(installPortableMedia({repair:true}),code(expected));
+            assert.equal(network,0);
+        }
+        sibling=false;
         mixed=false;failure='EBUSY';late=true;reads=0;
         await assert.rejects(installPortableMedia({repair:true,offline:true,from:seed}),code('MEDIA_PACK_BUSY'));
         assert.equal(reads,2);

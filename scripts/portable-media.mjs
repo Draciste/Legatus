@@ -38,13 +38,16 @@ const same=(a,b)=>a.isFile() && b.isFile() && ['dev','ino','size','mtimeNs','cti
 export async function readMediaBytes(file, limit, exact, deadline) {
     deadline?.remaining();
     const before=await lstat(file,stats);
-    if(!before.isFile() || before.size<1n || before.size>BigInt(limit))
+    // For a regular pinned file, determine access before declaring it
+    // repairable by length. Never read or allocate an out-of-range body.
+    if(!before.isFile() || (!exact && (before.size<1n || before.size>BigInt(limit))))
         throw mediaFault('MEDIA_INPUT_LIMIT','Use a nonempty regular file within the byte limit.',
           {diagnostic:{field:'maxInputBytes',limit,observed:Number(before.size)}});
-    if(exact && before.size!==BigInt(exact)) throw invalid('Unexpected media dependency length.');
     const fd=await open(file,constants.O_RDONLY|(constants.O_NONBLOCK??0)|(constants.O_NOFOLLOW??0));
     try {
         if(!same(before,await fd.stat(stats)))throw mediaFault('SOURCE_CHANGED','File changed before reading.');
+        if(exact && (before.size!==BigInt(exact) || before.size<1n || before.size>BigInt(limit)))
+            throw invalid('Unexpected media dependency length.');
         const bytes=Buffer.alloc(Number(before.size));
         for(let i=0;i<bytes.length;){
             deadline?.remaining();
@@ -72,12 +75,21 @@ export async function loadProvider(provider, dir=portablePath(),deadline) {
     try {
         if(path.basename(dir)===portableID)await verifyPackDirectory(path.dirname(dir));
         await verifyPackDirectory(dir);
+        // Don't start repairing a multifile provider until the other
+        // members have also been checked for contention and I/O errors.
+        let repair;
         for(const item of lock.packages[provider].files) {
             const file=path.join(dir,item.file);
-            const bytes=await readMediaBytes(file,item.bytes,item.bytes,deadline);
-            if(mediaHash(bytes)!==item.sha256)throw invalid('Media dependency digest mismatch.');
-            files.push(bytes);
+            try {
+                const bytes=await readMediaBytes(file,item.bytes,item.bytes,deadline);
+                if(mediaHash(bytes)!==item.sha256)throw invalid('Media dependency digest mismatch.');
+                files.push(bytes);
+            } catch(error) {
+                if(!['ENOENT','MEDIA_INPUT_LIMIT','MEDIA_PACK_INTEGRITY'].includes(error.code))throw error;
+                repair??=error;
+            }
         }
+        if(repair)throw repair;
         return files;
     }catch(error){
         if(permission(error))throw mediaFault('MEDIA_PERMISSION','The host denied access to the portable media pack.');
