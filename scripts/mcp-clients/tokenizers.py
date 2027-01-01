@@ -129,7 +129,23 @@ def compare_ids(env):
     return result
 
 
+def missing_cache_input(root):
+    # Independent of the pipe capacity and scheduling on this runner.
+    import io
+    stream = io.BytesIO(LONG_BYTES)
+    worker = runpy.run_path(HELPER)["main"]
+    with patch.object(sys, "stdin", io.TextIOWrapper(stream)):
+        try:
+            worker([str(root / "empty"), "o200k_base", "--stdin-json"])
+        except SystemExit as error:
+            require(error.code == "tokenizer-cache-missing" and stream.tell() == len(LONG_BYTES),
+                    "worker abandoned input before reporting a missing cache")
+        else:
+            raise RuntimeError("an empty cache passed")
+
+
 def examine(root):
+    missing_cache_input(root)
     from importlib.metadata import version
     os.environ["TIKTOKEN_CACHE_DIR"] = str(root)
     env = {key: value for key, value in os.environ.items() if key.upper() in
@@ -155,9 +171,12 @@ def examine(root):
                         row["tokens"] == expected and row["peakKiB"] > 0, "engine measurement mismatch")
                 records.append({**row, "engine": backend, "ms": elapsed, "case": label})
             for engine, extra in (("tiktoken", {}), ("gpt-tokenizer", {"TIKTOKEN_CACHE_DIR": str(root / "empty")})):
-                row, _ = run([*cli, name, "-"], raw, env | extra)
+                row, elapsed = run([*cli, name, "-"], raw, env | extra)
                 require(row["source"] == engine and row["tokens"] == expected and row["sha256"] == digest(raw)
-                        and not row["serverRequest"] and not row["completeRequestCount"], "incorrect engine selection")
+                        and not row["serverRequest"] and not row["completeRequestCount"],
+                        f"incorrect engine selection for {name}/{label}/{engine} after {elapsed}ms "
+                        f"(source={row.get('source')}, fallback={row.get('fallbackReason')}, "
+                        f"count_match={row.get('tokens') == expected}, input_match={row.get('sha256') == digest(raw)})")
                 selections.append([name, label, engine])
                 if extra:
                     require(row["fallbackReason"] == "tokenizer-cache-missing", "incorrect fallback reason")

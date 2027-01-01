@@ -31,8 +31,12 @@ function override(t,name,value){
     const set=v=>{if(v===undefined)delete process.env[name];else process.env[name]=v;};
     t.after(()=>set(previous));set(value);
 }
-const launch=async(args,env)=>JSON.parse((await exec(process.execPath,[setup,...args],{
-    env:{...process.env,...env},windowsHide:true,timeout:120000})).stdout);
+const launch=async(args,env)=>{
+    const {stdout,stderr}=await exec(process.execPath,[setup,...args],{
+        env:{...process.env,...env},windowsHide:true,timeout:120000});
+    assert.equal(stderr,'');
+    return JSON.parse(stdout);
+};
 const {wav,pcm}=mediaFixture();
 // FFmpeg lavfi anullsrc 24000 Hz mono 100 ms, bitexact flac, no metadata padding.
 const silence=Buffer.from('ZkxhQwAAACIEAAQAAAALAAANBdwA8AAACWDnCTh7JO6yjCG2DlubZjnvhAAADgYAAABmZm1wZWcAAAAA//inCAB8AAAA/XD/+KcIAXsAAACRCP/4dwgCAV9qAAAAiEE=','base64');

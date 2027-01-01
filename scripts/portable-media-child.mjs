@@ -3,8 +3,10 @@
 // The web context selects the upstream memory filesystem. It is not a security boundary.
 import {createHash} from 'node:crypto';
 import {createContext,runInContext} from 'node:vm';
-import lock from './portable-media-lock.json' with {type:'json'};
+import {readFileSync} from 'node:fs';
 
+// Keep stderr clean on Node 22.0, where importing JSON emits a warning.
+const lock=JSON.parse(readFileSync(new URL('./portable-media-lock.json',import.meta.url),'utf8'));
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const maxBytes=64*1024**2;
 function fail(code,message,diagnostic) {throw Object.assign(Error(message),{code,diagnostic,known:true});}

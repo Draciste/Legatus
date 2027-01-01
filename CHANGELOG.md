@@ -13,7 +13,8 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
-| [0.1.44](#changes-in-0144) | 2027-01-01 | Verify audio with selectable readers, share verified media packages and complete dependency checks after upstream interface changes. |
+| [0.1.45](#changes-in-0145) | 2027-01-01 | Verify audio with selectable readers, share verified media packages and complete dependency checks after upstream interface changes. |
+| [0.1.44](#changes-in-0144) | 2027-01-01 | Candidate only. The portability checks failed before publication. |
 | [0.1.43](#changes-in-0143) | 2026-12-29 | Preview a Responses call without a token forecast. Report incomplete counts by field in the CLI and MCP. |
 | [0.1.42](#changes-in-0142) | 2026-12-29 | Add an offline backup for local token counts. Fix MCP discovery, Windows file checks and time zone handling. Verify dependencies and publish component inventories. |
 | [0.1.41](#changes-in-0141) | 2026-12-28 | Expand API, MCP, media and funding checks. Fix Windows startup and result discovery. Separate local timeouts from unconfirmed API writes. |
@@ -59,7 +60,10 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
 
-## Changes in 0.1.44
+## Changes in 0.1.45
+
+This release includes the [0.1.44 candidate](#changes-in-0144) with
+additional fixes for Node 22.0 and local token counting.
 
 - [Verify a local audio file](references/continuity.md#verify-a-local-audio-file)
   with ffmpeg.wasm, Mediabunny or an available native FFmpeg. Use the
@@ -74,6 +78,15 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
   and the FFmpeg patch level embedded in the WebAssembly build.
 - Resolve a circular dependency that could interrupt a live CLI check when
   OpenAI published a changed interface specification.
+- Keep the workbench quiet on Node 22.0 when reading media pins. Read
+  bounded tokenizer input before reporting an unavailable dictionary so
+  the caller can finish writing even when the pipe is small.
+
+## Changes in 0.1.44
+
+The [tag](https://github.com/Draciste/Legatus/tree/v0.1.44) introduced
+shared media readers. It did not pass the [portability checks](https://github.com/Draciste/Legatus/actions/runs/53151454664).
+No release was published for this tag. See [0.1.45](#changes-in-0145).
 
 ## Changes in 0.1.43
 

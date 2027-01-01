@@ -256,7 +256,7 @@ successful timestamp and lock release. Never clear a lock based on age alone.
 
 ## Portable media updates
 
-From 0.1.44 the release pins `@ffmpeg/core` and `mediabunny`. The dependency
+From 0.1.45 the release pins `@ffmpeg/core` and `mediabunny`. The dependency
 check also tracks `ffmpeg.wasm engine` for newer FFmpeg patch tags on the
 embedded branch. Use [the verified setup](dependencies.md#required-portable-media-readers)
 to install the product's pins. An older installer may lack this step. When

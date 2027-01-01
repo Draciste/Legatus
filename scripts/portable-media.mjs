@@ -1,13 +1,14 @@
 // Same lock and byte protocol in DevAiAye and Legatus. This module never installs or fetches.
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {constants} from 'node:fs';
+import {constants,readFileSync} from 'node:fs';
 import {lstat, open, realpath} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import lock from './portable-media-lock.json' with {type:'json'};
 
+// Keep stderr clean on Node 22.0, where importing JSON emits a warning.
+const lock=JSON.parse(readFileSync(new URL('./portable-media-lock.json',import.meta.url),'utf8'));
 export const mediaHash = bytes => createHash('sha256').update(bytes).digest('hex');
 const entries = Object.entries(lock.packages);
 export const portableID = mediaHash(JSON.stringify(lock));

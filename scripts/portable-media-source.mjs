@@ -2,9 +2,11 @@
 // release lock are accepted; never unpack archive paths into a filesystem.
 import {createHash} from 'node:crypto';
 import * as zlib from 'node:zlib';
-import lock from './portable-media-lock.json' with {type:'json'};
+import {readFileSync} from 'node:fs';
 import {mediaHash, mediaFault} from './portable-media.mjs';
 
+// Keep stderr clean on Node 22.0, where importing JSON emits a warning.
+const lock=JSON.parse(readFileSync(new URL('./portable-media-lock.json',import.meta.url),'utf8'));
 const packages=Object.values(lock.packages);
 export const pinnedFiles=packages.flatMap(pkg=>pkg.files);
 function requireMatch(ok,what){

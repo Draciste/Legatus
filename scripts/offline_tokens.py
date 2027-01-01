@@ -33,6 +33,14 @@ def main(args):
     if not probe and (len(args) != 3 or args[1] not in TABLES):
         raise SystemExit("Supply CACHE --probe or CACHE ENCODING FILE.")
     stdin = not probe and args[2] == "--stdin-json"
+    # The synchronous caller can still be writing a large request when a
+    # dictionary is missing. Consume the bounded pipe before any early return
+    # so the caller can collect the real reason and select its offline fallback.
+    limit = 32 * 1024**2
+    if stdin:
+        raw = sys.stdin.buffer.read(limit + 1)
+        if len(raw) > limit:
+            raise SystemExit("Tokenizer input exceeds the selected byte limit.")
     name = "o200k_base" if probe else args[1]
     key, expected = TABLES[name]
     source = Path(args[0]) / key
@@ -62,10 +70,8 @@ def main(args):
                                   "executable": sys.executable, "module": tiktoken.__file__,
                                   "tableSHA256": hashlib.sha256(data).hexdigest(), "answer": answer}))
                 return
-            limit = 32 * 1024**2
-            raw = sys.stdin.buffer.read(limit + 1) if stdin else read_limited(Path(args[2]), limit)
-            if len(raw) > limit:
-                raise SystemExit("Tokenizer input exceeds the selected byte limit.")
+            if not stdin:
+                raw = read_limited(Path(args[2]), limit)
             count = len(enc.encode_ordinary(raw.decode("utf-8")))
             if stdin:
                 print(json.dumps({"encoding": name, "version": tiktoken.__version__, "tokens": count,
