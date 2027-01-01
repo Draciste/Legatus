@@ -13,7 +13,8 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 
 | Version | Date (UTC) | Main changes |
 | --- | --- | --- |
-| [0.1.45](#changes-in-0145) | 2027-01-01 | Verify audio with selectable readers, share verified media packages and complete dependency checks after upstream interface changes. |
+| [0.1.46](#changes-in-0146) | 2027-01-01 | Share verified media readers, qualify the selected runtime, and complete dependency checks after upstream interface changes. |
+| [0.1.45](#changes-in-0145) | 2027-01-01 | Candidate only. Additional testing revealed a mismatch between the media directories used by tests and the CLI. |
 | [0.1.44](#changes-in-0144) | 2027-01-01 | Candidate only. The portability checks failed before publication. |
 | [0.1.43](#changes-in-0143) | 2026-12-29 | Preview a Responses call without a token forecast. Report incomplete counts by field in the CLI and MCP. |
 | [0.1.42](#changes-in-0142) | 2026-12-29 | Add an offline backup for local token counts. Fix MCP discovery, Windows file checks and time zone handling. Verify dependencies and publish component inventories. |
@@ -60,10 +61,15 @@ For available downloads, check [GitHub Releases](https://github.com/Draciste/Leg
 | [0.1.1](https://github.com/Draciste/Legatus/releases/tag/v0.1.1) | 2026-11-29 | Align the product manifest, CLI, MCP, and private runtime package versions. Report the catalogue fingerprint separately and check tag consistency in CI. |
 | [0.1.0](https://github.com/Draciste/Legatus/releases/tag/v0.1.0) | 2026-11-29 | First tagged source release. Includes the portable API launcher and skill, read-only MCP, the verified-effects and recovery work below, and documented ways to pass review inputs explicitly. |
 
-## Changes in 0.1.45
+## Changes in 0.1.46
 
-This release includes the [0.1.44 candidate](#changes-in-0144) with
-additional fixes for Node 22.0 and local token counting.
+This release includes the changes from [0.1.44](#changes-in-0144)
+and [0.1.45](#changes-in-0145).
+
+- Check the same media directory in isolated qualification tests and the
+  actual CLI, including custom user directories. A missing selected pack
+  must fail even if another working copy exists in the default location.
+  Verify both the current runtime contract and the earlier tokenizer checks.
 
 - Update the verifier's transitive `minimatch` dependency to 11.0.33
   for [CVE-2026-162207](https://github.com/advisories/GHSA-p9q2-3w37-w9wr)
@@ -93,11 +99,20 @@ additional fixes for Node 22.0 and local token counting.
   bounded tokenizer input before reporting an unavailable dictionary so
   the caller can finish writing even when the pipe is small.
 
+## Changes in 0.1.45
+
+The [candidate](https://github.com/Draciste/Legatus/tree/v0.1.45) completed
+the [portability checks](https://github.com/Draciste/Legatus/actions/runs/53171540921)
+after retries. In an isolated Debian environment, two test subprocesses
+looked for media in the account's default directory instead of the selected
+home. On Windows, the same tests could pass using a different installation.
+No release was published for this tag. See [0.1.46](#changes-in-0146).
+
 ## Changes in 0.1.44
 
 The [tag](https://github.com/Draciste/Legatus/tree/v0.1.44) introduced
 shared media readers. It did not pass the [portability checks](https://github.com/Draciste/Legatus/actions/runs/53151454664).
-No release was published for this tag. See [0.1.45](#changes-in-0145).
+No release was published for this tag. See [0.1.46](#changes-in-0146).
 
 ## Changes in 0.1.43
 

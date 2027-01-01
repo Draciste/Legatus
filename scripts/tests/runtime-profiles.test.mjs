@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {join,relative} from 'node:path';
 import {nodeSupport,describe,inspectRuntime} from '../update/runtime.mjs';
 import {checkQualification} from '../update/process.mjs';
+import {portableHome,portableID,portablePath} from '../portable-media.mjs';
 import {cacheOf,status as checkStatus} from '../update/cli.mjs';
 import {dependencies,stableRelease,lineVersion,stableLine,applyHostInventory} from '../update/inventory.mjs';
 
@@ -17,6 +18,10 @@ const dir=fileURLToPath(new URL('../',import.meta.url));
 const offline={CI:'1',LEGATUS_UPDATE_MODE:'manual',PATH:'',LEGATUS_UPDATE_PYTHON:'relative',
     LEGATUS_FFMPEG_EXECUTABLE:'relative', ...Object.fromEntries(Object.entries(process.env)
       .filter(([k])=>/^(?:SystemRoot|WINDIR|TMP|TEMP|TMPDIR)$/i.test(k)))};
+// These two checks use the real installed readers. Resolve their directory
+// before dropping HOME, XDG_DATA_HOME and LOCALAPPDATA. Keep all other
+// isolated profiles, optional tools and credentials out of the subprocess.
+const mediaProfile=(env=process.env)=>({...offline,DRACISTE_MEDIA_HOME:portableHome(env)});
 async function workspace(t) {
     const home=await realpath(await mkdtemp(join(tmpdir(),'legatus-profily-Č-')));
     t.after(()=>rm(home,{recursive:true,force:true}));
@@ -118,8 +123,27 @@ test('a same-version package with another identity cannot establish a trusted in
     } finally {process.env=oldEnv;globalThis.fetch=orig;}
 });
 
-test('runtime qualification checks the loaded entries, lock and independent backup controls',async()=>{
-    const [doctor,smoke]=['doctor','qualify'].map(op=>execute([cli,op]));
+test('runtime qualification checks the loaded entries, lock and independent backup controls',async t=>{
+    const [doctor,smoke]=['doctor','qualify'].map(op=>execute([cli,op],mediaProfile()));
+    for (const row of [doctor,smoke]) assert.equal(row.portableMedia.dir,portablePath());
+    const current=checkQualification(doctor.version,doctor,smoke);
+    assert.equal(current.portableMedia.pack,portableID);
+    assert.throws(()=>checkQualification(doctor.version,doctor,{...smoke,portableMedia:undefined}),
+        {code:'MEDIA_QUALIFICATION_FAILED'});
+
+    // A valid default pack must never mask a missing explicitly selected pack.
+    const absent=join(await workspace(t),'missing-音');
+    const invalid=spawnSync(process.execPath,[cli,'doctor'],{windowsHide:true,encoding:'utf8',
+        timeout:45000,maxBuffer:2**21,env:mediaProfile({DRACISTE_MEDIA_HOME:absent})});
+    assert.ifError(invalid.error);
+    assert.equal(invalid.status,1,invalid.stderr);
+    const rejected=JSON.parse(invalid.stdout);
+    assert.equal(rejected.localCode,'MEDIA_REQUIRED');
+    assert.equal(rejected.ready,false);
+    assert.equal(rejected.portableMedia.dir,join(absent,portableID));
+    assert.equal(rejected.portableMedia.ready,false);
+
+    // Keep the first tokenizer-aware qualification contract covered as well.
     const version='0.1.42', a={...doctor,version}, b={...smoke,version};
     const read=()=>checkQualification(version,a,b);
     const {loaded,tokenizerBackup}=read();
@@ -219,11 +243,12 @@ test('physical dependencies, same-version shadows and modified locks are disting
     for (const key of ['verifier-files.json','package-lock.json','package.json','portable-node/package-lock.json','portable-node/package.json'])
         await copyFile(join(dir,'update',key),join(updater,key));
     const probe=()=>{
-        const result=spawnSync(process.execPath,[cli,sdk],{env:offline,windowsHide:true,encoding:'utf8',
+        const result=spawnSync(process.execPath,[cli,sdk],{env:mediaProfile(),windowsHide:true,encoding:'utf8',
             input:'{"action":"doctor"}\n',timeout:45000,maxBuffer:2**21});
         assert.ifError(result.error);
         assert.equal(result.signal,null);
         const row=JSON.parse(result.stdout);
+        if (result.status===0 && row.ready===true) assert.equal(row.portableMedia.dir,portablePath());
         return {ok:result.status===0&&row.ready===true,details:result.stdout};
     };
     assert.equal(probe().ok,true);
