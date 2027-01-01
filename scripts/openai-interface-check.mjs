@@ -166,7 +166,7 @@ async function getBytes(url,fetcher,cap=12*1024*1024){
 }
 
 export const revisionUrl=latest;
-export async function specificationChanges(fetcher=fetch,{revisionOnlyIfUnchanged=false}={}){
+export async function specificationChanges(fetcher=fetch,{revisionOnlyIfUnchanged=false,readCatalog}={}){
     const history=parseApiJson(await getBytes(latest,fetcher,1024*1024));
     const sha=history?.[0]?.sha;
     check(Array.isArray(history)&&rev(sha),'Unexpected revision identity.');
@@ -182,7 +182,7 @@ export async function specificationChanges(fetcher=fetch,{revisionOnlyIfUnchange
         // Exercise the fixed local catalogue and pinned transport cases, never
         // a command, route or assertion obtained from the changed document.
         try{
-            const {operationCatalog}=await import('./openai-agents.mjs');
+            const operationCatalog=readCatalog??(await import('./openai-agents.mjs')).operationCatalog;
             const local=inspectIndex(operationCatalog(),readJson('./tests/http-routes.json'));
             const broken=comparison.impacted.filter(item=>item.operation!=='present').map(item=>item.action);
             comparison.routeChecks={scope:'offline-local-contract',tested:local.routes,broken,

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {includesPortable,checkPortableReports,bindPortable,mediaSetup} from './portable.mjs';
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 import { spawn } from 'node:child_process';
@@ -14,7 +15,7 @@ export function cleanEnv() {
   return {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([k]) =>
-        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|XDG_CACHE_HOME)$/i.test(
+        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|XDG_CACHE_HOME|XDG_DATA_HOME|DRACISTE_MEDIA_HOME|DRACISTE_MEDIA_SEED)$/i.test(
           k
         )
       )
@@ -427,6 +428,7 @@ export function checkQualification(version, doctor, smoke) {
       throw fault('SDK_QUALIFICATION_FAILED','Runtime and backup tokenizer evidence missing, incomplete or inconsistent.');
   }
   return { sdk: doctor.sdk, actionCount: doctor.actionCount, syntheticRequests: smoke.syntheticRequests,
+    ...(includesPortable(version)?{portableMedia:checkPortableReports(doctor.portableMedia,smoke.portableMedia)}:{}),
     ...(current?{loaded:doctor.loaded,tokenizerBackup:doctor.tokenizerBackup}:{}) };
 }
 
@@ -439,6 +441,7 @@ async function bindCandidate(dir, version, launcher, evidence) {
   };
   if (launcher) check((await marker(dir)).active === version, 'selection');
   const base = launcher ? path.join(dir,'releases',version) : dir;
+  if(includesPortable(version))await bindPortable(base,evidence.portableMedia);
   const root = path.join(await realpath(base), product.runtime);
   const loaded = evidence.loaded;
   check(!path.relative(root,loaded.root) && !path.relative(root,await realpath(root)), 'runtime root');
@@ -536,6 +539,9 @@ export async function qualify(dir, version, { install = false, maintenance, prep
   if (prepareVerifier && maintenance && !await schemaValidatorRoot(maintenance))
     await at('install-private-verifier', () => verifier(maintenance));
   if (install) {
+    if(includesPortable(version))await at('prepare-portable-media',()=>run(process.execPath,[mediaSetup(dir),'install'],{
+      cwd:dir,timeout:600000
+    }));
     await at('install-private-runtime', () =>
       ci(path.join(dir, product.runtime), {
         optional: product.name === 'DevAiAye',

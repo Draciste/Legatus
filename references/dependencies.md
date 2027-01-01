@@ -14,8 +14,9 @@ node scripts/openai-agents.mjs update check --only dependencies --fresh
 ```
 
 `version` identifies the selected code. `doctor` checks the loaded SDK,
-its resolved path, release pins and tokenizer backup. `qualify` exercises
-local behavior with synthetic requests. `inspect` reads local inventory,
+its resolved path, release pins, tokenizer backup and required portable media files.
+`qualify` exercises local behavior with synthetic requests and decodes a WAV
+with both readers. `inspect` reads local inventory,
 including package contents, without waiting for a refresh. It can start local
 programs to identify them. `status` reads the last observations. A successful
 probe in one process does not test a different MCP connection.
@@ -25,11 +26,12 @@ probe in one process does not test a different MCP connection.
 | Purpose | Components | How to maintain them |
 |---|---|---|
 | Run the core | Stable Node.js 22+ and the locked runtime. OpenAI SDK sends requests, Ajv checks schemas, saxes parses XML, gpt-tokenizer backs up text counts. | Use the [source installation](../README.md#install-from-source) or the [PowerShell installer](runtime-maintenance.md). Install all four even with Python available. |
+| Portable media | Required ffmpeg.wasm and Mediabunny | [Install once per matching per-user generation](#required-portable-media-readers). The updater tracks the package pins and embedded FFmpeg separately. |
 | Install and repair | npm, plus the private verifier and a matching portable Node when required for managed updates | Keep npm compatible with the Node that starts it. Legatus prepares the verifier separately so a broken SDK can still be replaced. |
 | Standard Codex profile | The official OpenAI CLI and OpenAI Developers with its OpenAI Platform app | Follow the [Codex setup](../README.md#install-from-source). A signed-in app may expose account observations. Confirm the organization, role and source of a balance separately. |
 | Agent access | Built-in `legatus-mcp` over stdio | Reconnect the host after selection changes. The test clients, Inspector and remote MCP connectors are separate. |
 | Use an API | A credential scoped to the intended project and rights for that operation | Verify access for the intended resource. Finding an executable, tool or model cannot establish access, spend permission or free credits. |
-| Optional local work | PowerShell for its wrappers and queue, Python with cached OpenAI tiktoken, FFmpeg for decode evidence, Codex CLI for its own routes | Check the selected executable and its owner. An interpreter in another virtual environment, a WSL executable and a native Windows executable can all differ. |
+| Optional local work | PowerShell for its wrappers and queue, Python with cached OpenAI tiktoken, native FFmpeg for decode evidence, Codex CLI for its own routes | Check the selected executable and its owner. An interpreter in another virtual environment, a WSL executable and a native Windows executable can all differ. |
 | Optional integrations | Codex Security CLI, Plugin Eval, Daybreak Defense Factory and Tunnel Client | Use the corresponding package, host or plugin manager. Inspect the live plugin or service only for the task that needs it. A dependency check does not create a tunnel or submit work. |
 | Release tests | Git, Python, npm, Node's test runner, PowerShell and [isolated clients](releases.md) | These have separate locks and checks. GitHub CLI is for the publisher. A user can verify and update without it. |
 
@@ -136,13 +138,78 @@ tool schemas, images, request wrapping, cache hits or charges. Use
 for the projected request and retain planning headroom. The final API
 usage and billing records answer different questions.
 
+## Required portable media readers
+
+Use either provider directly, even on a host with native FFmpeg. Both run
+under Node.js 22+ on Windows, macOS and Linux. Each command below runs from
+the product root. Replace the example archive path with an absolute local
+path. Use one of the install forms.
+
+```text
+node scripts/setup-portable-media.mjs install
+node scripts/setup-portable-media.mjs status
+node scripts/setup-portable-media.mjs check
+node scripts/setup-portable-media.mjs export ABSOLUTE_NEW.zip
+node scripts/setup-portable-media.mjs install --offline --from ABSOLUTE_NEW.zip
+```
+
+`status` verifies the installed files. `check` also starts each reader
+separately, checks a 100 ms WAV, and verifies all 4,800 decoded PCM bytes
+against a known waveform. Both must pass for release qualification.
+Run `install --offline` to reuse an existing verified generation without
+downloading. `DRACISTE_MEDIA_SEED` can supply an absolute path to the ZIP
+if setup needs a generation. Use `install --repair` for confirmed damage
+to expected files. It qualifies a new copy first and retains the suspect
+directory for review. Resolve permission problems and unrelated entries
+explicitly. Do not solve a denied probe by running as administrator.
+
+DevAiAye and Legatus share one generation per user when the
+[media lock](../scripts/portable-media-lock.json) matches. Different generations
+coexist so an update to one product leaves the other usable. Allow about
+34 MiB per generation plus space for staging. The default locations are
+`%LOCALAPPDATA%/Draciste/media` on Windows,
+`~/Library/Application Support/Draciste/media` on macOS and
+`$XDG_DATA_HOME/Draciste/media` (usually `~/.local/share/Draciste/media`)
+on Linux. For a different location set `DRACISTE_MEDIA_HOME` to the same
+absolute, private, physical directory in the installer, CLI and agent host.
+Keep access restricted to your account. On Unix the directory must be owned
+by your user and must not be writable by group or others.
+
+Initial online setup needs HTTPS access to `registry.npmjs.org`. It checks
+the release-pinned SHA-512 of each npm archive before extracting any data,
+then SHA-256 and length for each selected file. There are no package hooks,
+global installs or PATH changes. Processing uses local bytes, with no
+download on demand. A fresh scoped child receives the verified modules and
+input on stdin. The child has read access to its worker and lock, no file
+writes or subprocesses, no attached browser and no remote media loader.
+Node [permissions](https://nodejs.org/api/permissions.html) limit accidental
+access. For hostile inputs use appropriate OS isolation as well.
+
+`ffmpeg.wasm` uses the single-threaded [@ffmpeg/core](https://ffmpegwasm.netlify.app/docs/faq/)
+build with FFmpeg and ffprobe. The upstream core is GPL-2.0-or-later.
+[Mediabunny](https://github.com/Vanilagy/mediabunny) is MPL-2.0. The product
+archive contains the loader and pins. The installed third-party components
+retain their own licenses. Review upstream terms and corresponding source
+requirements before redistributing any offline copy.
+
+The updater checks both package versions and separately looks for upstream
+FFmpeg patch tags on the embedded engine's release line. A new upstream tag
+does not establish that a matching WebAssembly build exists. Notifications
+are the default. Verified product updates install the reviewed pins, including
+in managed automatic mode. A source checkout needs another setup after a
+pin change. Keep earlier generations while a retained version uses them.
+
 ## Reuse a media installation
 
 ```text
 node scripts/openai-workbench.mjs audio.decoder
 ```
 
-This tests the selected FFmpeg with a known 100 ms WAV and the expected
+This diagnostic includes a separate `portableMedia` result for the two required
+providers. A missing native decoder makes this combined diagnostic exit
+nonzero. For only the required checks run `node scripts/setup-portable-media.mjs check`.
+
+The native check tests the selected FFmpeg with a known 100 ms WAV and the expected
 PCM bytes. Use trusted absolute directories on PATH, or explicitly set
 `LEGATUS_FFMPEG_EXECUTABLE` to the real executable. An administrator may
 select a compatible copy already maintained for another application.

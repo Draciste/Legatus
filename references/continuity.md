@@ -390,12 +390,50 @@ Supply the expected lowercase SHA-256 as `sha256` if available. Relative
 audio paths use the process working directory. Use a regular file up to
 64 MiB with `pcm` (24 kHz mono signed 16-bit little-endian), `wav`, `mp3`,
 `aac`, `opus` or `flac`. Without `decode` a successful check means
-`structure-only`. With `decode: true` the same bytes go to a local FFmpeg
-through a pipe. [Test the decoder](dependencies.md#reuse-a-media-installation)
+`structure-only`. File structure, hash checks and any translation review
+remain in force regardless of the chosen reader.
+
+To decode and also compare the metadata, save a request such as
+
+```json
+{"file":"sample.wav","format":"wav","provider":"ffmpeg.wasm","decode":true,"crossCheck":true}
+```
+
+Run `node scripts/openai-workbench.mjs audio.verify check.json`.
+Choose a provider directly or explicitly request automatic selection.
+
+- `ffmpeg.wasm` uses the required in-memory FFmpeg build. It can also
+  inspect container metadata without decoding. For raw PCM use `decode: true`.
+- `mediabunny` is a second parser for supported container formats. This
+  integration decodes only mono 24 kHz signed 16-bit PCM WAV. Select a
+  different decoder explicitly for other formats.
+- `auto` uses native FFmpeg for decoding when available. It can fall back
+  to ffmpeg.wasm when no native decoder is found and there is no override
+  or pin. Permission, integrity and decoder failures need review.
+- `native` is the default. With `decode: true` it pipes the bytes to the
+  selected host FFmpeg. The portable readers use seekable memory, which
+  can change MP3 padding and sample counts. Resampling and rounding can
+  also affect hashes.
+
+Each portable read has a 30-second budget here and decoded PCM must be
+smaller than 64 MiB. `crossCheck: true` compares the container, common
+audio and video fields, and duration within 100 ms using ffmpeg.wasm and
+Mediabunny on the same input. Inspect `crossCheck.state` for metadata.
+With native decoding and a container it also decodes the same bytes with
+ffmpeg.wasm and reports `crossCheck.pcmSpan`. Compare the sample counts
+at 24 kHz. A pipe may keep MP3 padding even when the parsers agree.
+A different PCM length, partial comparison, disagreement, missing container
+(raw PCM) or failed check produces `review` even if playback succeeded.
+Equal lengths do not establish equal content. Digest differences alone can
+result from rounding and are reported separately.
+For installation and the separate readiness probe, see
+[portable media](dependencies.md#required-portable-media-readers).
+
+[Test the native decoder](dependencies.md#reuse-a-media-installation)
 separately with `audio.decoder`. Use a trusted executable on PATH or set the absolute
 `LEGATUS_FFMPEG_EXECUTABLE` in the process environment. The JSON cannot
-choose a command. Inspect `playback.state`. A missing decoder, decode
-failure, 30-second limit or 256 MiB decoded output limit prevents a
+choose a command. Inspect `playback.state`. A missing native decoder, decode
+failure, 30-second limit or 256 MiB native decoded output limit prevents a
 `decoded` verdict and gives a nonzero exit. The check saves no new audio.
 Even successful decoding cannot prove there was no clean truncation, that
 the voice was right or that the speech matched the script.

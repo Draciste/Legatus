@@ -530,12 +530,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Offline token counting failed.' }
 $count
 ```
 
+## Required local media readers
+
+Run `node scripts/setup-portable-media.mjs install` after installing the SDK
+from source. Both ffmpeg.wasm and Mediabunny are required. `doctor` checks
+their files and `qualify` verifies the actual waveform. They can be used
+directly. With [audio.verify](references/continuity.md#verify-a-local-audio-file)
+choose `provider` and `decode: true` for playback evidence. Use `crossCheck: true`
+to compare metadata. Check `playback` and `crossCheck` independently.
+[Offline setup and updates](references/dependencies.md#required-portable-media-readers)
+
 ## Optional integrations
 
-Use `node scripts/openai-workbench.mjs audio.decoder` for a local FFmpeg
-sample and optional ffprobe check. For a received file use `audio.verify`
-with `decode: true` and examine the actual decode result.
-[Media selection](references/dependencies.md#reuse-a-media-installation)
+Use `node scripts/openai-workbench.mjs audio.decoder` for the portable samples,
+a local native FFmpeg sample and an optional ffprobe check.
+[Native selection](references/dependencies.md#reuse-a-media-installation)
 
 **Optional Plugin Eval.** Use `plugin-eval:evaluate-skill` or
 `plugin-eval:evaluate-plugin` for a local static review when installed. Its

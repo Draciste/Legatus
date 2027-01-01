@@ -23,6 +23,7 @@ ROOTS = {
 FORMATS = ('spdx', 'cyclonedx')
 PY_TESTS = ('requirements', 'tokenizer')
 COMPONENT_INPUTS = (
+    'scripts/portable-media-lock.json',
     'scripts/tokenizer-files.json', 'scripts/offline_tokens.py', 'scripts/tzdata-NOTICE.txt',
     'scripts/zone-data.json', 'scripts/update/github-root.json', 'scripts/update/verifier-files.json',
     'scripts/provider-index.json', 'scripts/public-pins.json', 'scripts/openai-funding-contract.mjs',
@@ -345,6 +346,8 @@ def external(read):
         installerTest=decode(read('.github/scripts/npm-trial.json')),
         pythonTests={name: python_sources(read, name) for name in PY_TESTS},
         tiktoken=public_tables(read),
+        portableMedia=dict(required=True, source='release-pinned client installation',
+                           **decode(read('scripts/portable-media-lock.json'))),
         zones=dict({k: zone[k] for k in ['source', 'sha256', 'distribution', 'version', 'iana']},
                    notice='scripts/tzdata-NOTICE.txt', role='derived, bundled offsets and transitions'),
         githubTrust=dict(version=root['version'], type='TUF bootstrap only, updated through a verified chain',

@@ -211,3 +211,72 @@ test('The Whisper rate reaches whisper-1 without catching realtime transcription
     assert.ok(plan('whisper-1').referenceWarnings.includes('review-public-pricing'));
     assert(!plan('gpt-realtime-whisper').referenceWarnings);
 });
+
+import {spawnSync as runCli} from 'node:child_process';
+import {fileURLToPath as fromUrl,pathToFileURL as asUrl} from 'node:url';
+
+// Use the actual entry module. Importing update/cli first can hide a circular
+// wait when a new upstream revision triggers inspection of the local routes.
+test('Direct update finishes a changed specification, keeps media evidence and releases its lock',async t=>{
+    const dir=await temp(t),hook=join(dir,'changed-source.mjs');
+    const entry=fromUrl(new URL('../openai-agents.mjs',import.meta.url));
+    const fixture=async()=>{
+        const {default:fs}=await import('node:fs');
+        const {syncBuiltinESMExports}=await import('node:module');
+        const {createHash}=await import('node:crypto');
+        const read=fs.readFileSync;
+        let oldBytes,newBytes,base;
+        const revision='b'.repeat(40);
+        fs.readFileSync=function(file,...args){
+            const raw=read.call(this,file,...args);
+            if(!(file instanceof URL)||!file.pathname.endsWith('/provider-index.json'))return raw;
+            const pin=JSON.parse(raw);
+            const spec={openapi:'3.1.0',info:{title:'OpenAI API',version:'1'},
+                paths:{},components:{schemas:{Local:{type:'string'}}}};
+            for(const [method,path,operationId] of Object.values(pin.routes))
+                (spec.paths[path]??={})[method.toLowerCase()]={operationId,responses:{200:{description:'ok'}}};
+            pin.operations=Object.values(spec.paths).reduce((sum,p)=>sum+Object.keys(p).length,0);
+            base=pin.revision;
+            oldBytes=JSON.stringify(spec);
+            const [method,path]=pin.routes['responses.create'];
+            delete spec.paths[path][method.toLowerCase()];
+            if(Object.keys(spec.paths[path]).length===0)delete spec.paths[path];
+            newBytes=JSON.stringify(spec);
+            pin.sha256=createHash('sha256').update(oldBytes).digest('hex');
+            return Buffer.from(JSON.stringify(pin));
+        };
+        syncBuiltinESMExports();
+        globalThis.fetch=async input=>{
+            const url=new URL(input);
+            if(url.hostname==='api.github.com'&&url.pathname.endsWith('/openai-openapi/commits'))
+                return Response.json([{sha:revision}]);
+            if(url.hostname==='raw.githubusercontent.com'&&url.pathname.endsWith('/openapi.json'))
+                return new Response(url.pathname.includes('/'+base+'/')?oldBytes:newBytes);
+            return new Response('',{status:503});
+        };
+    };
+    await writeFile(hook,'await ('+fixture.toString()+')();\n',{flag:'wx'});
+    const env={PATH:dir,HOME:dir,USERPROFILE:dir,LOCALAPPDATA:dir,APPDATA:dir,LEGATUS_UPDATE_DIR:dir,
+        LEGATUS_UPDATE_MODE:'manual',DRACISTE_MEDIA_HOME:join(dir,'absent')};
+    for(const k of ['SystemRoot','WINDIR','TMP','TEMP','TMPDIR','LANG','COMSPEC','PATHEXT'])
+        if(process.env[k])env[k]=process.env[k];
+    const cli=(...args)=>runCli(process.execPath,['--import',asUrl(hook).href,entry,'update',...args],{
+        encoding:'utf8',timeout:45000,windowsHide:true,maxBuffer:4*1024*1024,env});
+    const result=cli('check','--only','dependencies','--fresh');
+    // 503 from the unrelated registries stays visible. Never accept a silent exit.
+    assert.equal(result.status,1,result.stderr.slice(0,600));
+    const status=cli('status');
+    assert.equal(status.status,0,status.stderr.slice(0,600));
+    for(const raw of [result.stdout,status.stdout]){
+        const row=JSON.parse(raw),observed=row.publicSources.specification.observation;
+        assert.equal(observed.revision,'b'.repeat(40));
+        assert.equal(observed.routeChecks.state,'operation-mismatch');
+        assert.ok(observed.routeChecks.broken.includes('responses.create'));
+        assert.equal(observed.newBehaviorEnabled,false);
+        assert.equal(row.dependencies.find(v=>v.name==='mediabunny').required,true);
+        assert.equal(row.dependencies.find(v=>v.name==='@ffmpeg/core').installed,null);
+    }
+    const second=cli('check','--only','dependencies','--fresh');
+    assert.equal(second.status,1);
+    assert.ok(JSON.parse(second.stdout).dependenciesError);
+});

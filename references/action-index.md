@@ -319,11 +319,11 @@ Keep the selected formats, session identity and verified byte counts. Check deco
 | ID and guide | Purpose | Entry point | Credential | Effect |
 |---|---|---|---|---|
 | [`audio.captions`](api-workflows.md) | Render local SRT or WebVTT from a saved timed transcript. | workbench | none | local |
-| [`audio.decoder`](api-workflows.md) | Identify and test local FFmpeg with known WAV and PCM bytes, plus an explicitly selected ffprobe. | workbench | none | local |
+| [`audio.decoder`](api-workflows.md) | Test ffmpeg.wasm and Mediabunny with known WAV and PCM bytes and check local FFmpeg plus an explicitly selected ffprobe. | workbench | none | local |
 | [`audio.estimate`](api-workflows.md) | Separate audio context tokens, pricing units and decoded size limits for Responses. | workbench | none | local |
 | [`audio.speech.create`](api-workflows.md) | Legacy Speech API. Listed TTS models retire January 6, 2027. | API | project | network + work |
 | [`audio.transcriptions.create`](api-workflows.md) | Transcribe a local recording. | API | project | network + work |
-| [`audio.verify`](api-workflows.md) | Inspect audio, optionally decode with FFmpeg or check translation evidence. | workbench | none | local |
+| [`audio.verify`](api-workflows.md) | Inspect audio, decode with native FFmpeg, ffmpeg.wasm or Mediabunny PCM, compare parsers or check translation evidence. | workbench | none | local |
 | [`calls.review`](media-sessions.md) | Check acknowledgement and end of an owned call against sideband events. | workbench | none | local |
 | [`images.edit`](api-workflows.md) | Edit an image, optionally guided by a local PNG overlay. | API | project | network + change + work |
 | [`images.generate`](api-workflows.md) | Generate images, including supported SVG and GIF outputs. | API | project | network + work |

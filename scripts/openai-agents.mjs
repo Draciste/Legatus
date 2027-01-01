@@ -34,6 +34,7 @@ import { runSteeredResponse, steeringModelFamily, steeringUnsupportedFields } fr
 import { checkPublicationTarget, discardStagedArtifact, openStagedArtifact, pinPublicationTarget, publishFile, requireOrdinaryWindowsPath } from './publish-openai-file.mjs';
 import {identityConfig} from './openai-recovery.mjs';
 import { qualifyBackup } from './tokenizer-engine.mjs';
+import { portableStatus } from './portable-media.mjs';
 import { qualifyRuntime } from './openai-runtime-qualification.mjs';
 import { describeFileInputs } from './openai-file-coverage.mjs';
 import { visibleText, validAnnotations, pointCount, hasInvalidCompactionInput, responseOutputIssue, responseOutputKinds, trackResponseContent, trackResponseStream } from './openai-stream-integrity.mjs';
@@ -2736,8 +2737,10 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
     const { action } = invocation;
     if (knownCommands.has(action)) {
         if (action === 'version') return emit(release);
-        let fileIdentity;
+        let fileIdentity, portableMedia;
         if (action === 'doctor') {
+            portableMedia=await portableStatus();
+            if(!portableMedia.ready)process.exitCode=1;
             fileIdentity = await inspectRuntimeVolumes('doctor');
             if (!fileIdentity.ready) process.exitCode = 1;
             checkRuntimeOperations(client);
@@ -2747,7 +2750,9 @@ export async function runInvocation(client, invocation, emit = emitStdout, recei
             maintenance: { cli: 'node scripts/openai-agents.mjs update help', cachedMcp: 'update_status', guide: 'references/updates.md' },
             actions: operationCatalog(), catalogueRevision: operationCatalogueRevision(), invocation: { allowedFields: Object.keys(invocationFields), types: invocationFields, requestField: 'request' },
         } : {
-            ready: fileIdentity.ready, fileIdentity, loaded:await client.loadedRuntime(), tokenizerBackup:await qualifyBackup(client.runtimeRoot),
+            ready: fileIdentity.ready && portableMedia.ready, fileIdentity, portableMedia,
+            ...(!portableMedia.ready ? {localCode:'MEDIA_REQUIRED',next:'Run node scripts/setup-portable-media.mjs install and check.'}:{}),
+            loaded:await client.loadedRuntime(), tokenizerBackup:await qualifyBackup(client.runtimeRoot),
             ...(!fileIdentity.ready ? {localCode:'RUNTIME_FILE_IDENTITY',
                 next:fileIdentity.installation.next ?? fileIdentity.temporary.next} : {}),
             actionCount: Object.keys(operationCatalog()).length, node: process.version, nodeExecutable: process.execPath,
@@ -4151,7 +4156,9 @@ async function* interactiveInput() {
 const entry = process.argv[1];
 const isMain = import.meta.main ?? (entry && existsSync(entry) && realpathSync(entry) === fileURLToPath(import.meta.url));
 if (isMain && process.argv[2] === 'update') {
-    await (await import('./update/cli.mjs')).cli(process.argv.slice(3));
+    // An upstream revision may require this module's catalogue before this
+    // top-level await completes. Pass the live function through the CLI.
+    await (await import('./update/cli.mjs')).cli(process.argv.slice(3),undefined,undefined,operationCatalog);
 } else if (isMain) {
     let invocationStarted = false;
     const interactive = process.argv.at(-1) === '--interactive-steer';
@@ -4208,7 +4215,9 @@ if (isMain && process.argv[2] === 'update') {
             invocationStarted = !knownCommands.has(invocation.action);
             if (invocation.action === 'qualify') {
                 checkRuntimeOperations(client);
-                await emitStdout({version:legatusVersion, sdk:client.runtimeVersion, loaded:await client.loadedRuntime(), tokenizerBackup:await qualifyBackup(sdkRoot), ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
+                const portableMedia=await portableStatus({probe:true});
+                if(!portableMedia.ready)throw Error('Required portable media sample failed. Run node scripts/setup-portable-media.mjs check.');
+                await emitStdout({version:legatusVersion, sdk:client.runtimeVersion, portableMedia, loaded:await client.loadedRuntime(), tokenizerBackup:await qualifyBackup(sdkRoot), ...await qualifyRuntime(buildClient,sdkRoot,runInvocation)});
             } else {
                 await runInvocation(client, invocation, emitStdout, receiveSteer);
             }

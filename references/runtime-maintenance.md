@@ -96,6 +96,14 @@ use a synthetic transport. A second recovery must reuse the first result.
 Each local qualification command has a 45-second deadline and a 64 KiB report budget. The npm install stage
 has a ten-minute local deadline and can be retained for inspection.
 
+## Update the required media readers
+
+For a source installation run `node scripts/setup-portable-media.mjs install`
+after the SDK update and `node scripts/setup-portable-media.mjs check`
+before switching. The PowerShell runtime installer prepares both readers.
+Use its `-Offline` switch with an existing verified pack or a matching
+`DRACISTE_MEDIA_SEED`. [Media maintenance](dependencies.md#required-portable-media-readers)
+
 ## Update companion tools
 
 - **OpenAI CLI.** Keep this standard fallback and diagnostic client installed.

@@ -15,6 +15,10 @@ test('Decoder paths come from the host, exclude relative searches, and keep an i
     assert.equal((await selectDecoder({...env,LEGATUS_FFMPEG_SHA256:'bad'})).reason,'invalid-sha256-pin');
     assert.equal(discover('ffprobe',1,{readOnly:true}).matches[0].action,'audio.decoder');
     assert.equal(discover('FFmpeg',1,{readOnly:true}).matches[0].action,'audio.decoder');
+    for(const q of ['ffmpeg.wasm','Mediabunny'])for(const readOnly of [false,true]){
+        const found=discover(q,6,{readOnly}).matches.map(row=>row.action);
+        assert.ok(found.includes('audio.verify') && found.includes('audio.decoder'));
+    }
     await assert.rejects(verifyAudio({file:'fixture',format:'wav',command:process.execPath}),/Use file/);
 });
 

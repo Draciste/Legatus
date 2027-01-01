@@ -418,6 +418,7 @@ export const bootstrapFiles = Object.freeze([
   'core.mjs',
   'diagnostics.mjs',
   'inventory.mjs',
+  'portable.mjs',
   'audio-decoder.mjs',
   'runtime.mjs',
   ...(product.name === 'DevAiAye' ? ['native-inventory.mjs'] : []),

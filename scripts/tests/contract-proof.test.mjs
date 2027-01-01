@@ -14,7 +14,7 @@ test('same consumer questions agree across module API, CLI, PowerShell and fresh
 });
 
 test('reviewed suites and substantive Battleground variants survive independent deletion controls',()=>{
-    assert.equal(verifyEvidence().scenarioCount,184);
+    assert.equal(verifyEvidence().scenarioCount,187);
     const load=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
     for(const pattern of [/^\| O\d\d .*$/gm,/^\| S40 .*$/m,/^\| S39a .*$/m,/^\| O11 .*$/m,/^\| O30 .*$/m,/^\| O36 .*$/m,/^\| O41 .*$/m,/^\| O50 .*$/m,/^\| O63 .*$/m,/^\| O68 .*$/m,/^\| O69 .*$/m,/^\| O70 .*$/m,/^\| O99 .*$/m,/^\| O100 .*$/m,/^\| O101 .*$/m,/^\| O102 .*$/m,/^\| O103 .*$/m,/^\| O104 .*$/m,/^\| O105 .*$/m])
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?load(f).replace(pattern,'| S39a | | |'):load(f)),/scenario/i);
@@ -27,7 +27,7 @@ test('reviewed suites and substantive Battleground variants survive independent 
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?
             load(f).replace(/^\| S22b .*$/m,replacement):load(f)),replacement?/S22b/:/scenario/i);
     }
-    for(let i=106;i<=122;i++){
+    for(let i=106;i<=125;i++){
         const token='| O'+i+' | ';
         assert.throws(()=>verifyEvidence(f=>f.endsWith('battlegrounds.md')?
             load(f).replace(token,token+'Unrelated evidence. '):load(f)),new RegExp('O'+i));
@@ -36,7 +36,9 @@ test('reviewed suites and substantive Battleground variants survive independent 
         '.github/scripts/check-private.mjs','.github/scripts/check-clients.py',
         'scripts/mcp-clients/token-ids.mjs','scripts/mcp-clients/tokenizers.py',
         'scripts/mcp-clients/check.py','scripts/mcp-clients/check.mjs','scripts/tokenizer-files.json',
-        'scripts/public-pins.json','scripts/zone-data.json']){
+        'scripts/public-pins.json','scripts/zone-data.json',
+        'scripts/portable-media-lock.json','scripts/portable-media-child.mjs','scripts/portable-media-source.mjs',
+        'scripts/portable-media.mjs','scripts/setup-portable-media.mjs','scripts/update/portable.mjs']){
         assert.throws(()=>verifyEvidence(f=>f===source?'':load(f)),/Review changed qualification sources/i,source);
     }
     // Simulate losing one decisive check while retaining its siblings, name, and case count.

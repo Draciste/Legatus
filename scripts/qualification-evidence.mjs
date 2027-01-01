@@ -35,6 +35,9 @@ export function inventory(load=read){
         'scripts/tokenizer-inventory.py',
         'scripts/zone-data.py',
         'scripts/tokenizer-files.json',
+        'scripts/portable-media-lock.json','scripts/setup-portable-media.mjs',
+        'scripts/portable-media-child.mjs','scripts/portable-media-source.mjs',
+        'scripts/portable-media.mjs','scripts/update/portable.mjs',
         'scripts/public-pins.json',
         'scripts/zone-data.json',
         'scripts/tzdata-NOTICE.txt',
@@ -56,7 +59,7 @@ export function inventory(load=read){
     }
     const ids=(prefix,count)=>Array.from({length:count},(_,i)=>prefix+String(i+1).padStart(2,'0'));
     const variants='04a 07a 08a 10a 13a 16a 17a 18a 19a 20a 21a 22a 22b 25a 27a 32a 33a 34a 35a 38a 38b 39a'.split(' ').map(s=>'S'+s);
-    const expected=[...ids('S',40),...variants,...ids('O',122)];
+    const expected=[...ids('S',40),...variants,...ids('O',125)];
     if(!isDeepStrictEqual(Object.keys(scenarios).sort(),expected.sort()))throw Error('Scenario inventory changed.');
     return {scenarios,sources:Object.fromEntries(files.map(name=>[name,digest(load(name))]))};
 }

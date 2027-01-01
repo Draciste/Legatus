@@ -70,9 +70,9 @@ async function sourceText(name,fetcher){
     return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
 }
 
-async function probe(name,fetcher){
+async function probe(name,fetcher,readCatalog){
     if(name!=='specification')return observation(name,await sourceText(name,fetcher));
-    const r=await specificationChanges(fetcher,{revisionOnlyIfUnchanged:true});
+    const r=await specificationChanges(fetcher,{revisionOnlyIfUnchanged:true,readCatalog});
     const impacted=r.impacted.map(i=>i.action);
     // Keep an actionable summary, never executable names, values or headers from a remote spec.
     return {state:r.state,revision:r.revision,sha256:r.sha256??sha(r.revision),scope:r.scope??'field-comparison',
@@ -96,7 +96,7 @@ export function publicDue(old,now){
     return names.some(name=>due(old?.[name],name,now));
 }
 
-export async function refreshSources(previous,now,fetcher=fetch,force=false){
+export async function refreshSources(previous,now,fetcher=fetch,force=false,readCatalog){
     const results={},pending=[...names];
     await Promise.all(Array.from({length:3},async()=>{
         while(pending.length){
@@ -104,7 +104,7 @@ export async function refreshSources(previous,now,fetcher=fetch,force=false){
             if(!force&&!due(old,name,now)){results[name]=old;continue;}
             const entry={attempt:now,reference:contract[name][3]};
             try{
-                const facts=await probe(name,fetcher);
+                const facts=await probe(name,fetcher,readCatalog);
                 results[name]={...entry,facts,success:now,digest:fingerprint(name,now,facts)};
             }catch{
                 results[name]={...entry,...preserved(name,old),error:'source-unavailable'};

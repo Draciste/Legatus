@@ -31,7 +31,7 @@ export async function capture(root) {
   root = await realpath(root);
   const scope = [product.meta, product.mcp, product.cli, 'scripts/openai-workbench.mjs',
     'scripts/update/cli.mjs','scripts/update/runtime.mjs',product.runtime+'/package.json',
-    product.runtime+'/package-lock.json','scripts/tokenizer-files.json'];
+    product.runtime+'/package-lock.json','scripts/tokenizer-files.json','scripts/portable-media-lock.json','scripts/portable-media.mjs','scripts/portable-media-child.mjs'];
   const files = Object.fromEntries(await Promise.all(scope.map(async key => {
     try { return [key,digest(await metadataBytes(path.join(root,key)))]; }
     catch { return [key,null]; }
@@ -67,7 +67,10 @@ const ownerRoles = new Map([
   ['PowerShell',['feature','PowerShell entry points and local queue']],
   ['Python',['feature','interpreter selected for the primary local tokenizer']],
   ['tiktoken',['feature','preferred offline token count with matching cached data']],
-  ['FFmpeg',['feature','audio.verify with decode enabled']],
+  ['FFmpeg',['feature','native audio.verify decoding']],
+  ['@ffmpeg/core',['core','portable FFmpeg and ffprobe']],
+  ['ffmpeg.wasm engine',['core','embedded FFmpeg patch line']],
+  ['mediabunny',['core','independent media metadata and WAV PCM']],
   ['Codex CLI',['feature','separate Codex CLI workflows and diagnostics']],
   ['codex-security',['feature','Codex Security CLI, separate from the hosted service and GitHub Action']],
   ['tunnel-client',['feature','local tunnel client']],

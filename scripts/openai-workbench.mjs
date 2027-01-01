@@ -67,8 +67,8 @@ import {selectedCli} from './update/inventory.mjs';
 import {prepareAgent,reviewCosts,reviewEvents,reviewWebhook} from './openai-review.mjs';
 const recipes = {
     'cli.preview':['Inspect a redacted Responses preview or local schema check in the installed OpenAI CLI.',''],
-    'audio.decoder':['Identify and test local FFmpeg with known WAV and PCM bytes, plus an explicitly selected ffprobe.','FFmpeg decoder installed version audio tool ffprobe'],
-    'audio.verify':['Inspect audio, optionally decode with FFmpeg or check translation evidence.','verify audio ověř zvuk'],
+    'audio.decoder':['Test ffmpeg.wasm and Mediabunny with known WAV and PCM bytes and check local FFmpeg plus an explicitly selected ffprobe.','FFmpeg decoder installed version audio tool ffprobe ffmpeg.wasm Mediabunny portable'],
+    'audio.verify':['Inspect audio, decode with native FFmpeg, ffmpeg.wasm or Mediabunny PCM, compare parsers or check translation evidence.','verify audio ověř zvuk ffmpeg.wasm Mediabunny portable'],
     'audio.captions':['Render local SRT or WebVTT from a saved timed transcript.','subtitles titulky časování'],
     'audio.estimate':['Separate audio context tokens, pricing units and decoded size limits for Responses.',''],
     'review.check':['Re-read CI sources or a pull request, compare a saved snapshot and score labelled changed lines.','read-only github workflow steps logs artifacts diff approval'],
@@ -211,13 +211,14 @@ const localActions = {
     'responses.continue': {input:'Local compaction plan with mode, model, completeHistory, history, optional output, tools, next',
         argc:1,run:async file=>(await import('./openai-response-dialogue.mjs')).planContinuation(await readJson(file))},
     'cli.preview':{input:'Action and JSON request, for local CLI preview only',argc:1,run:async file=>(await import('./openai-local-previews.mjs')).previewCli(await readJson(file))},
-    'audio.decoder':{input:'No arguments. Probe the host-selected decoder and optional ffprobe with a synthetic WAV.',argc:0,run:async (...args)=>{
+    'audio.decoder':{input:'No arguments. Test both required portable readers, host decoder and optional ffprobe with a synthetic WAV.',argc:0,run:async (...args)=>{
         if(args.length)throw Error('audio.decoder accepts no arguments.');
         const probe=await (await import('./update/audio-decoder.mjs')).decoderInfo();
-        if(probe.state!=='verified-sample'||probe.pair?.state==='unverified')process.exitCode=1;
-        return probe;
+        const portableMedia=await (await import('./portable-media.mjs')).portableStatus({probe:true});
+        if(!portableMedia.ready||probe.state!=='verified-sample'||probe.pair?.state==='unverified')process.exitCode=1;
+        return {...probe,portableMedia};
     }},
-    'audio.verify':{input:'file, format, optional sha256 and decode flag (local FFmpeg), translation for pinned PCM',argc:1,run:async file=>{
+    'audio.verify':{input:'file, format, optional sha256, decode, provider (native, auto, ffmpeg.wasm or mediabunny), crossCheck and translation for pinned PCM',argc:1,run:async file=>{
         const result=await (await import('./openai-audio-check.mjs')).verifyAudio(await readJson(file));
         if(result.state==='review')process.exitCode=1;
         return result;

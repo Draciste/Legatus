@@ -1,5 +1,6 @@
 // Optional, explicitly requested local replay. Do not select a decoder
 // or a command from a provider response or an untrusted JSON document.
+import {portableMedia,portableFailure,compareMediaReads} from './portable-media.mjs';
 import {selectDecoder,decodeAudio,formats} from './update/audio-decoder.mjs';
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
@@ -75,13 +76,30 @@ function checkTranslation(review,pcm,digest) {
         semanticQuality:'unverified',automaticReplay:false};
 }
 
+// The stream parser can agree about duration even when one access mode
+// retains end padding. Keep observed PCM spans separate from track metadata.
+export function comparePcmSpan(primary,seekable) {
+    for(const row of [primary,seekable]){
+        if(row?.state!=='decoded'||row.output!=='24kHz-mono-s16le'||
+            !Number.isSafeInteger(row.decodedBytes)||row.decodedBytes<=0||row.decodedBytes%2||
+            !/^[0-9a-f]{64}$/.test(row.outputSha256))
+            return {state:'unverified',reason:'unverified-pcm'};
+    }
+    const a=primary.decodedBytes/2,b=seekable.decodedBytes/2;
+    return {state:a===b?'same-length':'different-length',
+        nativePipeSamples:a,seekableWasmSamples:b,deltaSamples:a-b,rateHz:24000,
+        sameDigest:primary.outputSha256===seekable.outputSha256,
+        scope:'Output length only. Padding, resampling and rounding can change the bytes.'};
+}
+
 export async function verifyAudio(spec) {
-    const {file,format,decode:strict=false,sha256,translation}=spec??{};
+    const {file,format,decode:strict=false,sha256,translation,provider='native',crossCheck=false}=spec??{};
     if(typeof file!=='string'||!file||typeof format!=='string'||!Object.hasOwn(formats,format)||
-        typeof strict!=='boolean'||sha256!==undefined&&(typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))||
+        typeof strict!=='boolean'||typeof crossCheck!=='boolean'||
+        !['native','ffmpeg.wasm','mediabunny','auto'].includes(provider)||sha256!==undefined&&(typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))||
         translation!==undefined&&(format!=='pcm'||!sha256)||
-        Object.keys(spec).some(k=>!['file','format','decode','sha256','translation'].includes(k)))
-        throw Error('Use file, format, optional sha256 and decode. A translation check requires pcm and sha256.');
+        Object.keys(spec).some(k=>!['file','format','decode','sha256','translation','provider','crossCheck'].includes(k)))
+        throw Error('Use file, format, optional sha256, decode, provider and crossCheck. A translation check requires pcm and sha256.');
     requireOrdinaryWindowsPath(file);
     const ref=await lstat(file,{bigint:true});
     const same=f=>f.isFile()&&f.dev===ref.dev&&f.ino===ref.ino&&f.size===ref.size&&
@@ -103,8 +121,54 @@ export async function verifyAudio(spec) {
     const memory={read:async(buffer,offset,count,at)=>({bytesRead:data.copy(buffer,offset,at,at+count)})};
     const structure=await verifySpeech(memory,format,data.length,AbortSignal.timeout(10000));
     const review=translation===undefined?undefined:checkTranslation(translation,data,digest);
-    const playback=strict?await decodeAudio(data,format,await selectDecoder(),structure):{state:'not-requested'};
-    return {format,bytes:data.length,sha256:digest,structure,playback,...(review?{translation:review}:{}),
-        state:review?.concerns.length?'review':strict?playback.state==='decoded'?'decoded':'review':'structure-only',
+    const native=strict && ['native','auto'].includes(provider)?await selectDecoder():null;
+    const fallback=provider==='auto' && native?.reason==='not-found' &&
+        process.env.LEGATUS_FFMPEG_EXECUTABLE===undefined && process.env.LEGATUS_FFMPEG_SHA256===undefined;
+    const chosen=provider==='auto'?(fallback?'ffmpeg.wasm':'native'):provider;
+    const route={requested:provider,provider:chosen,...(fallback?{reason:'host-decoder-absent',attemptedNative:false}:{})};
+    let playback={state:'not-requested'},inspection,comparison,primary;
+    const demuxer=structure.validation==='mp4-aac-sample-map'?'mov':formats[format];
+    // The local structure check and any caller-supplied digest always precede either parser.
+    if(chosen==='native'){
+        if(strict)playback={...await decodeAudio(data,format,native,structure),access:'streaming-pipe'};
+    }else{
+        try{
+            if(strict){
+                const result=await portableMedia(chosen,data,{operation:'audio',demuxer});
+                playback={...result.playback,identity:result.identity,permissions:result.permissions};
+                if(result.info)primary=result;
+            }else{
+                primary=await portableMedia(chosen,data,{operation:'inspect'});
+                inspection={state:'parsed',identity:primary.identity,info:primary.info,notes:primary.notes};
+            }
+        }catch(e){
+            if(strict)playback={...portableFailure(e),decoder:chosen};
+            else inspection=portableFailure(e);
+        }
+    }
+    if(crossCheck){
+        if((strict && playback.state!=='decoded') || inspection?.state==='unverified')
+            comparison={state:'not-run',reason:'primary-read-failed'};
+        else if(format==='pcm')comparison={state:'unverified',reason:'raw-pcm-has-no-container'};
+        else try{
+            // The native speech path is a pipe, with no companion metadata read.
+            // Compare the two parsers on the same seekable bytes, never infer PCM equivalence.
+            primary??=await portableMedia('ffmpeg.wasm',data,{operation:'inspect'});
+            const other=primary.provider==='mediabunny'?'ffmpeg.wasm':'mediabunny';
+            comparison=compareMediaReads(primary,await portableMedia(other,data,{operation:'inspect'}));
+            if(strict && chosen==='native'){
+                try{
+                    const {playback:seekable}=await portableMedia('ffmpeg.wasm',data,{operation:'audio',demuxer});
+                    comparison.pcmSpan=comparePcmSpan(playback,seekable);
+                }catch(e){comparison.pcmSpan=portableFailure(e);}
+            }
+        }catch(e){comparison=portableFailure(e);}
+    }
+    const needsReview=Boolean(review?.concerns.length || inspection?.state==='unverified' ||
+        (crossCheck && comparison.state!=='matched-observations') ||
+        (comparison?.pcmSpan && comparison.pcmSpan.state!=='same-length'));
+    return {format,bytes:data.length,sha256:digest,structure,playback,route,...(review?{translation:review}:{}),
+        ...(inspection?{inspection}:{}),...(crossCheck?{crossCheck:comparison}:{}),
+        state:needsReview?'review':strict?playback.state==='decoded'?'decoded':'review':'structure-only',
         sourceCompletenessVerified:false,contentVerified:false};
 }

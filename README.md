@@ -189,8 +189,11 @@ for generated reports or records that follow a supplied JSON schema.
 transcribe multilingual recordings, and run supported GPT-Live sessions.
 The experimental Realtime speech adapter takes text and writes raw PCM
 without opening a microphone. Check the returned voice and output format.
-Inspect a local audio file by structure and, optionally, [decode the same
-bytes with FFmpeg](references/continuity.md#verify-a-local-audio-file).
+Inspect local recordings and [check the decoded audio](references/continuity.md#verify-a-local-audio-file)
+with native FFmpeg, [ffmpeg.wasm](https://ffmpegwasm.netlify.app/) or
+[Mediabunny](https://mediabunny.dev/) for supported PCM WAV files.
+Choose a provider up front or ask for an independent read of tracks
+and timing. A successful parse alone cannot establish what was said.
 See [migration and limitations](references/api-workflows.md#model-and-media-transitions).
 [Files, tools, and media](references/api-workflows.md#files-tools-and-media) ·
 [GPT-Live and recording](references/extended-workflows.md#gpt-live-and-recording)
@@ -314,12 +317,18 @@ Run the following commands at the checkout root.
 
 ```text
 npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional
+node scripts/setup-portable-media.mjs install
 node scripts/openai-agents.mjs doctor
 node scripts/openai-agents.mjs qualify
 node scripts/openai-workbench.mjs tokens.local o200k_base README.md
 ```
 
-`qualify` uses a synthetic transport. No API key or billable work is needed.
+**ffmpeg.wasm and Mediabunny are required.** The installer verifies and
+reuses a [per-user media pack](references/dependencies.md#required-portable-media-readers)
+shared with DevAiAye. The updater tracks both packages. The PowerShell
+runtime installer includes this step. No global PATH changes are needed.
+
+`qualify` checks both readers with real WAV bytes and uses a synthetic transport. No API key or billable work is needed.
 Check the local Legatus version with `node scripts/openai-agents.mjs version`
 or `pwsh -NoProfile -File scripts/openai-agents.ps1 version`. Both read the
 release metadata without initializing the SDK. The GitHub release adds a
@@ -403,7 +412,7 @@ for updates, offline installation and separate state roots, and
 - [OpenAI tiktoken](SKILL.md#token-counts) is the preferred local text
   counter when Python and the matching dictionary are available. For request
   framing, use the appropriate API input-count operation.
-- [FFmpeg](https://ffmpeg.org/) supplies the optional local decoding step in
+- [FFmpeg](https://ffmpeg.org/) supplies the optional native decoding path in
   `audio.verify`. Use [audio.decoder](references/dependencies.md#reuse-a-media-installation)
   to test an existing installation and optionally its ffprobe companion.
 - [OpenAI Tunnel Client](https://github.com/openai/tunnel-client) is optional

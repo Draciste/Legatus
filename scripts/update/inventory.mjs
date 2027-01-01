@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import {portableRows} from './portable.mjs';
 import {tmpdir} from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -241,6 +242,7 @@ export async function dependencies(ctx, {now = Date.now(), force = false, prior 
   const available = (url, field, valid = validVersion) => observe(url, () => upstream(url, field, valid), valid);
   const runtime = path.join(ctx.root, product.runtime),
     rows = await npmRows(runtime, available);
+  rows.push(...await portableRows(ctx.root, available));
   const versions = await available(
     'https://nodejs.org/dist/index.json',
     data=>lineVersion(data,process.versions.node,'node'),
@@ -517,7 +519,7 @@ export function applyHostInventory(rows, snapshot, supplied, now = Date.now()) {
       throw Error('Invalid or duplicate host inventory component');
     seen.add(entry.name);
     const row = rows.find((r) => r.name === entry.name);
-    if (!row || row.owner === 'project lockfile' || row.name === 'Node.js')
+    if (!row || row.owner === 'project lockfile' || row.owner === 'shared media pack' || row.name === 'Node.js')
       throw Error('Unsupported inventory name. Use: ' + inventoryNames.join(', '));
     if (entry.present !== true && entry.present !== false)
       throw Error('Host inventory needs an explicit present boolean');

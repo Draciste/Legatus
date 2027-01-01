@@ -437,6 +437,17 @@
     "Windows checks ordinary name aliases according to the actual directory",
     "Catalogue separates launcher fields, API parameters, credential source and local commands"
   ],
+  "scripts/tests/portable-media.test.mjs": [
+    "Both mandatory media providers decode the exact pinned waveform with scoped subprocesses",
+    "Media setup supports offline sharing, concurrent publication and explicit recovery of a damaged generation",
+    "Portable acquisition checks npm integrity before decompression and refuses extra download routes",
+    "The host can deny a portable subprocess without falling back or broadening its permissions",
+    "Media update signals distinguish the runtime package from upstream maintenance of its embedded engine",
+    "Two media parsers agree only on comparable fields observed from the exact same bytes",
+    "The speech consumer can choose either reader directly and auto only when the native binary is absent",
+    "Audio structure, selected decode, independent read and raw PCM limitations remain separate",
+    "O123 PCM length comparison distinguishes padding, rounding and missing samples"
+  ],
   "scripts/tests/pricing-routing.test.mjs": [
     "Fast aliases match the price card and recorded effective service only for listed models",
     "regional pricing distinguishes support, a global base and the effective token estimate",
@@ -451,7 +462,8 @@
     "pricing deltas identify model, mode, tool, field and regional changes without inferring a price",
     "model, region and endpoint use different clocks and the earlier risk follows the consumer",
     "A context note cannot hide the affected model or a dated variant from a pricing change",
-    "The Whisper rate reaches whisper-1 without catching realtime transcriptions or accepting unknown display labels"
+    "The Whisper rate reaches whisper-1 without catching realtime transcriptions or accepting unknown display labels",
+    "Direct update finishes a changed specification, keeps media evidence and releases its lock"
   ],
   "scripts/tests/recovery-036.test.mjs": [
     "a failed, unresolved or malformed tool cannot reserve a handoff, even alongside a correct answer",

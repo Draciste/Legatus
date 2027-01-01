@@ -19,6 +19,7 @@ if ($candidate['dependencies']['openai'] -cne $runtime.Version) {
 }
 $node = Get-LegatusNode
 $entry = Join-Path $PSScriptRoot 'openai-agents.mjs'
+$mediaSetup = Join-Path $PSScriptRoot 'setup-portable-media.mjs'
 $expectedChecks = 'exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery'
 $loadLock = [string]::Intern('OpenAiLocalApi.TypeLoad.V4')
 [Threading.Monitor]::Enter($loadLock)
@@ -47,7 +48,7 @@ function Invoke-RuntimeProcess([string]$Executable, [string[]]$Arguments, [strin
     $process = [Diagnostics.Process]::Start($start)
     try {
         if ($InputText) {
-            $budget = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(45))
+            $budget = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($(if ($Arguments[0] -eq $mediaSetup) { 600 } else { 45 })))
             try {
                 $capture = [OpenAiLocalTransportV7+NativeCapture]::new()
                 $payload = [Text.Encoding]::UTF8.GetBytes($InputText)
@@ -68,6 +69,46 @@ function Invoke-RuntimeProcess([string]$Executable, [string[]]$Arguments, [strin
 }
 
 function Assert-LegatusDependencyEvidence($Record) {
+    $portable = $Record['portableMedia']
+    if ($portable['ready'] -isnot [bool] -or !$portable['ready'] -or
+        $portable['required'] -isnot [bool] -or !$portable['required'] -or
+        $portable['pack'] -cne $expectedMedia['pack'] -or @($portable['providers']).Count -ne 2) {
+        throw 'Missing required portable media evidence.'
+    }
+    foreach ($index in 0,1) {
+        $row = $portable['providers'][$index]
+        $source = $expectedMedia['providers'][$index]
+        if ($row['provider'] -cne @('ffmpeg.wasm','mediabunny')[$index] -or
+            $row['version'] -cne $source['version'] -or $row['pack'] -cne $portable['pack'] -or
+            $row['name'] -cne $source['name'] -or $row['provider'] -cne $source['provider'] -or
+            ($index -eq 0 -and $row['engine'] -cne $source['engine']) -or
+            @($row['files']).Count -ne @($source['files']).Count -or
+            $(if ($Record.Contains('passed')) {
+                $row['state'] -cne 'verified-sample' -or
+                $row['sample']['decoder'] -cne $row['provider'] -or
+                $row['sample']['state'] -cne 'decoded' -or
+                $row['sample']['output'] -cne '24kHz-mono-s16le' -or
+                $row['sample']['decodedBytes'] -ne 4800 -or
+                $row['permissions']['mode'] -cne 'scoped-child' -or
+                $row['permissions']['transport'] -cne 'stdin-only' -or
+                $row['sample']['outputSha256'] -cne '0f26ae938101372c9822b499924ec3e4b47ee15d719b28236b77c6eb3d4ca7bc'
+            } else { $row['state'] -cne 'verified-files' })) {
+            throw 'Unexpected portable media provider or sample.'
+        }
+        foreach ($i in 0..(@($source['files']).Count - 1)) {
+            foreach ($key in 'file','bytes','sha256') {
+                if ($row['files'][$i][$key] -cne $source['files'][$i][$key]) {
+                    throw 'Portable media inventory mismatch.'
+                }
+            }
+        }
+        if ($Record.Contains('passed')) {
+            foreach ($key in 'child','worker','write','addons') {
+                $permission = $row['permissions'][$key]
+                if ($permission -isnot [bool] -or $permission) { throw 'Unexpected worker permissions.' }
+            }
+        }
+    }
     $backup = $Record['tokenizerBackup']
     $packages = $Record['loaded']['packages']
     $encodings = @($backup['encodings'])
@@ -156,6 +197,12 @@ function Test-ExistingRuntime([string]$Directory) {
     try { Test-LocalRuntime $Directory }
     catch { Write-Verbose "Existing runtime requires repair: $($_.Exception.Message)" }
 }
+$mediaArgs = @($mediaSetup, 'install')
+if ($Offline) { $mediaArgs += '--offline' }
+$mediaResult = Invoke-RuntimeProcess $node $mediaArgs $PSScriptRoot '{}'
+if ($mediaResult.exitCode -ne 0) { throw 'Required portable media setup failed. Run node scripts/setup-portable-media.mjs check.' }
+$expectedMedia = ConvertFrom-OpenAiJsonObject $mediaResult.output
+if ($expectedMedia['ready'] -ne $true) { throw 'Unverified portable media installation.' }
 $report = Test-ExistingRuntime $runtime.Runtime
 if (!$report) {
     $npmSelection = Invoke-RuntimeProcess $node @((Join-Path $PSScriptRoot 'npm-host.mjs')) $PSScriptRoot '{}'
@@ -276,7 +323,7 @@ if ($Activate) {
 }
 [pscustomobject]@{ sdk = $report.sdk; actions = $report.actionCount; runtime = $runtime.Runtime;
     node = $report.node; nodeExecutable = $report.nodeExecutable; retainedInvalidRuntime = $retainedRuntime;
-    offlineQualification = $report.offlineQualification; tokenizerBackup = $report.tokenizerBackup;
+    portableMedia = $report.portableMedia; offlineQualification = $report.offlineQualification; tokenizerBackup = $report.tokenizerBackup;
     lockSha256 = $runtime.Hash; selected = ((Test-Path -LiteralPath $activeLock -PathType Leaf) -and
         (Get-FileHash -LiteralPath $activeLock).Hash -eq $runtime.Hash);
     selectionChanged = $changed; manifestRepaired = $manifestRepaired }

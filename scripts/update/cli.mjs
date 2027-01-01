@@ -148,7 +148,7 @@ async function workerStatus(ctx) {
 }
 export async function refresh(
   ctx,
-  { scope = 'all', force = false, fetchRelease = request, inventory = dependencies, now = Date.now() } = {}
+  { scope = 'all', force = false, fetchRelease = request, inventory = dependencies, now = Date.now(), readCatalog } = {}
 ) {
   const cache = await cacheOf(ctx);
   async function check(key, ttl, read) {
@@ -219,7 +219,7 @@ export async function refresh(
     const active=await selectedCli();
     const [platform,sources]=await Promise.all([
       platformRefresh(ctx.stateDir,cache.platform,cli?.source===active?active:null,now),
-      refreshSources(cache.platform?.sources,now,fetch,force)
+      refreshSources(cache.platform?.sources,now,fetch,force,readCatalog)
     ]);
     cache.platform={...platform,sources};
   }else if(!legacyManager&&scope!=='product'&&cache.platform?.funding){
@@ -481,7 +481,7 @@ export function parse(argv) {
   if (choices.includes(cmd)) validateChoice(cmd, opts);
   return { cmd, opts };
 }
-export async function execute(argv, root = source, managed = null) {
+export async function execute(argv, root = source, managed = null, readCatalog) {
   const { cmd, opts } = parse(argv);
   if (cmd === 'help')
     return {
@@ -588,7 +588,7 @@ export async function execute(argv, root = source, managed = null) {
       return { state: 'manual' };
     const cache = await refresh(ctx, {
       scope: cmd === 'apply' ? 'product' : (opts.only ?? 'all'),
-      force: !!opts.fresh || cmd === 'apply'
+      force: !!opts.fresh || cmd === 'apply', readCatalog
     });
     const s = await status(ctx, cache, ctx.local, true);
     if (cmd === 'check') return s;
@@ -649,9 +649,9 @@ export async function execute(argv, root = source, managed = null) {
     return (await import('./managed.mjs')).activate(ctx.managed, chosen, { auto: cmd === 'tick' });
   });
 }
-export async function cli(argv, root, managed) {
+export async function cli(argv, root, managed, readCatalog) {
   try {
-    const result = await execute(argv, root, managed);
+    const result = await execute(argv, root, managed, readCatalog);
     console.log(JSON.stringify(result, null, 2));
     const { cmd, opts } = parse(argv);
     if (cmd === 'verify' && !result.ok) process.exitCode = 1;

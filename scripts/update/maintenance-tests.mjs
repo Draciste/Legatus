@@ -296,7 +296,7 @@ async function fixtureHome(t) {
   const boot = path.join(home, 'bootstrap');
   await mkdir(boot);
   await copyFile(path.join(codeDir, '..', 'file-identity.mjs'), path.join(boot, 'file-identity.mjs'));
-  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs', 'runtime.mjs'])
+  for (const f of ['core.mjs', 'product.mjs', 'diagnostics.mjs', 'runtime.mjs', 'portable.mjs'])
     await copyFile(path.join(codeDir, f), path.join(boot, f));
   await copyFile(path.join(codeDir, 'launch.mjs'), path.join(home, 'launch.mjs'));
   await atomic(path.join(home, 'managed.json'), {
@@ -306,6 +306,24 @@ async function fixtureHome(t) {
     previous: null
   });
   return home;
+}
+// These synthetic future versions must supply both distinct sets of evidence.
+// The real installed readers and real sample bytes are tested separately.
+async function fixtureMedia() {
+  const raw=await readFile(path.join(codeDir,'..','portable-media-lock.json'),'utf8');
+  const lock=JSON.parse(raw), pack=digest(JSON.stringify(lock));
+  const rows=Object.entries(lock.packages).map(([provider,item])=>({
+    provider,pack,name:item.name,version:item.version,license:item.license,engine:item.engine,
+    files:item.files.map(({file,sha256,bytes})=>({file,sha256,bytes})),state:'verified-files'
+  }));
+  const files={pack,ready:true,required:true,providers:rows};
+  const probe={...files,providers:rows.map(row=>({...row,state:'verified-sample',
+    permissions:{mode:'scoped-child',node:process.version,child:false,worker:false,write:false,addons:false,transport:'stdin-only',network:'no network loader'},
+    sample:{state:'decoded',decoder:row.provider,output:'24kHz-mono-s16le',decodedBytes:4800,
+      access:'seekable-memory',sourceCompletenessVerified:false,contentVerified:false,
+      outputSha256:'0f26ae938101372c9822b499924ec3e4b47ee15d719b28236b77c6eb3d4ca7bc'}
+  }))};
+  return {raw,files,probe};
 }
 function fixtureStage(failure) {
   return async (v, d) => {
@@ -318,7 +336,9 @@ function fixtureStage(failure) {
       const dir=product.runtime+'/node_modules/'+name;
       return [[dir+'/package.json',JSON.stringify({name,version,main:'index.js'})],[dir+'/index.js','// inert fixture']];
     });
+    const media=await fixtureMedia();
     const files = {
+        'scripts/portable-media-lock.json':media.raw,
         [product.runtime+'/package.json']:JSON.stringify(meta),
         [product.runtime+'/package-lock.json']:lock,
         ...Object.fromEntries(modules),
@@ -335,8 +355,8 @@ function fixtureStage(failure) {
           "packages:Object.fromEntries(['openai','saxes','ajv'].map(name=>[name,{entry:path.join(root,'node_modules',name,'index.js'),loaded:true,version:pins[name]}]))};"+
           "const tokenizerBackup={name:'gpt-tokenizer',role:'backup',required:true,version:'4.1.2',mode:'ordinary',knownAnswers:'passed',"+
           "integrity:'verified',encodings:['cl100k_base','o200k_base','o200k_harmony']};"+
-          'const reply=action==="doctor"?'+JSON.stringify({version:v,ready:true,sdk:'7.74.0',actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true})+
-          ':action==="qualify"?'+JSON.stringify({version:v,sdk:'7.74.0',networkUsed:false,syntheticRequests:11,
+          'const reply=action==="doctor"?'+JSON.stringify({version:v,ready:true,portableMedia:media.files,sdk:'7.74.0',actionCount:138,liveWebSocket:true,responsesWebSocketPilot:true})+
+          ':action==="qualify"?'+JSON.stringify({version:v,sdk:'7.74.0',portableMedia:media.probe,networkUsed:false,syntheticRequests:11,
             passed: broken==='runtime'?['exact-json']:['exact-json','multipart-bytes','split-utf8-sse','partial-sse','unknown-write-once','blocked-preflight','daybreak-session-json','svg-validation','request-timeout','fresh-process-recovery']})+
           ':'+
           JSON.stringify({ name: product.name, version: broken === 'cli' ? '0.1.0' : v }) +
@@ -1301,6 +1321,13 @@ test('matching runtime reports must refer to the selected installation and its o
     assert.equal(result.runtime.code,'SDK_CANDIDATE_MISMATCH');
   }
   await writeFile(cli,content);
+  const mediaLock=path.join(d,'scripts/portable-media-lock.json');
+  const media=await readFile(mediaLock,'utf8');
+  const otherPins=JSON.parse(media);
+  otherPins.packages.mediabunny.files[0].sha256='0'.repeat(64);
+  await writeFile(mediaLock,JSON.stringify(otherPins));
+  assert.equal((await probeEntries(d,version)).runtime.code,'MEDIA_QUALIFICATION_FAILED');
+  await writeFile(mediaLock,media);
   const stale=path.join(d,product.runtime,'node_modules','gpt-tokenizer','package.json');
   const before=await readFile(stale,'utf8');
   await writeFile(stale,before.replace('4.1.2','4.1.3'));

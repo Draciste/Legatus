@@ -205,6 +205,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/qualification-portable.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/setup-portable-media.mjs install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/openai-agents.mjs qualify
           exit $LASTEXITCODE
       - name: Test isolated JS and Python clients and both tokenizers
@@ -233,7 +235,7 @@ jobs:
           $expectedVersion = & $env:LEGATUS_NODE_EXECUTABLE --version
           $repaired = ./scripts/tests/runtime-repair.test.ps1 | ConvertFrom-Json
           if ($repaired.node -ne $expectedVersion) { throw 'The direct Node and PowerShell runtime selections differ.' }
-          foreach ($check in 'repaired','lockPreserved','missingSelectorRestored','damagedInstanceRetainedUntilCleanup','missingParserBlocked','brokenParserBlocked','svgRuntimeRecovered','allDependenciesRequired','backupCorruptionBlocked','backupRecovered','offlineChecksWithoutUpdater') {
+          foreach ($check in 'repaired','lockPreserved','missingSelectorRestored','damagedInstanceRetainedUntilCleanup','missingParserBlocked','brokenParserBlocked','svgRuntimeRecovered','allDependenciesRequired','backupCorruptionBlocked','backupRecovered','portableMediaRecovered','offlineChecksWithoutUpdater') {
             if ($repaired.$check -isnot [bool] -or !$repaired.$check) { throw "Missing runtime check $check" }
           }
           $repaired | ConvertTo-Json
@@ -296,9 +298,10 @@ jobs:
           node .github/scripts/check-private.mjs
           node scripts/qualification-portable.mjs
           npm ci --prefix scripts/agents-sdk --ignore-scripts --omit=optional --no-audit --no-fund
+          node scripts/setup-portable-media.mjs install
           node scripts/openai-agents.mjs qualify
           python -IBX utf8 .github/scripts/check-clients.py --js-only
-          node --test --test-concurrency=1 scripts/tests/local-tokens.test.mjs scripts/tests/time-zones.test.mjs scripts/tests/runtime-consumers.test.mjs scripts/tests/runtime-profiles.test.mjs
+          node --test --test-concurrency=1 scripts/tests/portable-media.test.mjs scripts/tests/local-tokens.test.mjs scripts/tests/time-zones.test.mjs scripts/tests/runtime-consumers.test.mjs scripts/tests/runtime-profiles.test.mjs
 
   release-ready:
     name: Release archive verified

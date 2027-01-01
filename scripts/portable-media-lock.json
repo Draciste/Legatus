@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "packages": {
+    "ffmpeg.wasm": {
+      "name": "@ffmpeg/core",
+      "version": "0.13.0",
+      "license": "GPL-2.0-or-later",
+      "url": "https://registry.npmjs.org/@ffmpeg/core/-/core-0.13.0.tgz",
+      "integrity": "sha512-X1UxYeEXkfL26KLzw6sRw/fOq42rtNDHGyue1sX8gOTGVe5QHTaEgvD7Tu/fgQdoCqONrVHLaV2DZeK8xGJdPQ==",
+      "files": [
+        {
+          "member": "package/dist/umd/ffmpeg-core.js",
+          "file": "ffmpeg-core.js",
+          "bytes": 114283,
+          "sha256": "620c14438d1c05ca7dab489417b64fb272218b985921e5ab8b0a725d94117505"
+        },
+        {
+          "member": "package/dist/umd/ffmpeg-core.wasm",
+          "file": "ffmpeg-core.wasm",
+          "bytes": 34716119,
+          "sha256": "835a6df221f059011db44c2d3a77bdfc3028518e505e9deb05c380ccc6fd5996"
+        }
+      ],
+      "engine": "9.0.2"
+    },
+    "mediabunny": {
+      "name": "mediabunny",
+      "version": "1.66.8",
+      "license": "MPL-2.0",
+      "url": "https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz",
+      "integrity": "sha512-/1FZuI/nWLOxvDSNTyTh5dYaVenQvAzfBm3c+jkVCiaPeuR1rSoEKS5plM8l8cJxp2TLD3BhNNtYVp4lHkh4Og==",
+      "files": [
+        {
+          "member": "package/dist/bundles/mediabunny.min.cjs",
+          "file": "mediabunny.min.cjs",
+          "bytes": 767577,
+          "sha256": "444d8b97aae51b9c702b3eba5506ac45b2aee96bc41d9e76525e7fb957bcb65d"
+        }
+      ]
+    }
+  }
+}

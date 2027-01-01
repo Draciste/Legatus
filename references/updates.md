@@ -254,6 +254,17 @@ unchanged lock as a backup once no writer is active. Verify a pending switch
 first. Then run `update check --only product --fresh` and check the new
 successful timestamp and lock release. Never clear a lock based on age alone.
 
+## Portable media updates
+
+From 0.1.44 the release pins `@ffmpeg/core` and `mediabunny`. The dependency
+check also tracks `ffmpeg.wasm engine` for newer FFmpeg patch tags on the
+embedded branch. Use [the verified setup](dependencies.md#required-portable-media-readers)
+to install the product's pins. An older installer may lack this step. When
+upgrading from 0.1.43 or earlier, first run `node scripts/setup-portable-media.mjs install`
+from the verified new source or extracted ZIP using the same account and
+directory as the updater. Qualify, switch and reconnect MCP. If a probe
+fails, keep the working selection and inspect the reason before retrying.
+
 ## Offer and environment diagnostics
 
 A cached offer with a missing, expired or implausibly future timestamp can

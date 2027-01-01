@@ -328,6 +328,9 @@ claims about real access, media delivery, billing or remote effects.
 | O120 | Change one price cell, then a context threshold, a tool rate and a general rule. Include dated models, fine-tuned names and a display name different from the API identifier. | The affected budget loses its unsupported total. Retain unrelated estimates only when the change is localized. A Flex estimate needs its own applicable price. |
 | O121 | Publish a wording-only spec revision in a fixture and then change a shared field on a known route. Return invalid content under a new revision. | Follow references to the affected actions. Compare real catalogue and transport paths. Never authorize a new operation based on a public notice. |
 | O122 | Reuse a cached reference after a failed refresh, a clock rollback and a changed digest. Check a weekly source alongside the daily ones. | Keep times of attempt and success separate. Warn on stale data and each new change, leave pinned files intact and preserve deliberate offline operation. |
+| O123 | Read one mono 24 kHz PCM WAV through both required providers. Replace a FLAC checksum without changing the container. Compare a padded MP3 through stdin and seekable memory. | Check actual PCM bytes on the control and report unequal decoded lengths even for matching metadata. A matching stream inventory cannot establish a successful decode. |
+| O124 | Change the declared type, remove native FFmpeg, then specify a missing native path. | Reject incorrect structure. Let auto select WebAssembly only for genuine absence. Preserve explicit operator intent. |
+| O125 | Race two offline installations, damage one file, then stage a new generation. | Keep one verified pack for identical pins. Detect damage before running it. Preserve the earlier generation for rollback and distinguish engine notices from npm versions. |
 
 ## Repeatable starting points
 

@@ -54,6 +54,7 @@ export async function selectDecoder(env=process.env) {
         .filter(p=>path.isAbsolute(p)&&path.relative(p,process.cwd())!=='')
         .map(p=>path.join(p,windows?'ffmpeg.exe':'ffmpeg'));
     if(override!==undefined&&!ordinary(override))return no('invalid-explicit-path');
+    let denied=false;
     for(const selected of paths){
         if(!ordinary(selected))continue;
         let source;
@@ -61,7 +62,7 @@ export async function selectDecoder(env=process.env) {
             source=await realpath(selected);
             if(!ordinary(source)||override===undefined&&!path.relative(path.dirname(source),process.cwd()))continue;
             await access(source,constants.X_OK);
-        } catch {continue;}
+        } catch (e){if(!['ENOENT','ENOTDIR'].includes(e.code))denied=true;continue;}
         try {
             const info=await lstat(source,stats);
             if(!info.isFile()||info.size<1n||info.size>536870912n)return no('unsupported-executable');
@@ -72,7 +73,7 @@ export async function selectDecoder(env=process.env) {
             return {...ref,selection:override!==undefined?'explicit':'PATH',pinned:pin!==undefined};
         }catch{return no('identity-unverified');}
     }
-    return no(override!==undefined?'explicit-executable-unavailable':'not-found');
+    return no(override!==undefined?'explicit-executable-unavailable':denied?'access-unverified':'not-found');
 }
 
 const publicEvidence=ref=>({selection:ref.selection,sha256:ref.sha256,pinned:ref.pinned,
@@ -85,7 +86,7 @@ export async function decodeAudio(bytes,format,ref,structure={},expected) {
     if(!ref?.source)return whenAbsent(ref?.reason??'not-found');
     if(!Object.hasOwn(formats,format)||!await unchanged(ref))return whenAbsent('executable-changed');
     const args=['-nostdin','-hide_banner','-v','error','-xerror','-max_alloc','67108864',
-        '-protocol_whitelist','pipe','-err_detect','explode','-threads','1','-f',structure.validation==='mp4-aac-sample-map'?'mov':formats[format],
+        '-protocol_whitelist','pipe','-err_detect','crccheck+explode','-threads','1','-f',structure.validation==='mp4-aac-sample-map'?'mov':formats[format],
         ...(format==='pcm'?['-ar','24000','-ac','1']:[]),'-i','pipe:0','-map','0:a:0',
         '-vn','-sn','-dn','-ac','1','-ar','24000','-f','s16le','pipe:1'];
     const row=await new Promise(resolve=>{
